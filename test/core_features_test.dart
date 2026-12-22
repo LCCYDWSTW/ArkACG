@@ -798,4 +798,116 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       }
     });
   });
+
+  group('BT Episode Switching & Batch Pack Resolution', () {
+    test('detects batch packs like [01-28] instead of mislabeling as EP.01', () {
+      final batch = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋&LoliHouse] 葬送的芙莉莲 [01-28 修正合集][WebRip 1080p HEVC-10bit][简繁日内封]',
+        link: 'magnet:?xt=urn:btih:batch0128',
+        sizeBytes: 18 * 1024 * 1024 * 1024,
+        sourceSlotName: 'DMHY RSS',
+      );
+      expect(batch.isBatchPack, isTrue);
+      expect(batch.episodeNumber, isNull);
+      expect(batch.episodeRangeStart, 1);
+      expect(batch.episodeRangeEnd, 28);
+      expect(batch.matchesEpisode(1), isTrue);
+      expect(batch.matchesEpisode(12), isTrue);
+      expect(batch.matchesEpisode(28), isTrue);
+      expect(batch.matchesEpisode(29), isFalse);
+      expect(batch.episodeBadgeLabel, '01–28 合集');
+    });
+
+    test('rankAndFilterForEpisode ranks exact EP & covering batch above unrelated priority group releases', () {
+      final ep1Priority = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 测试番 - 01 [1080p][简日双语].mkv',
+        link: 'magnet:?xt=urn:btih:ep1',
+        sizeBytes: 600 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 100,
+      );
+      final ep2Normal = MagnetSourceResolver.analyzeCandidate(
+        title: '[NormalSub] 测试番 - 02 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:ep2',
+        sizeBytes: 580 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 20,
+      );
+      final batch = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 测试番 [01-12][BDRip 1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:batch',
+        sizeBytes: 8 * 1024 * 1024 * 1024,
+        sourceSlotName: 'DMHY',
+        seeders: 40,
+      );
+      final ep2PreferredGroup = MagnetSourceResolver.analyzeCandidate(
+        title: '[桜都字幕组] 测试番 - 02 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:ep2_sakura',
+        sizeBytes: 610 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 15,
+      );
+
+      final ranked = MagnetSourceResolver.rankAndFilterForEpisode(
+        [ep1Priority, ep2Normal, batch, ep2PreferredGroup],
+        episode: 2,
+        preferredSubGroup: '桜都字幕组',
+        onlyMatching: true,
+      );
+      expect(ranked.length, 3);
+      expect(ranked.first.link, ep2PreferredGroup.link);
+      expect(ranked.any((c) => c.link == ep1Priority.link), isFalse);
+      expect(ranked.any((c) => c.link == batch.link), isTrue);
+    });
+
+    test('TorrServer switches episode index inside active batch torrent & matches unpadded filenames', () {
+      final rawFiles = [
+        {'id': 1, 'path': 'pack/readme.txt', 'length': 512},
+        {'id': 2, 'path': 'pack/[Sub] Show 第1集 [1080p].mkv', 'length': 620 * 1024 * 1024},
+        {'id': 3, 'path': 'pack/[Sub] Show 第2集 [1080p].mkv', 'length': 640 * 1024 * 1024},
+        {'id': 4, 'path': 'pack/[Sub] Show - 12 END [1080p].mkv', 'length': 650 * 1024 * 1024},
+      ];
+
+      final ep2Picked = TorrServerManager.selectBestMainVideoFile(
+        rawFiles,
+        targetEpisode: 2,
+        strictMatch: true,
+      );
+      expect(ep2Picked, isNotNull);
+      expect(ep2Picked!.id, 3);
+
+      expect(
+        TorrServerManager.selectBestMainVideoFile(
+          rawFiles,
+          targetEpisode: 9,
+          strictMatch: true,
+        ),
+        isNull,
+      );
+
+      final videoFiles = TorrServerManager.extractVideoFiles(rawFiles);
+      expect(videoFiles.length, 3);
+
+      final activeInfo = TorrServerStreamInfo(
+        hash: 'abc123def456',
+        streamUrl: 'http://127.0.0.1:18090/stream/ep1.mkv?link=abc123def456&index=2&play',
+        fileName: videoFiles[0].fileName,
+        fileIndex: 2,
+        fileSizeBytes: videoFiles[0].length,
+        boundPort: 18090,
+        videoFiles: videoFiles,
+      );
+
+      final switched = TorrServerManager.buildStreamForEpisodeInActiveTorrent(
+        activeInfo,
+        12,
+      );
+      expect(switched, isNotNull);
+      expect(switched!.hash, 'abc123def456');
+      expect(switched.boundPort, 18090);
+      expect(switched.fileIndex, 4);
+      expect(switched.streamUrl, contains('index=4&play'));
+      expect(switched.videoFiles.length, 3);
+    });
+  });
 }

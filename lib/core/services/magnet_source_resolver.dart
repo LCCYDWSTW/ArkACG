@@ -25,6 +25,9 @@ class TorrentSourceCandidate {
   final int? leechers;
   final bool isPriorityFansub;
   final bool isSoftSubMkv;
+  final bool isBatchPack;
+  final int? episodeRangeStart;
+  final int? episodeRangeEnd;
 
   const TorrentSourceCandidate({
     required this.title,
@@ -44,7 +47,37 @@ class TorrentSourceCandidate {
     this.leechers,
     this.isPriorityFansub = false,
     this.isSoftSubMkv = false,
+    this.isBatchPack = false,
+    this.episodeRangeStart,
+    this.episodeRangeEnd,
   });
+
+  /// 判断当前候选是否包含指定集数（支持单集精确匹配与合集范围覆盖）
+  bool matchesEpisode(int ep) {
+    if (isBatchPack) {
+      if (episodeRangeStart != null && episodeRangeEnd != null) {
+        return ep >= episodeRangeStart! && ep <= episodeRangeEnd!;
+      }
+      return true;
+    }
+    return episodeNumber == ep;
+  }
+
+  /// 用于 UI 卡片的集数标签（如 EP.02 / 01–28 合集 / 合集）
+  String get episodeBadgeLabel {
+    if (isBatchPack) {
+      if (episodeRangeStart != null && episodeRangeEnd != null) {
+        final s = episodeRangeStart!.toString().padLeft(2, '0');
+        final e = episodeRangeEnd!.toString().padLeft(2, '0');
+        return '$s–$e 合集';
+      }
+      return '合集';
+    }
+    if (episodeNumber != null) {
+      return 'EP.${episodeNumber!.toString().padLeft(2, '0')}';
+    }
+    return '';
+  }
 
   String get formattedSize {
     if (sizeBytes <= 0) return '--';
@@ -443,7 +476,12 @@ class MagnetSourceResolver {
       subtitleTag = '繁中';
     }
 
-    final ep = _extractOptionalEpisode(title);
+    // 优先识别合集范围（如 [01-28]、01~12、全集、Complete），避免把 [01-28] 误判成单集 EP.01
+    final batchInfo = _detectBatchPack(title);
+    final bool isBatchPack = batchInfo.isBatch;
+    final int? rangeStart = batchInfo.start;
+    final int? rangeEnd = batchInfo.end;
+    final int? ep = isBatchPack ? null : _extractOptionalEpisode(title);
 
     // V3.2 排序权重：
     // 1. 优选字幕组置顶（喵萌奶茶屋 / 喵萌Production / VCB-Studio / LoliHouse / 樱都字幕组）
@@ -510,7 +548,85 @@ class MagnetSourceResolver {
       leechers: leechers,
       isPriorityFansub: isPriorityGroup,
       isSoftSubMkv: isSoftSubMkv,
+      isBatchPack: isBatchPack,
+      episodeRangeStart: rangeStart,
+      episodeRangeEnd: rangeEnd,
     );
+  }
+
+  /// 按当前目标集数重排与可选筛选：精确单集 (+300) > 覆盖合集 (+220) > 同字幕组延续 (+60) > 综合分与做种数
+  static List<TorrentSourceCandidate> rankAndFilterForEpisode(
+    List<TorrentSourceCandidate> candidates, {
+    required int episode,
+    String? preferredSubGroup,
+    bool onlyMatching = false,
+  }) {
+    if (candidates.isEmpty) return const [];
+
+    int effectiveScore(TorrentSourceCandidate c) {
+      int bonus = 0;
+      if (!c.isBatchPack && c.episodeNumber == episode) {
+        bonus += 300;
+      } else if (c.isBatchPack && c.matchesEpisode(episode)) {
+        bonus += 220;
+      }
+      if (preferredSubGroup != null &&
+          preferredSubGroup.isNotEmpty &&
+          c.subGroup.toLowerCase() == preferredSubGroup.toLowerCase()) {
+        bonus += 60;
+      }
+      return c.priorityScore + bonus;
+    }
+
+    List<TorrentSourceCandidate> pool = candidates;
+    if (onlyMatching) {
+      final matched = candidates.where((c) => c.matchesEpisode(episode)).toList();
+      if (matched.isNotEmpty) {
+        pool = matched;
+      }
+    }
+
+    final sorted = List<TorrentSourceCandidate>.from(pool);
+    sorted.sort((a, b) {
+      final byEff = effectiveScore(b).compareTo(effectiveScore(a));
+      if (byEff != 0) return byEff;
+      final bySeed = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+      if (bySeed != 0) return bySeed;
+      return b.sizeBytes.compareTo(a.sizeBytes);
+    });
+    return sorted;
+  }
+
+  static ({bool isBatch, int? start, int? end}) _detectBatchPack(String title) {
+    final rangeMatch = RegExp(
+      r'[\[\(【\s](\d{1,3})\s*[-~～]\s*(\d{1,3})(?:\s*(?:集|话|話|END|Fin|修正|合集|全集))*[\]\)】\s]',
+      caseSensitive: false,
+    ).firstMatch(title);
+    if (rangeMatch != null) {
+      final s = int.tryParse(rangeMatch.group(1)!);
+      final e = int.tryParse(rangeMatch.group(2)!);
+      if (s != null && e != null && s >= 0 && e > s && e <= 2000) {
+        // 排除年份区间（如 2023-2024）或分辨率数字
+        if (!(s >= 1900 && e >= 1900)) {
+          return (isBatch: true, start: s, end: e);
+        }
+      }
+    }
+
+    final totalMatch = RegExp(r'全\s*(\d{1,3})\s*[集话話]').firstMatch(title);
+    if (totalMatch != null) {
+      final total = int.tryParse(totalMatch.group(1)!);
+      if (total != null && total > 1 && total <= 2000) {
+        return (isBatch: true, start: 1, end: total);
+      }
+    }
+
+    if (RegExp(r'(合集|全集|\bComplete\b|\bBatch\b)', caseSensitive: false)
+        .hasMatch(title)) {
+      return (isBatch: true, start: null, end: null);
+    }
+
+    return (isBatch: false, start: null, end: null);
   }
 
   static String _dedupeKeyForCandidate(TorrentSourceCandidate item) {

@@ -9,6 +9,20 @@ import 'package:path_provider/path_provider.dart';
 import '../cache/temp_cache_manager.dart';
 import '../network/proxy_http_client.dart';
 
+class TorrServerVideoFile {
+  final int id;
+  final String fileName;
+  final int length;
+  final int? episodeNumber;
+
+  const TorrServerVideoFile({
+    required this.id,
+    required this.fileName,
+    required this.length,
+    this.episodeNumber,
+  });
+}
+
 class TorrServerStreamInfo {
   final String hash;
   final String streamUrl;
@@ -16,6 +30,7 @@ class TorrServerStreamInfo {
   final int fileIndex;
   final int fileSizeBytes;
   final int boundPort;
+  final List<TorrServerVideoFile> videoFiles;
 
   const TorrServerStreamInfo({
     required this.hash,
@@ -24,6 +39,7 @@ class TorrServerStreamInfo {
     required this.fileIndex,
     required this.fileSizeBytes,
     required this.boundPort,
+    this.videoFiles = const [],
   });
 
   String get formattedSize {
@@ -427,6 +443,7 @@ class TorrServerManager {
         onStatus: onStatus,
       );
 
+      final videoFiles = extractVideoFiles(fileStats);
       final picked = selectBestMainVideoFile(
         fileStats,
         targetEpisode: targetEpisode,
@@ -454,16 +471,90 @@ class TorrServerManager {
         fileIndex: chosenIndex,
         fileSizeBytes: chosenLen,
         boundPort: port,
+        videoFiles: videoFiles,
       );
     } finally {
       client.close();
     }
   }
 
-  /// 智能选取正片视频文件：自动跳过 .txt / .jpg / 广告宣传小文件 (<25MB)，优先匹配当前集数，否则选最大 .mkv/.mp4
+  /// 从 TorrServer file_stats 中提取正片视频文件清单（过滤 <25MB 宣传/NCOP/NCED 小文件）
+  static List<TorrServerVideoFile> extractVideoFiles(
+    List<Map<String, dynamic>> fileStats,
+  ) {
+    if (fileStats.isEmpty) return const [];
+    const videoExts = ['.mkv', '.mp4', '.webm', '.m2ts', '.ts', '.mov'];
+    final allVideos = fileStats.where((f) {
+      final path = (f['path'] as String? ?? '').toLowerCase();
+      return videoExts.any(path.endsWith);
+    }).toList();
+    if (allVideos.isEmpty) return const [];
+
+    const minFeatureBytes = 25 * 1024 * 1024;
+    final features = allVideos
+        .where((f) => ((f['length'] as num?)?.toInt() ?? 0) >= minFeatureBytes)
+        .toList();
+    final pool = features.isNotEmpty ? features : allVideos;
+
+    return pool.map((v) {
+      final name = p.basename(v['path'] as String? ?? 'episode.mkv');
+      return TorrServerVideoFile(
+        id: (v['id'] as num?)?.toInt() ?? 1,
+        fileName: name,
+        length: (v['length'] as num?)?.toInt() ?? 0,
+        episodeNumber: _parseEpisodeFromFileName(name),
+      );
+    }).toList();
+  }
+
+  /// 在已加载的多集/合集种子内直接秒切到目标集数的 file_id 流地址（无需重新检索或 drop 种子）
+  static TorrServerStreamInfo? buildStreamForEpisodeInActiveTorrent(
+    TorrServerStreamInfo activeInfo,
+    int targetEpisode,
+  ) {
+    if (activeInfo.videoFiles.isEmpty) return null;
+    if (activeInfo.videoFiles.length == 1 &&
+        activeInfo.videoFiles.first.episodeNumber != targetEpisode) {
+      return null;
+    }
+
+    final fakeStats = activeInfo.videoFiles
+        .map((f) => <String, dynamic>{
+              'id': f.id,
+              'path': f.fileName,
+              'length': f.length,
+            })
+        .toList();
+    final picked = selectBestMainVideoFile(
+      fakeStats,
+      targetEpisode: targetEpisode,
+      strictMatch: true,
+    );
+    if (picked == null) return null;
+
+    final safeFileName = Uri.encodeComponent(picked.fileName);
+    final encodedHash = Uri.encodeQueryComponent(activeInfo.hash);
+    final streamUri = Uri.parse(
+      'http://127.0.0.1:${activeInfo.boundPort}/stream/$safeFileName?link=$encodedHash&index=${picked.id}&play',
+    );
+    TempCacheManager.assertSafeLoopbackEndpoint(streamUri);
+
+    return TorrServerStreamInfo(
+      hash: activeInfo.hash,
+      streamUrl: streamUri.toString(),
+      fileName: picked.fileName,
+      fileIndex: picked.id,
+      fileSizeBytes: picked.length,
+      boundPort: activeInfo.boundPort,
+      videoFiles: activeInfo.videoFiles,
+    );
+  }
+
+  /// 智能选取正片视频文件：自动跳过 .txt / .jpg / 广告宣传小文件 (<25MB)，支持补零与非补零集数匹配
   static ({int id, String fileName, int length})? selectBestMainVideoFile(
     List<Map<String, dynamic>> fileStats, {
     int? targetEpisode,
+    bool strictMatch = false,
   }) {
     if (fileStats.isEmpty) return null;
 
@@ -484,13 +575,9 @@ class TorrServerManager {
 
     Map<String, dynamic>? chosen;
     if (targetEpisode != null) {
-      final ep2 = targetEpisode.toString().padLeft(2, '0');
       final exactMatches = pool.where((v) {
         final name = p.basename(v['path'] as String? ?? '');
-        return RegExp(
-          '(?:\\[|\\s|E|EP|第|_|-)$ep2(?:\\]|\\s|v\\d|\\.|话|集|_|-)',
-          caseSensitive: false,
-        ).hasMatch(name);
+        return _fileNameMatchesEpisode(name, targetEpisode);
       }).toList();
       if (exactMatches.isNotEmpty) {
         exactMatches.sort(
@@ -498,10 +585,13 @@ class TorrServerManager {
               .compareTo((a['length'] as num?)?.toInt() ?? 0),
         );
         chosen = exactMatches.first;
+      } else if (strictMatch) {
+        return null;
       }
     }
 
     if (chosen == null) {
+      if (strictMatch) return null;
       // 未匹配到特定集数时，自动选取体积最大的 .mkv/.mp4 正片文件
       pool.sort(
         (a, b) => ((b['length'] as num?)?.toInt() ?? 0)
@@ -515,6 +605,40 @@ class TorrServerManager {
       fileName: p.basename(chosen['path'] as String? ?? 'episode.mkv'),
       length: (chosen['length'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  static bool _fileNameMatchesEpisode(String name, int episode) {
+    final epNum = episode.toString();
+    final ep2 = epNum.padLeft(2, '0');
+    final alt = epNum == ep2 ? ep2 : '(?:$ep2|$epNum)';
+    final patterns = [
+      RegExp('S\\d{1,2}E$alt(?!\\d)', caseSensitive: false),
+      RegExp('(?:^|[^A-Za-z0-9])EP?\\.?\\s*$alt(?!\\d)', caseSensitive: false),
+      RegExp('第\\s*$alt\\s*[集话話]'),
+      RegExp(
+        '(?:^|[\\[\\s_\\-【\\(])$alt(?:v\\d)?(?:\\s*END)?(?=[\\]\\s_\\-\\.】\\)集话話]|\$)',
+        caseSensitive: false,
+      ),
+    ];
+    return patterns.any((reg) => reg.hasMatch(name));
+  }
+
+  static int? _parseEpisodeFromFileName(String name) {
+    final patterns = [
+      RegExp(r'S\d{1,2}E(\d{1,3})(?!\d)', caseSensitive: false),
+      RegExp(r'(?:^|[^A-Za-z0-9])EP?\.?\s*(\d{1,3})(?!\d)', caseSensitive: false),
+      RegExp(r'第\s*(\d{1,3})\s*[集话話]'),
+      RegExp(r'[\[\s_\-【](\d{2,3})(?:v\d)?(?:\s*END)?[\]\s_\-\.】集话話]',
+          caseSensitive: false),
+    ];
+    for (final reg in patterns) {
+      final m = reg.firstMatch(name);
+      if (m != null) {
+        final n = int.tryParse(m.group(1)!);
+        if (n != null && n > 0 && n < 2000) return n;
+      }
+    }
+    return null;
   }
 
   /// 向已添加的种子补充注入公开高速 Tracker，加快 P2P 发现速度
