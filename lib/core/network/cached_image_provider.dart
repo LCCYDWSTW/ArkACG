@@ -366,6 +366,8 @@ class RhodesCachedImage extends StatefulWidget {
     required this.cacheManager,
     this.fit = BoxFit.cover,
     this.alignment = Alignment.center,
+    this.width,
+    this.height,
     this.fallbackColor = const Color(0xFF151E2E),
     this.cacheWidth = 720,
   });
@@ -374,6 +376,8 @@ class RhodesCachedImage extends StatefulWidget {
   final TempCacheManager cacheManager;
   final BoxFit fit;
   final Alignment alignment;
+  final double? width;
+  final double? height;
   final Color fallbackColor;
   final int? cacheWidth;
 
@@ -500,6 +504,8 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
     if (local != null && local.existsSync()) {
       return Image.file(
         local,
+        width: widget.width,
+        height: widget.height,
         fit: widget.fit,
         alignment: widget.alignment,
         cacheWidth: widget.cacheWidth,
@@ -517,6 +523,8 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
       return Image.network(
         normalized,
         headers: RhodesImageLoader.buildRequestHeaders(normalized),
+        width: widget.width,
+        height: widget.height,
         fit: widget.fit,
         alignment: widget.alignment,
         cacheWidth: widget.cacheWidth,

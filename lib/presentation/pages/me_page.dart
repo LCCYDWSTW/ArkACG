@@ -1146,7 +1146,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                         ),
                         const SizedBox(height: 12),
 
-                        // 7. 实验性功能（与首页右下角「✦ 氛围背景」实时双向同步并持久化）
+                        // 7. 实验性功能（与顶栏「实验性功能 / Labs」面板实时双向同步并持久化）
                         _ConsoleCard(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,

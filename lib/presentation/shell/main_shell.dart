@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -46,6 +47,7 @@ class _MainShellState extends State<MainShell> {
   AnimeShowcaseItem? _modalAnime;
   String? _modalOverrideVideoPath;
   bool _showMeDrawer = false;
+  bool _showLabsPanel = false;
 
   String _searchQuery = '';
   bool _showSearchDropdown = false;
@@ -119,6 +121,7 @@ class _MainShellState extends State<MainShell> {
   void _scrollToSection(String section) {
     setState(() {
       _showMeDrawer = false;
+      _showLabsPanel = false;
       _activeSection = section;
     });
     if (section == 'home') {
@@ -156,6 +159,7 @@ class _MainShellState extends State<MainShell> {
     setState(() {
       _showSearchDropdown = false;
       _showMeDrawer = false;
+      _showLabsPanel = false;
     });
     final persisted = await widget.controller.ensureItemPersisted(item);
     if (!mounted) return;
@@ -217,6 +221,10 @@ class _MainShellState extends State<MainShell> {
         if (!handled) {
           _closePlayerModal();
         }
+        return KeyEventResult.handled;
+      }
+      if (_showLabsPanel) {
+        setState(() => _showLabsPanel = false);
         return KeyEventResult.handled;
       }
       if (_showMeDrawer) {
@@ -282,8 +290,11 @@ class _MainShellState extends State<MainShell> {
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () {
-            if (_showSearchDropdown) {
-              setState(() => _showSearchDropdown = false);
+            if (_showSearchDropdown || _showLabsPanel) {
+              setState(() {
+                _showSearchDropdown = false;
+                _showLabsPanel = false;
+              });
             }
           },
           child: RhodesGlobalCanvas(
@@ -299,67 +310,25 @@ class _MainShellState extends State<MainShell> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // SECTION 1: V3.6 黄金比例 Hero 推荐区（氛围背景自然延伸至半透明顶栏背后）
+                      // SECTION 1: V3.6.1 极简高定首页 Hero（全幅氛围模糊背景自然延伸至半透明顶栏背后）
                       KeyedSubtree(
                         key: _homeKey,
-                        child: Builder(
-                          builder: (_) {
-                            final featured = ctrl.featuredItems;
-                            final activeWorkId = featured.isNotEmpty
-                                ? featured[_heroIndex % featured.length].work.id
-                                : '';
-                            return HeroSection(
-                              featuredItems: featured,
-                              heroIndex: _heroIndex,
-                              cacheManager: ctrl.cacheManager,
-                              isLoading: ctrl.isLoadingCatalog,
-                              sourceStatus: ctrl.catalogSourceStatus,
-                              topInset: 58,
-                              ambientBlurEnabled:
-                                  ctrl.settings.heroAmbientBlurEnabled,
-                              ambientBlurSigma:
-                                  ctrl.settings.heroAmbientBlurSigma,
-                              ambientOpacity: ctrl.settings.heroAmbientOpacity,
-                              isFavorited: ctrl.isWorkFavorited(activeWorkId),
-                              onPrevHero: _prevHero,
-                              onNextHero: _nextHero,
-                              onSelectHeroIndex: (idx) =>
-                                  setState(() => _heroIndex = idx),
-                              onOpenPlayer: (item) => _openPlayerModal(item),
-                              onToggleFavorite: (item) async {
-                                final fav = await ctrl.toggleFavoriteWork(item);
-                                _showToast(
-                                  fav
-                                      ? '已追番收藏「${item.work.title}」'
-                                      : '已取消追番「${item.work.title}」',
-                                );
-                              },
-                              onRefreshCatalog: () =>
-                                  ctrl.refreshRemoteCatalog(),
-                              onChangePoster: (item, path) async {
-                                await ctrl.setCustomWallpaperForWork(
-                                  item,
-                                  path,
-                                );
-                                _showToast('已更新「${item.work.title}」的本地高清封面');
-                              },
-                              onUpdateAmbient: ({
-                                bool? enabled,
-                                double? blurSigma,
-                                double? opacity,
-                                bool persist = true,
-                              }) {
-                                unawaited(
-                                  ctrl.updateHeroAmbientSettings(
-                                    enabled: enabled,
-                                    blurSigma: blurSigma,
-                                    opacity: opacity,
-                                    persist: persist,
-                                  ),
-                                );
-                              },
-                            );
-                          },
+                        child: HeroSection(
+                          featuredItems: ctrl.featuredItems,
+                          heroIndex: _heroIndex,
+                          cacheManager: ctrl.cacheManager,
+                          isLoading: ctrl.isLoadingCatalog,
+                          sourceStatus: ctrl.catalogSourceStatus,
+                          topInset: 58,
+                          ambientBlurEnabled:
+                              ctrl.settings.heroAmbientBlurEnabled,
+                          ambientBlurSigma:
+                              ctrl.settings.heroAmbientBlurSigma,
+                          ambientOpacity: ctrl.settings.heroAmbientOpacity,
+                          onPrevHero: _prevHero,
+                          onNextHero: _nextHero,
+                          onOpenPlayer: (item) => _openPlayerModal(item),
+                          onRefreshCatalog: () => ctrl.refreshRemoteCatalog(),
                         ),
                       ),
 
@@ -534,15 +503,83 @@ class _MainShellState extends State<MainShell> {
                           ),
                           const SizedBox(width: 10),
 
+                          // 紧邻搜索栏右侧：统一的「实验性功能 / Labs」入口按钮
+                          Tooltip(
+                            message: '实验性功能',
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () => setState(() {
+                                  _showLabsPanel = !_showLabsPanel;
+                                  if (_showLabsPanel) {
+                                    _showSearchDropdown = false;
+                                    _showMeDrawer = false;
+                                  }
+                                }),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  width: 36,
+                                  height: 36,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _showLabsPanel
+                                        ? RhodesPalette.accentCyan
+                                        : Colors.white.withValues(alpha: 0.92),
+                                    border: Border.all(
+                                      color: _showLabsPanel
+                                          ? RhodesPalette.accentCyan
+                                          : Colors.white,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x0D1C242B),
+                                        blurRadius: 8,
+                                        offset: Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      Icon(
+                                        Icons.science_outlined,
+                                        size: 18,
+                                        color: _showLabsPanel
+                                            ? Colors.white
+                                            : RhodesPalette.textMain,
+                                      ),
+                                      if (ctrl.settings.heroAmbientBlurEnabled &&
+                                          !_showLabsPanel)
+                                        Positioned(
+                                          top: 6,
+                                          right: 6,
+                                          child: Container(
+                                            width: 6.5,
+                                            height: 6.5,
+                                            decoration: const BoxDecoration(
+                                              color: RhodesPalette.accentCyan,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+
                           // 圆形「我」按钮（唤起右侧 Personal Console. 抽屉）
                           Tooltip(
                             message: '个人终端控制台',
                             child: MouseRegion(
                               cursor: SystemMouseCursors.click,
                               child: GestureDetector(
-                                onTap: () => setState(
-                                  () => _showMeDrawer = !_showMeDrawer,
-                                ),
+                                onTap: () => setState(() {
+                                  _showMeDrawer = !_showMeDrawer;
+                                  if (_showMeDrawer) _showLabsPanel = false;
+                                }),
                                 child: AnimatedContainer(
                                   duration: const Duration(milliseconds: 160),
                                   width: 36,
@@ -619,11 +656,24 @@ class _MainShellState extends State<MainShell> {
                   ),
                 ),
 
+                // ==================== UNIFIED EXTENSIBLE LABS POPOVER PANEL ====================
+                if (_showLabsPanel)
+                  Positioned(
+                    top: 64,
+                    right: (Platform.isWindows ||
+                            Platform.isLinux ||
+                            Platform.isMacOS)
+                        ? 148
+                        : 52,
+                    width: 344,
+                    child: _buildLabsPopoverPanel(ctrl),
+                  ),
+
                 // ==================== INSTANT SEARCH DROPDOWN ====================
                 if (_showSearchDropdown)
                   Positioned(
                     top: 64,
-                    right: 162,
+                    right: 204,
                     width: 340,
                     child: FrostedGlassBox(
                       blur: 24,
@@ -835,6 +885,340 @@ class _MainShellState extends State<MainShell> {
                       ),
                     ),
                   ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+  /// 顶栏可扩展的「实验性功能 / Labs」模块化悬浮面板（支持滚动与后续持续追加新实验分组）
+  Widget _buildLabsPopoverPanel(AppController ctrl) {
+    final s = ctrl.settings;
+    final blurVal = s.heroAmbientBlurSigma.round();
+    final opacityPct = (s.heroAmbientOpacity * 100).round();
+
+    return GestureDetector(
+      // 阻止点击面板内部触发外层关闭
+      onTap: () {},
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+          child: Container(
+            constraints: const BoxConstraints(maxHeight: 460),
+            decoration: BoxDecoration(
+              color: const Color(0xEEF8FAFC),
+              borderRadius: BorderRadius.circular(18),
+              border: Border.all(color: Colors.white, width: 1.2),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x281C242B),
+                  blurRadius: 32,
+                  offset: Offset(0, 12),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 面板顶栏
+                Container(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
+                  decoration: const BoxDecoration(
+                    color: Color(0xCCFFFFFF),
+                    border: Border(
+                      bottom: BorderSide(color: RhodesPalette.hairline),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        Icons.science_outlined,
+                        size: 18,
+                        color: RhodesPalette.accentCyanDark,
+                      ),
+                      const SizedBox(width: 8),
+                      const Text(
+                        '实验性功能',
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w700,
+                          color: RhodesPalette.textMain,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 1.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color:
+                              RhodesPalette.accentCyan.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'LABS',
+                          style: RhodesPalette.mono(
+                            fontSize: 9.5,
+                            fontWeight: FontWeight.w700,
+                            color: RhodesPalette.accentCyanDark,
+                          ),
+                        ),
+                      ),
+                      const Spacer(),
+                      InkWell(
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => setState(() => _showLabsPanel = false),
+                        child: const Padding(
+                          padding: EdgeInsets.all(4),
+                          child: Icon(
+                            Icons.close_rounded,
+                            size: 16,
+                            color: RhodesPalette.textMuted,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+
+                // 可扩展的实验分组列表（后续新实验项直接往此 List 内追加）
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(14),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // 分组 1：视觉与渲染实验
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 8),
+                          child: Text(
+                            'VISUAL & RENDERING',
+                            style: RhodesPalette.mono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.1,
+                              color: RhodesPalette.textMuted,
+                            ),
+                          ),
+                        ),
+
+                        // 实验项 #1：首页氛围模糊背景
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.90),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: s.heroAmbientBlurEnabled
+                                  ? RhodesPalette.accentCyan
+                                      .withValues(alpha: 0.35)
+                                  : const Color(0xFFE5EAF0),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '首页氛围模糊背景',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: RhodesPalette.textMain,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          '基于推荐封面生成全幅动态高斯模糊底图',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: RhodesPalette.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Transform.scale(
+                                    scale: 0.86,
+                                    child: Switch(
+                                      value: s.heroAmbientBlurEnabled,
+                                      activeThumbColor: Colors.white,
+                                      activeTrackColor:
+                                          RhodesPalette.accentCyan,
+                                      onChanged: (v) =>
+                                          ctrl.updateHeroAmbientSettings(
+                                        enabled: v,
+                                        persist: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (s.heroAmbientBlurEnabled) ...[
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: Divider(
+                                    height: 1,
+                                    color: RhodesPalette.hairline,
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    const Text(
+                                      '模糊度',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: RhodesPalette.textSecondary,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '$blurVal px',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3.2,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 12,
+                                    ),
+                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    inactiveTrackColor: const Color(0xFFD9E2EC),
+                                    thumbColor: RhodesPalette.accentCyan,
+                                  ),
+                                  child: Slider(
+                                    min: 0,
+                                    max: 60,
+                                    value:
+                                        s.heroAmbientBlurSigma.clamp(0.0, 60.0),
+                                    onChanged: (v) =>
+                                        ctrl.updateHeroAmbientSettings(
+                                      blurSigma: v,
+                                      persist: false,
+                                    ),
+                                    onChangeEnd: (v) =>
+                                        ctrl.updateHeroAmbientSettings(
+                                      blurSigma: v,
+                                      persist: true,
+                                    ),
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    const Text(
+                                      '背景通透度',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: RhodesPalette.textSecondary,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '$opacityPct%',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3.2,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 12,
+                                    ),
+                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    inactiveTrackColor: const Color(0xFFD9E2EC),
+                                    thumbColor: RhodesPalette.accentCyan,
+                                  ),
+                                  child: Slider(
+                                    min: 0.0,
+                                    max: 1.0,
+                                    value: s.heroAmbientOpacity.clamp(0.0, 1.0),
+                                    onChanged: (v) =>
+                                        ctrl.updateHeroAmbientSettings(
+                                      opacity: v,
+                                      persist: false,
+                                    ),
+                                    onChangeEnd: (v) =>
+                                        ctrl.updateHeroAmbientSettings(
+                                      opacity: v,
+                                      persist: true,
+                                    ),
+                                  ),
+                                ),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(999),
+                                    onTap: () => ctrl.updateHeroAmbientSettings(
+                                      enabled: true,
+                                      blurSigma: 30.0,
+                                      opacity: 0.62,
+                                      persist: true,
+                                    ),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      child: Text(
+                                        '重置默认参数',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: RhodesPalette.accentCyanDark,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+
+                        const SizedBox(height: 10),
+                        Center(
+                          child: Text(
+                            '更多实验特性将持续收纳于此面板',
+                            style: TextStyle(
+                              fontSize: 10.5,
+                              color: RhodesPalette.textMuted
+                                  .withValues(alpha: 0.8),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
               ],
             ),
           ),
