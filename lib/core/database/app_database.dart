@@ -46,7 +46,7 @@ class AppDatabase {
     final db = await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 2,
+        version: 3,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
@@ -57,6 +57,14 @@ class AppDatabase {
         onUpgrade: (db, oldVersion, newVersion) async {
           if (oldVersion < 2) {
             await _migrateV1ToV2(db);
+          }
+          if (oldVersion < 3) {
+            try {
+              await db.execute(
+                "ALTER TABLE works ADD COLUMN custom_wallpaper_path TEXT NOT NULL DEFAULT ''",
+              );
+            } catch (_) {}
+            await _seedDefaultPluginSlots(db);
           }
         },
       ),
@@ -80,6 +88,7 @@ class AppDatabase {
         air_time TEXT NOT NULL DEFAULT '23:00',
         poster_url TEXT NOT NULL DEFAULT '',
         banner_url TEXT NOT NULL DEFAULT '',
+        custom_wallpaper_path TEXT NOT NULL DEFAULT '',
         bangumi_id INTEGER,
         anilist_id INTEGER,
         total_episodes INTEGER NOT NULL DEFAULT 12,
@@ -238,7 +247,7 @@ class AppDatabase {
       },
       {
         'id': 'preset_mikan_rss',
-        'name': '蜜柑计划 Mikan RSS（可改域名）',
+        'name': '蜜柑计划 Mikan RSS（自动镜像切换）',
         'kind': 'source',
         'slot_type': 'rss_magnet',
         'enabled': 1,
@@ -248,15 +257,26 @@ class AppDatabase {
         'created_at': now + 2,
       },
       {
+        'id': 'preset_acgrip_rss',
+        'name': 'ACG.RIP 高清番剧 RSS（可改域名）',
+        'kind': 'source',
+        'slot_type': 'rss_magnet',
+        'enabled': 1,
+        'config_json': jsonEncode({
+          'url': 'https://acg.rip/.xml?term={query}',
+        }),
+        'created_at': now + 3,
+      },
+      {
         'id': 'preset_generic_bt_rss',
-        'name': '通用 BT RSS 检索模板（可改域名）',
+        'name': '动漫花园 DMHY RSS 模板（可改域名）',
         'kind': 'source',
         'slot_type': 'rss_magnet',
         'enabled': 1,
         'config_json': jsonEncode({
           'url': 'https://share.dmhy.org/topics/rss/rss.xml?keyword={query}',
         }),
-        'created_at': now + 3,
+        'created_at': now + 4,
       },
     ];
 

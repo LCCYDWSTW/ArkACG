@@ -49,9 +49,13 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
   bool _isRealMedia = false;
   String _activeStreamBadge = '等待选源或加载本地视频';
 
-  // 在线片源检索 & TorrServer 流式缓冲状态
+  // 在线片源检索 & TorrServer 流式缓冲状态（全程清晰可视化，绝不静默）
   bool _isSearchingSources = false;
   bool _isResolvingStream = false;
+  bool _isMpvBuffering = false;
+  String? _pipelineError;
+  String _usedSearchQuery = '';
+  List<String> _searchDiagnostics = const [];
   List<TorrentSourceCandidate> _candidates = const [];
   String? _activeTorrHash;
   TorrServerLiveStats? _liveStats;
@@ -61,6 +65,8 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
 
   // MPV streams
   StreamSubscription<bool>? _playingSub;
+  StreamSubscription<bool>? _bufferingSub;
+  StreamSubscription<String>? _errorSub;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<Tracks>? _tracksSub;
@@ -106,7 +112,25 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
   void _bindMpvStreams() {
     final player = widget.controller.mpvService.player;
     _playingSub = player.stream.playing.listen((v) {
-      if (mounted) setState(() => _realPlaying = v);
+      if (mounted) {
+        setState(() {
+          _realPlaying = v;
+          if (v) {
+            _pipelineError = null;
+          }
+        });
+      }
+    });
+    _bufferingSub = player.stream.buffering.listen((b) {
+      if (mounted) setState(() => _isMpvBuffering = b);
+    });
+    _errorSub = player.stream.error.listen((err) {
+      if (mounted && err.trim().isNotEmpty) {
+        setState(() {
+          _pipelineError = 'MPV 播放报错：$err';
+          _activeStreamBadge = 'MPV 播放异常';
+        });
+      }
     });
     _posSub = player.stream.position.listen((d) {
       if (mounted) setState(() => _realPos = d);
@@ -185,14 +209,39 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
 
   Future<void> _searchSources() async {
     if (_isSearchingSources) return;
-    setState(() => _isSearchingSources = true);
+    setState(() {
+      _isSearchingSources = true;
+      _pipelineError = null;
+      _activeStreamBadge = '正在检索高清简中片源...';
+    });
     try {
-      final found = await widget.controller.searchTorrentSources(
+      final result = await widget.controller.searchTorrentSources(
         work: widget.item.work,
         targetEpisode: _activeEp,
+        onProgress: (msg) {
+          if (mounted) setState(() => _activeStreamBadge = msg);
+        },
       );
       if (mounted) {
-        setState(() => _candidates = found);
+        setState(() {
+          _candidates = result.candidates;
+          _usedSearchQuery = result.usedQuery;
+          _searchDiagnostics = result.diagnostics;
+          if (result.candidates.isEmpty) {
+            _activeStreamBadge =
+                '关键词「${result.usedQuery}」未找到可用片源（可检查代理或点左下加载本地视频）';
+          } else {
+            _activeStreamBadge =
+                '已找到 ${result.candidates.length} 条高清源（关键词「${result.usedQuery}」），点击右侧立即播放';
+          }
+        });
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          _pipelineError = '检索片源出错：$e';
+          _activeStreamBadge = '片源检索失败';
+        });
       }
     } finally {
       if (mounted) setState(() => _isSearchingSources = false);
@@ -203,7 +252,8 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
     if (_isResolvingStream) return;
     setState(() {
       _isResolvingStream = true;
-      _activeStreamBadge = '正在通过本机 127.0.0.1 TorrServer 缓冲...';
+      _pipelineError = null;
+      _activeStreamBadge = '正在连接本机 127.0.0.1 TorrServer...';
     });
 
     try {
@@ -214,11 +264,23 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
       final streamInfo = await widget.controller.resolveTorrServerStream(
         candidate: candidate,
         targetEpisode: _activeEp,
+        onStatus: (msg) {
+          if (mounted) setState(() => _activeStreamBadge = msg);
+        },
       );
 
       final savedProg = await widget.controller.db
           .getWatchProgress(widget.item.work.id, _activeEp);
       final resumeSec = savedProg?.positionSeconds ?? 0;
+
+      if (mounted) {
+        setState(() {
+          _activeTorrHash = streamInfo.hash;
+          _isRealMedia = true;
+          _activeStreamBadge =
+              '已接入 127.0.0.1:${streamInfo.boundPort} · 正片 ${streamInfo.formattedSize} · 缓冲起播中...';
+        });
+      }
 
       await widget.controller.mpvService.openMedia(
         streamInfo.streamUrl,
@@ -228,19 +290,21 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
 
       if (mounted) {
         setState(() {
-          _activeTorrHash = streamInfo.hash;
-          _isRealMedia = true;
           _activeStreamBadge =
-              'TORRSERVER · ${candidate.subGroup} · ${candidate.releaseType}';
+              '播放中 · ${candidate.subGroup} · ${candidate.subtitleTag} (${streamInfo.formattedSize})';
         });
       }
       widget.onShowToast(
         '已连通本机流式播放：${candidate.subGroup} [${candidate.subtitleTag}]',
       );
     } catch (e) {
-      widget.onShowToast('启动边下边播失败：$e');
+      final msg = '起播失败：$e';
+      widget.onShowToast(msg);
       if (mounted) {
-        setState(() => _activeStreamBadge = '流式播放连接失败，请检查代理或 TorrServer');
+        setState(() {
+          _pipelineError = msg;
+          _activeStreamBadge = '流式起播失败（可点击其他发布组源重试）';
+        });
       }
     } finally {
       if (mounted) setState(() => _isResolvingStream = false);
@@ -356,6 +420,8 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
     _persistTimer?.cancel();
     _statsTimer?.cancel();
     _playingSub?.cancel();
+    _bufferingSub?.cancel();
+    _errorSub?.cancel();
     _posSub?.cancel();
     _durSub?.cancel();
     _tracksSub?.cancel();
@@ -560,29 +626,64 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
                                     ),
                                   ),
                                   const SizedBox(height: 12),
-                                  // 实时状态条：缓冲速度、节点数、视频规格与渲染显卡
+                                  // 实时状态条：全链路进度/报错诊断 + 缓冲速度、节点数与渲染显卡
                                   _PanelCard(
-                                    child: Wrap(
-                                      spacing: 16,
-                                      runSpacing: 6,
-                                      alignment: WrapAlignment.spaceBetween,
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
-                                        Text(
-                                          _liveStats != null
-                                              ? '缓冲速度: ${_liveStats!.formattedSpeed}  |  节点: ${_liveStats!.activePeers}/${_liveStats!.totalPeers}  |  ${_liveStats!.statString}'
-                                              : '流状态: $_activeStreamBadge',
-                                          style: RhodesPalette.mono(
-                                            fontSize: 11,
-                                            fontWeight: FontWeight.w600,
-                                            color: RhodesPalette.textMain,
+                                        if (_pipelineError != null)
+                                          Container(
+                                            width: double.infinity,
+                                            margin: const EdgeInsets.only(
+                                              bottom: 6,
+                                            ),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 10,
+                                              vertical: 6,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0x1AEF4444),
+                                              borderRadius:
+                                                  BorderRadius.circular(8),
+                                              border: Border.all(
+                                                color: const Color(0x55EF4444),
+                                              ),
+                                            ),
+                                            child: Text(
+                                              _pipelineError!,
+                                              style: const TextStyle(
+                                                fontSize: 11.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: Color(0xFFB91C1C),
+                                              ),
+                                            ),
                                           ),
-                                        ),
-                                        Text(
-                                          '${telemetry.videoSpecSummary} · $gpuName',
-                                          style: RhodesPalette.mono(
-                                            fontSize: 11,
-                                            color: RhodesPalette.accentCyanDark,
-                                          ),
+                                        Wrap(
+                                          spacing: 16,
+                                          runSpacing: 6,
+                                          alignment:
+                                              WrapAlignment.spaceBetween,
+                                          children: [
+                                            Text(
+                                              _liveStats != null
+                                                  ? '${_isMpvBuffering ? '[MPV缓冲中] ' : ''}速度: ${_liveStats!.formattedSpeed} | 节点: ${_liveStats!.activePeers}/${_liveStats!.totalPeers} | $_activeStreamBadge'
+                                                  : '状态: $_activeStreamBadge',
+                                              style: RhodesPalette.mono(
+                                                fontSize: 11,
+                                                fontWeight: FontWeight.w600,
+                                                color: RhodesPalette.textMain,
+                                              ),
+                                            ),
+                                            Text(
+                                              '${telemetry.videoSpecSummary} · $gpuName',
+                                              style: RhodesPalette.mono(
+                                                fontSize: 11,
+                                                color: RhodesPalette
+                                                    .accentCyanDark,
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
@@ -659,16 +760,23 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
             ),
             Center(
               child: _isResolvingStream
-                  ? const Column(
+                  ? Column(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        CircularProgressIndicator(
+                        const CircularProgressIndicator(
                           color: RhodesPalette.accentCyan,
                         ),
-                        SizedBox(height: 14),
-                        Text(
-                          '正在通过本机 127.0.0.1 TorrServer 缓冲并连接 MPV...',
-                          style: TextStyle(color: Colors.white, fontSize: 13),
+                        const SizedBox(height: 14),
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 24),
+                          child: Text(
+                            _activeStreamBadge,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13,
+                            ),
+                          ),
                         ),
                       ],
                     )
@@ -988,13 +1096,30 @@ class _PlayerModalOverlayState extends State<PlayerModalOverlay> {
               else if (filteredCandidates.isEmpty)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 8),
-                  child: Text(
-                    '暂未检索到对应 RSS 磁力源（可在「我」配置代理或 Mikan/BT RSS 域名，或直接点击下方加载本地视频）',
-                    style: const TextStyle(
-                      fontSize: 11,
-                      color: RhodesPalette.textMuted,
-                      height: 1.4,
-                    ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        _usedSearchQuery.isNotEmpty
+                            ? '用「$_usedSearchQuery」暂未命中片源（可在「我」检查代理或点击下方加载本地视频）'
+                            : '暂未检索到对应 RSS 磁力源（可在「我」配置代理或 Mikan/BT RSS 域名）',
+                        style: const TextStyle(
+                          fontSize: 11,
+                          color: RhodesPalette.textMuted,
+                          height: 1.4,
+                        ),
+                      ),
+                      if (_searchDiagnostics.isNotEmpty) ...[
+                        const SizedBox(height: 4),
+                        Text(
+                          _searchDiagnostics.take(3).join(' · '),
+                          style: RhodesPalette.mono(
+                            fontSize: 9.5,
+                            color: RhodesPalette.textPlaceholder,
+                          ),
+                        ),
+                      ],
+                    ],
                   ),
                 )
               else

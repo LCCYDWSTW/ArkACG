@@ -13,7 +13,7 @@ class TorrentSourceCandidate {
   final String releaseType; // 'BD 原画' | 'WEB-DL' | 'TV'
   final String resolution; // '2160p' | '1080p' | '720p'
   final String codec; // 'HEVC 10bit' | 'AV1' | 'Hi10P' | 'AVC'
-  final String subtitleTag; // '简日双语' | '简中' | '繁日双语' | '繁中' | '未知字幕'
+  final String subtitleTag; // '简日双语' | '简中' | '繁日双语' | '繁中' | '外挂/未知'
   final bool isSimplified;
   final bool isTraditional;
   final int? episodeNumber;
@@ -47,115 +47,229 @@ class TorrentSourceCandidate {
   }
 }
 
-/// 可配置 RSS / 磁力片源检索与智能排序器（零硬编码域名，全部读取用户插槽配置）
+/// 检索结果与诊断轨迹（禁止静默无反应，明确展示用了什么关键词、命中哪些源、失败原因）
+class MagnetSearchResult {
+  final List<TorrentSourceCandidate> candidates;
+  final String usedQuery;
+  final List<String> diagnostics;
+
+  const MagnetSearchResult({
+    required this.candidates,
+    required this.usedQuery,
+    required this.diagnostics,
+  });
+}
+
+/// 可配置 RSS / 磁力片源检索与智能排序器（V2.1）：
+/// - 优先用简体中文番名搜索（自动剔除“第X季/Season/剧场版/副标题”等干扰后缀，无结果时自动缩短词或回退日文原名）
+/// - 支持 Mikan 多镜像自动故障切换 (`mikanani.me` <-> `mikanime.tv`) 与 acg.rip / dmhy 并发聚合
 class MagnetSourceResolver {
-  /// 从所有已启用的 rss_magnet / official_channel 插槽并发检索片源并智能打标排序
-  static Future<List<TorrentSourceCandidate>> searchAcrossSlots({
+  static const _mikanMirrors = ['mikanani.me', 'mikanime.tv'];
+
+  /// 生成分级搜索关键词队列：[清洗后的简中主名, 缩短核心简中名, 清洗后的日文原名]
+  static List<String> buildSearchKeywords({
+    required String titleCn,
+    String? originalTitle,
+  }) {
+    final ordered = <String>[];
+    void addUnique(String s) {
+      final clean = s.trim();
+      if (clean.length >= 2 && !ordered.contains(clean)) {
+        ordered.add(clean);
+      }
+    }
+
+    final cleanedCn = cleanSearchKeyword(titleCn);
+    addUnique(cleanedCn);
+
+    // 若标题包含冒号/空格/副标题，提取前半段核心词作为二次回退
+    final shortCn = cleanedCn
+        .split(RegExp(r'[：:／/\|]|(?:\s{2,})'))
+        .first
+        .trim();
+    if (shortCn.length >= 2 && shortCn != cleanedCn) {
+      addUnique(shortCn);
+    }
+    // 进一步去掉空格后的短词（如 "Re：从零开始的异世界生活 夺还篇" -> "从零开始的异世界生活"）
+    final parts = cleanedCn.split(RegExp(r'\s+'));
+    if (parts.length > 1 && parts.first.length >= 2) {
+      addUnique(parts.first);
+    }
+
+    if (originalTitle != null && originalTitle.trim().isNotEmpty) {
+      final cleanedOrig = cleanSearchKeyword(originalTitle);
+      addUnique(cleanedOrig);
+      final shortOrig = cleanedOrig.split(RegExp(r'[：:／/]')).first.trim();
+      if (shortOrig.length >= 2) addUnique(shortOrig);
+    }
+
+    return ordered;
+  }
+
+  /// 剔除“第X季 / Season / Part / 剧场版 / OVA / 尖括号副标题”等搜索干扰后缀
+  static String cleanSearchKeyword(String raw) {
+    var s = raw.trim();
+    s = s.replaceAll(RegExp(r'^(剧场版|劇場版|动画电影|电影版)\s*'), '');
+    s = s.replaceAll(RegExp(r'[〈《][^〉》]*[〉》]'), ' ');
+    s = s.replaceAll(
+      RegExp(
+        r'\s*(第[一二三四五六七八九十百\d]+[季期部话篇章]|Season\s*\d+|S\d+|Part\s*\d+|Final\s*Season|The\s*Final|OVA|OAD|SP|特别篇|前篇|后篇|完结篇).*$',
+        caseSensitive: false,
+      ),
+      '',
+    );
+    s = s.replaceAll(RegExp(r'\s+'), ' ').trim();
+    return s.isEmpty ? raw.trim() : s;
+  }
+
+  /// 跨所有已启用的 RSS / 磁力插槽检索，支持多级关键词回退与 Mikan 镜像自动切换
+  static Future<MagnetSearchResult> searchAcrossSlots({
     required List<SlotConfig> slots,
     required String animeTitle,
     String? originalTitle,
     int? targetEpisode,
+    void Function(String status)? onProgress,
   }) async {
-    final activeSlots = slots.where(
-      (s) =>
-          s.enabled &&
-          s.kind == 'source' &&
-          (s.slotType == 'rss_magnet' || s.slotType == 'official_channel'),
-    );
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
 
-    final queryPrimary = animeTitle.trim();
-    final queryFallback = (originalTitle ?? '').trim();
-    final futures = <Future<List<TorrentSourceCandidate>>>[];
+    final activeSlots = slots
+        .where(
+          (s) =>
+              s.enabled &&
+              s.kind == 'source' &&
+              (s.slotType == 'rss_magnet' || s.slotType == 'official_channel'),
+        )
+        .toList();
 
-    for (final slot in activeSlots) {
-      final urlTemplate = (slot.config['url'] as String? ?? '').trim();
-      if (urlTemplate.isEmpty) continue;
-      futures.add(
-        _querySingleRssSlot(
-          slotName: slot.name,
-          urlTemplate: urlTemplate,
-          query: queryPrimary,
-          fallbackQuery: queryFallback,
-          targetEpisode: targetEpisode,
-        ),
+    final diagnostics = <String>[];
+    if (activeSlots.isEmpty) {
+      diagnostics.add('未启用任何 RSS/磁力片源插槽，请在「我」页面开启或添加');
+      return MagnetSearchResult(
+        candidates: const [],
+        usedQuery: animeTitle,
+        diagnostics: diagnostics,
       );
     }
 
-    if (futures.isEmpty) return const [];
-    final nested = await Future.wait(futures);
-    final merged = <TorrentSourceCandidate>[];
-    final seenLinks = <String>{};
+    final keywords = buildSearchKeywords(
+      titleCn: animeTitle,
+      originalTitle: originalTitle,
+    );
 
-    for (final list in nested) {
-      for (final item in list) {
-        if (seenLinks.add(item.link)) {
-          merged.add(item);
+    for (final kw in keywords) {
+      onProgress?.call('正在用「$kw」检索 ${activeSlots.length} 个片源插槽...');
+      final futures = activeSlots.map((slot) {
+        final urlTemplate = (slot.config['url'] as String? ?? '').trim();
+        return _querySlotWithMirrorFailover(
+          slotName: slot.name,
+          urlTemplate: urlTemplate,
+          query: kw,
+          targetEpisode: targetEpisode,
+          diagnostics: diagnostics,
+        );
+      }).toList();
+
+      final nested = await Future.wait(futures);
+      final merged = <TorrentSourceCandidate>[];
+      final seenLinks = <String>{};
+
+      for (final list in nested) {
+        for (final item in list) {
+          if (seenLinks.add(item.link)) {
+            merged.add(item);
+          }
         }
       }
+
+      if (merged.isNotEmpty) {
+        merged.sort((a, b) {
+          final byScore = b.priorityScore.compareTo(a.priorityScore);
+          if (byScore != 0) return byScore;
+          final byGroup = a.subGroup.compareTo(b.subGroup);
+          if (byGroup != 0) return byGroup;
+          return b.sizeBytes.compareTo(a.sizeBytes);
+        });
+        onProgress?.call('已用「$kw」检索到 ${merged.length} 条高清片源');
+        return MagnetSearchResult(
+          candidates: merged,
+          usedQuery: kw,
+          diagnostics: diagnostics,
+        );
+      }
+
+      diagnostics.add('关键词「$kw」暂未命中，尝试下一个回退关键词...');
     }
 
-    // 默认按「简中/繁中优先 + BD/1080p高码率优先 + 精确匹配当前集 + 字幕组归类」排序
-    merged.sort((a, b) {
-      final byScore = b.priorityScore.compareTo(a.priorityScore);
-      if (byScore != 0) return byScore;
-      final byGroup = a.subGroup.compareTo(b.subGroup);
-      if (byGroup != 0) return byGroup;
-      return b.sizeBytes.compareTo(a.sizeBytes);
-    });
-
-    return merged;
+    return MagnetSearchResult(
+      candidates: const [],
+      usedQuery: keywords.isNotEmpty ? keywords.first : animeTitle,
+      diagnostics: diagnostics,
+    );
   }
 
-  static Future<List<TorrentSourceCandidate>> _querySingleRssSlot({
+  static Future<List<TorrentSourceCandidate>> _querySlotWithMirrorFailover({
     required String slotName,
     required String urlTemplate,
     required String query,
-    required String fallbackQuery,
     int? targetEpisode,
+    required List<String> diagnostics,
   }) async {
-    Future<List<TorrentSourceCandidate>> fetchWith(String q) async {
-      final encoded = Uri.encodeQueryComponent(q);
-      final resolvedUrl = urlTemplate.contains('{query}')
-          ? urlTemplate.replaceAll('{query}', encoded)
-          : urlTemplate;
+    if (urlTemplate.isEmpty) return const [];
+
+    // 构造镜像 URL 候选：若为蜜柑域名，超时时自动切换到备用镜像 (mikanani.me <-> mikanime.tv)
+    final templatesToTry = <String>[urlTemplate];
+    for (final mirror in _mikanMirrors) {
+      if (urlTemplate.contains(mirror)) {
+        for (final alt in _mikanMirrors) {
+          if (alt != mirror) {
+            templatesToTry.add(urlTemplate.replaceFirst(mirror, alt));
+          }
+        }
+        break;
+      }
+    }
+
+    for (final tmpl in templatesToTry) {
+      final encoded = Uri.encodeQueryComponent(query);
+      final resolvedUrl =
+          tmpl.contains('{query}') ? tmpl.replaceAll('{query}', encoded) : tmpl;
       final uri = Uri.tryParse(resolvedUrl);
-      if (uri == null || !uri.hasScheme) return const [];
+      if (uri == null || !uri.hasScheme) continue;
 
       final client = ProxyHttpClient.createClient(
-        connectionTimeout: const Duration(seconds: 10),
+        connectionTimeout: const Duration(seconds: 9),
       );
       try {
         final resp = await client.get(
           uri,
           headers: const {
-            'User-Agent': 'PrivateAnimeTerminal/2.0',
+            'User-Agent': 'PrivateAnimeTerminal/2.1',
             'Accept': 'application/rss+xml, application/xml, text/xml',
           },
         ).timeout(const Duration(seconds: 12));
-        if (resp.statusCode != 200) return const [];
-        return parseRssXml(
-          utf8.decode(resp.bodyBytes, allowMalformed: true),
-          sourceSlotName: slotName,
-          filterKeyword: urlTemplate.contains('{query}') ? null : q,
-          targetEpisode: targetEpisode,
-        );
-      } catch (_) {
-        return const [];
+
+        if (resp.statusCode == 200) {
+          final parsed = parseRssXml(
+            utf8.decode(resp.bodyBytes, allowMalformed: true),
+            sourceSlotName: slotName,
+            filterKeyword: tmpl.contains('{query}') ? null : query,
+            targetEpisode: targetEpisode,
+          );
+          diagnostics.add('$slotName (${uri.host}) → 命中 ${parsed.length} 条');
+          return parsed;
+        } else {
+          diagnostics.add('$slotName (${uri.host}) HTTP ${resp.statusCode}');
+        }
+      } catch (e) {
+        diagnostics.add('$slotName (${uri.host}) 失败: ${e.runtimeType}');
       } finally {
         client.close();
       }
     }
-
-    final primary = await fetchWith(query);
-    if (primary.isNotEmpty ||
-        fallbackQuery.isEmpty ||
-        fallbackQuery == query) {
-      return primary;
-    }
-    return fetchWith(fallbackQuery);
+    return const [];
   }
 
-  /// 纯解析方法（便于单元测试直接验证 RSS 解析、字幕组归类与优先级排序）
+  /// 纯解析方法（支持 Mikan / DMHY / ACG.RIP / 通用 BT RSS XML）
   static List<TorrentSourceCandidate> parseRssXml(
     String xmlString, {
     required String sourceSlotName,
@@ -176,13 +290,11 @@ class MagnetSourceResolver {
         continue;
       }
 
-      // 优先提取 enclosure（.torrent 或 magnet），其次 link
       final enclosure = item.getElement('enclosure');
       String? link = enclosure?.getAttribute('url')?.trim();
       final lengthAttr = enclosure?.getAttribute('length');
       int sizeBytes = int.tryParse(lengthAttr ?? '') ?? 0;
 
-      // 蜜柑计划 <torrent><contentLength> 字段支持
       if (sizeBytes <= 0) {
         final contentLenEl = item.findAllElements('contentLength').firstOrNull;
         sizeBytes = int.tryParse(contentLenEl?.innerText.trim() ?? '') ?? 0;
@@ -209,7 +321,6 @@ class MagnetSourceResolver {
     return results;
   }
 
-  /// 对单条发布标题执行字幕组提取、画质/字幕语言打标及综合排序打分
   static TorrentSourceCandidate analyzeCandidate({
     required String title,
     required String link,
@@ -219,14 +330,12 @@ class MagnetSourceResolver {
   }) {
     final upper = title.toUpperCase();
 
-    // 1. 提取字幕组名称（取开头 [...] 或 【...】）
-    final groupMatch = RegExp(r'^\s*[\[\【]([^\]\】]{1,36})[\]\】]').firstMatch(title);
+    final groupMatch =
+        RegExp(r'^\s*[\[\【]([^\]\】]{1,36})[\]\】]').firstMatch(title);
     final subGroup = groupMatch?.group(1)?.trim() ?? '通用发布组';
 
-    // 2. 发行版本
     final releaseType = MediaFilenameParser.inferReleaseType(title);
 
-    // 3. 分辨率与编码
     final resolution = (upper.contains('2160P') || upper.contains('4K'))
         ? '2160p'
         : (upper.contains('720P') ? '720p' : '1080p');
@@ -241,7 +350,6 @@ class MagnetSourceResolver {
                 ? 'Hi10P'
                 : 'AVC';
 
-    // 4. 字幕语言打标（简中 / 繁中 / 双语）
     final hasChs = title.contains('简') ||
         title.contains('簡') ||
         upper.contains('CHS') ||
@@ -269,15 +377,14 @@ class MagnetSourceResolver {
       subtitleTag = '繁中';
     }
 
-    // 5. 集数解析
     final ep = _extractOptionalEpisode(title);
 
-    // 6. 综合优先级评分：简中/繁中优先 + BD/1080p高码率优先 + 集数精确匹配优先
+    // 综合排序评分：简中/繁中优先 + BD/1080p 高码率优先 + 精确集数匹配优先
     int score = 0;
     if (hasChs) {
-      score += 45;
+      score += 48;
     } else if (hasCht) {
-      score += 34; // 配合内置 OpenCC 一键繁转简同样顶级体验
+      score += 36;
     }
     if (hasJp) score += 4;
 

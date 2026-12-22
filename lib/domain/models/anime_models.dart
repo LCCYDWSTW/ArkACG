@@ -13,6 +13,7 @@ class Work {
   final String airTime;
   final String posterUrl; // 高清竖版封面
   final String bannerUrl; // 16:9 高清横版剧照/Banner
+  final String customWallpaperPath; // 用户手动指定的本地高清壁纸路径
   final int? bangumiId;
   final int? anilistId;
   final int totalEpisodes;
@@ -32,6 +33,7 @@ class Work {
     required this.airTime,
     this.posterUrl = '',
     this.bannerUrl = '',
+    this.customWallpaperPath = '',
     this.bangumiId,
     this.anilistId,
     this.totalEpisodes = 12,
@@ -40,8 +42,30 @@ class Work {
     required this.createdAt,
   });
 
+  bool get hasCustomWallpaper => customWallpaperPath.trim().isNotEmpty;
   bool get hasLandscapeBanner => bannerUrl.trim().startsWith('http');
   bool get hasPoster => posterUrl.trim().startsWith('http');
+
+  Work copyWith({String? customWallpaperPath, String? bannerUrl}) => Work(
+        id: id,
+        title: title,
+        originalTitle: originalTitle,
+        description: description,
+        score: score,
+        year: year,
+        categories: categories,
+        airDay: airDay,
+        airTime: airTime,
+        posterUrl: posterUrl,
+        bannerUrl: bannerUrl ?? this.bannerUrl,
+        customWallpaperPath: customWallpaperPath ?? this.customWallpaperPath,
+        bangumiId: bangumiId,
+        anilistId: anilistId,
+        totalEpisodes: totalEpisodes,
+        featured: featured,
+        isUserAdded: isUserAdded,
+        createdAt: createdAt,
+      );
 
   Map<String, Object?> toMap() => {
         'id': id,
@@ -55,6 +79,7 @@ class Work {
         'air_time': airTime,
         'poster_url': posterUrl,
         'banner_url': bannerUrl,
+        'custom_wallpaper_path': customWallpaperPath,
         'bangumi_id': bangumiId,
         'anilist_id': anilistId,
         'total_episodes': totalEpisodes,
@@ -78,6 +103,7 @@ class Work {
       airTime: map['air_time'] as String? ?? '23:00',
       posterUrl: map['poster_url'] as String? ?? '',
       bannerUrl: map['banner_url'] as String? ?? '',
+      customWallpaperPath: map['custom_wallpaper_path'] as String? ?? '',
       bangumiId: map['bangumi_id'] as int?,
       anilistId: map['anilist_id'] as int?,
       totalEpisodes: map['total_episodes'] as int? ?? 12,

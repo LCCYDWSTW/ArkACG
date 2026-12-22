@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 
-import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
@@ -16,10 +15,10 @@ import '../pages/ranking_page.dart';
 import '../pages/schedule_page.dart';
 import '../player_modal/player_modal.dart';
 
-/// 主界面壳子（V2 无边框精修版）：
-/// - 隐藏 Windows 原生黑色标题栏，顶部 68px 罗德岛磨砂顶栏融进最小化/最大化/关闭按钮并支持空白处拖动窗口
-/// - 优化顶栏横向分布：左吉祥物预留位 -> 左中「首页/排行/周表」-> 中间可拖动弹性留白 -> 右侧实时搜索框 + 圆形「我」+ 窗口控制钮
-/// - 4 屏全屏垂直吸附滚动，导航高亮双向同步
+/// 主界面壳子（新版罗德岛动态频道 UI）：
+/// - 紧凑 58px 一体化无边框毛玻璃顶栏：56px 吉祥物预留位 +「首页 | 更新表 | 排行」+ 宽敞拖动区 + 搜索框 + 圆形「我」(侧滑个人终端) + 极简窗口按钮
+/// - 自然连续纵向滚动流（首页一体化首屏 → 更新表 5 列海报网格 → 排行 EPOQUE Top 1–5 竖幅手风琴 + 6–50 双列榜）
+/// - 滚动自动同步顶栏高亮，点击顶栏平滑滚动直达对应分区
 class MainShell extends StatefulWidget {
   const MainShell({super.key, required this.controller});
 
@@ -30,41 +29,46 @@ class MainShell extends StatefulWidget {
 }
 
 class _MainShellState extends State<MainShell> {
-  final PageController _pageController = PageController();
+  final ScrollController _scrollController = ScrollController();
   final TextEditingController _searchCtrl = TextEditingController();
   final FocusNode _keyboardFocus = FocusNode();
 
-  int _currentPage = 0;
+  final GlobalKey _homeKey = GlobalKey();
+  final GlobalKey _scheduleKey = GlobalKey();
+  final GlobalKey _rankingKey = GlobalKey();
+
+  String _activeSection = 'home'; // 'home' | 'schedule' | 'ranking'
   int _heroIndex = 0;
-  DateTime _lastWheelSnap = DateTime.fromMillisecondsSinceEpoch(0);
-  Timer? _heroTimer;
 
   AnimeShowcaseItem? _modalAnime;
   String? _modalOverrideVideoPath;
+  bool _showMeDrawer = false;
 
   String _searchQuery = '';
   bool _showSearchDropdown = false;
   bool _isSearching = false;
   List<AnimeShowcaseItem> _searchResults = const [];
   Timer? _searchDebounce;
-  bool _mascotSlotHovered = false;
+
+  bool _mascotHovered = false;
   bool _isWindowMaximized = false;
 
   String? _toastMessage;
   Timer? _toastTimer;
 
+  static const _heroGlows = [
+    (Color(0x3618C8C4), Color(0x3B7DD3FC)),
+    (Color(0x3638BDF8), Color(0x38FDE68A)),
+    (Color(0x30A3E635), Color(0x333F6212)),
+    (Color(0x36F472B6), Color(0x2EBE185D)),
+    (Color(0x30F59E0B), Color(0x38D97757)),
+  ];
+
   @override
   void initState() {
     super.initState();
     widget.controller.addListener(_onControllerUpdate);
-
-    _heroTimer = Timer.periodic(const Duration(seconds: 9), (_) {
-      if (!mounted || _modalAnime != null) return;
-      final count = widget.controller.featuredItems.length;
-      if (count > 1) {
-        setState(() => _heroIndex = (_heroIndex + 1) % count);
-      }
-    });
+    _scrollController.addListener(_syncNavOnScroll);
   }
 
   void _onControllerUpdate() {
@@ -74,40 +78,82 @@ class _MainShellState extends State<MainShell> {
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerUpdate);
-    _heroTimer?.cancel();
+    _scrollController.removeListener(_syncNavOnScroll);
+    _scrollController.dispose();
     _toastTimer?.cancel();
     _searchDebounce?.cancel();
-    _pageController.dispose();
     _searchCtrl.dispose();
     _keyboardFocus.dispose();
     super.dispose();
   }
 
+  void _syncNavOnScroll() {
+    if (!_scrollController.hasClients) return;
+
+    double? topOf(GlobalKey key) {
+      final ctx = key.currentContext;
+      if (ctx == null) return null;
+      final box = ctx.findRenderObject() as RenderBox?;
+      if (box == null) return null;
+      return box.localToGlobal(Offset.zero).dy;
+    }
+
+    final rankY = topOf(_rankingKey);
+    final schedY = topOf(_scheduleKey);
+
+    String next = 'home';
+    if (rankY != null && rankY <= 180) {
+      next = 'ranking';
+    } else if (schedY != null && schedY <= 180) {
+      next = 'schedule';
+    }
+
+    if (next != _activeSection) {
+      setState(() => _activeSection = next);
+    }
+  }
+
+  void _scrollToSection(String section) {
+    setState(() {
+      _showMeDrawer = false;
+      _activeSection = section;
+    });
+    if (section == 'home') {
+      _scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
+    final targetKey = section == 'schedule' ? _scheduleKey : _rankingKey;
+    final ctx = targetKey.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 460),
+        curve: Curves.easeOutCubic,
+        alignment: 0.0,
+      );
+    }
+  }
+
   void _showToast(String msg) {
     _toastTimer?.cancel();
     setState(() => _toastMessage = msg);
-    _toastTimer = Timer(const Duration(milliseconds: 2800), () {
+    _toastTimer = Timer(const Duration(milliseconds: 2400), () {
       if (mounted) setState(() => _toastMessage = null);
     });
-  }
-
-  void _jumpToPage(int index) {
-    final target = index.clamp(0, 3);
-    if (_pageController.hasClients) {
-      _pageController.animateToPage(
-        target,
-        duration: const Duration(milliseconds: 460),
-        curve: Curves.easeOutCubic,
-      );
-    }
-    setState(() => _currentPage = target);
   }
 
   Future<void> _openPlayerModal(
     AnimeShowcaseItem item, {
     String? overrideVideoPath,
   }) async {
-    setState(() => _showSearchDropdown = false);
+    setState(() {
+      _showSearchDropdown = false;
+      _showMeDrawer = false;
+    });
     final persisted = await widget.controller.ensureItemPersisted(item);
     if (!mounted) return;
     setState(() {
@@ -123,7 +169,7 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
-  void _onSearchInputChanged(String value) {
+  void _onSearchChanged(String value) {
     _searchDebounce?.cancel();
     setState(() {
       _searchQuery = value;
@@ -136,9 +182,8 @@ class _MainShellState extends State<MainShell> {
       });
       return;
     }
-
     setState(() => _isSearching = true);
-    _searchDebounce = Timer(const Duration(milliseconds: 360), () async {
+    _searchDebounce = Timer(const Duration(milliseconds: 350), () async {
       final results = await widget.controller.searchRealAnime(value);
       if (!mounted || _searchQuery != value) return;
       setState(() {
@@ -148,40 +193,40 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
-  void _handlePointerSignal(PointerSignalEvent event) {
-    if (_modalAnime != null || event is! PointerScrollEvent) return;
-    final now = DateTime.now();
-    if (now.difference(_lastWheelSnap).inMilliseconds < 420) return;
+  void _nextHero() {
+    final len = widget.controller.featuredItems.length;
+    if (len <= 1) return;
+    setState(() => _heroIndex = (_heroIndex + 1) % len);
+  }
 
-    final dy = event.scrollDelta.dy;
-    if (dy > 18 && _currentPage < 3) {
-      _lastWheelSnap = now;
-      _jumpToPage(_currentPage + 1);
-    } else if (dy < -18 && _currentPage > 0) {
-      _lastWheelSnap = now;
-      _jumpToPage(_currentPage - 1);
-    }
+  void _prevHero() {
+    final len = widget.controller.featuredItems.length;
+    if (len <= 1) return;
+    setState(() => _heroIndex = (_heroIndex - 1 + len) % len);
   }
 
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (event is! KeyDownEvent) return KeyEventResult.ignored;
 
-    if (_modalAnime != null) {
-      if (event.logicalKey == LogicalKeyboardKey.escape) {
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      if (_modalAnime != null) {
         _closePlayerModal();
+        return KeyEventResult.handled;
+      }
+      if (_showMeDrawer) {
+        setState(() => _showMeDrawer = false);
         return KeyEventResult.handled;
       }
       return KeyEventResult.ignored;
     }
 
-    final count = widget.controller.featuredItems.length;
-    if (count > 1 && _currentPage == 0) {
+    if (_modalAnime == null && !_showMeDrawer && !_showSearchDropdown) {
       if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-        setState(() => _heroIndex = (_heroIndex + 1) % count);
+        _nextHero();
         return KeyEventResult.handled;
       }
       if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-        setState(() => _heroIndex = (_heroIndex - 1 + count) % count);
+        _prevHero();
         return KeyEventResult.handled;
       }
     }
@@ -220,7 +265,7 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
-    final featured = ctrl.featuredItems;
+    final glow = _heroGlows[_heroIndex % _heroGlows.length];
 
     return Focus(
       focusNode: _keyboardFocus,
@@ -235,479 +280,494 @@ class _MainShellState extends State<MainShell> {
               setState(() => _showSearchDropdown = false);
             }
           },
-          child: Stack(
-            fit: StackFit.expand,
-            children: [
-              // 4 屏垂直整页吸附容器
-              Listener(
-                onPointerSignal: _handlePointerSignal,
-                child: PageView(
-                  controller: _pageController,
-                  scrollDirection: Axis.vertical,
-                  physics: const PageScrollPhysics(),
-                  onPageChanged: (idx) => setState(() => _currentPage = idx),
-                  children: [
-                    // 第 1 屏：首页（5 部真实高清番剧全屏轮播）
-                    HomePage(
-                      featuredItems: featured,
-                      heroIndex: _heroIndex,
-                      cacheManager: ctrl.cacheManager,
-                      isLoading: ctrl.isLoadingCatalog,
-                      sourceStatus: ctrl.catalogSourceStatus,
-                      onSelectHeroIndex: (idx) =>
-                          setState(() => _heroIndex = idx),
-                      onOpenPlayer: (item) => _openPlayerModal(item),
-                      onScrollToRanking: () => _jumpToPage(1),
-                      onRefreshCatalog: () => ctrl.refreshRemoteCatalog(),
-                    ),
-
-                    // 第 2 屏：排行（当季热门 / 历史高分 / 剧场版）
-                    RankingPage(
-                      seasonalItems: ctrl.rankingForTab('seasonal'),
-                      topItems: ctrl.rankingForTab('top'),
-                      movieItems: ctrl.rankingForTab('movie'),
-                      cacheManager: ctrl.cacheManager,
-                      sourceStatus: ctrl.catalogSourceStatus,
-                      onOpenPlayer: (item) => _openPlayerModal(item),
-                      onRefreshCatalog: () => ctrl.refreshRemoteCatalog(),
-                    ),
-
-                    // 第 3 屏：周表（真实周一～周日放送）
-                    SchedulePage(
-                      items: ctrl.calendarItems,
-                      cacheManager: ctrl.cacheManager,
-                      onOpenPlayer: (item) => _openPlayerModal(item),
-                    ),
-
-                    // 第 4 屏：我（个人空间 + 代理/API + TorrServer + 插槽 + 缓存）
-                    MePage(
-                      controller: ctrl,
-                      onOpenPlayer: (item, {overrideVideoPath}) =>
-                          _openPlayerModal(
-                        item,
-                        overrideVideoPath: overrideVideoPath,
-                      ),
-                      onShowToast: _showToast,
-                    ),
-                  ],
-                ),
-              ),
-
-              // 顶部 68px 一体化无边框罗德岛磨砂顶栏（带 DragToMoveArea + 窗口控制按钮）
-              Positioned(
-                top: 0,
-                left: 0,
-                right: 0,
-                height: 68,
-                child: FrostedGlassBox(
-                  blur: 22,
-                  borderRadius: BorderRadius.zero,
-                  color: const Color(0xC2F5F8FA),
-                  borderColor: const Color(0xC7FFFFFF),
-                  borderWidth: 0,
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x120F172A),
-                      blurRadius: 24,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                  child: Container(
-                    decoration: const BoxDecoration(
-                      border: Border(
-                        bottom: BorderSide(
-                          color: Color(0xD4FFFFFF),
-                          width: 1,
+          child: RhodesGlobalCanvas(
+            glowColor1: glow.$1,
+            glowColor2: glow.$2,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                // ==================== CONTINUOUS NATURAL VERTICAL SCROLL FLOW ====================
+                SingleChildScrollView(
+                  controller: _scrollController,
+                  padding: const EdgeInsets.only(top: 58, bottom: 64),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // SECTION 1: 首页（一体化全宽无边距毛玻璃首屏）
+                      KeyedSubtree(
+                        key: _homeKey,
+                        child: HeroSection(
+                          featuredItems: ctrl.featuredItems,
+                          heroIndex: _heroIndex,
+                          cacheManager: ctrl.cacheManager,
+                          isLoading: ctrl.isLoadingCatalog,
+                          sourceStatus: ctrl.catalogSourceStatus,
+                          onPrevHero: _prevHero,
+                          onNextHero: _nextHero,
+                          onOpenPlayer: (item) => _openPlayerModal(item),
+                          onRefreshCatalog: () => ctrl.refreshRemoteCatalog(),
+                          onChangePoster: (item, path) async {
+                            await ctrl.setCustomWallpaperForWork(item, path);
+                            _showToast('已更新「${item.work.title}」的本地高清封面');
+                          },
                         ),
                       ),
-                    ),
-                    padding: const EdgeInsets.only(left: 24, right: 14),
-                    child: Row(
-                      children: [
-                        // a) 最左侧独立吉祥物预留位 (96px，可拖动窗口)
-                        DragToMoveArea(
-                          child: Tooltip(
-                            message: '吉祥物预留位（按住可拖动窗口）',
-                            child: MouseRegion(
-                              onEnter: (_) =>
-                                  setState(() => _mascotSlotHovered = true),
-                              onExit: (_) =>
-                                  setState(() => _mascotSlotHovered = false),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 200),
-                                width: 96,
-                                height: 40,
-                                decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: _mascotSlotHovered
-                                        ? RhodesPalette.textPlaceholder
-                                            .withValues(alpha: 0.45)
-                                        : Colors.transparent,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
+
+                      // SECTION 2: 更新表（季度下拉 + 周一～周日 + 5 列 3:4 竖版海报网格）
+                      KeyedSubtree(
+                        key: _scheduleKey,
+                        child: ScheduleSection(
+                          calendarItems: ctrl.calendarItems,
+                          cacheManager: ctrl.cacheManager,
+                          onLoadSeason: (season) =>
+                              ctrl.loadSeasonSchedule(season),
+                          onOpenPlayer: (item) => _openPlayerModal(item),
                         ),
-                        const SizedBox(width: 24),
+                      ),
 
-                        // b) 偏左大气排布：首页 / 排行 / 周表
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            _NavPill(
-                              label: '首页',
-                              active: _currentPage == 0,
-                              onTap: () => _jumpToPage(0),
-                            ),
-                            const SizedBox(width: 10),
-                            _NavPill(
-                              label: '排行',
-                              active: _currentPage == 1,
-                              onTap: () => _jumpToPage(1),
-                            ),
-                            const SizedBox(width: 10),
-                            _NavPill(
-                              label: '周表',
-                              active: _currentPage == 2,
-                              onTap: () => _jumpToPage(2),
-                            ),
-                          ],
+                      // SECTION 3: 排行（EPOQUE Top 1–5 竖幅手风琴 + 6–50 名紧凑双列榜）
+                      KeyedSubtree(
+                        key: _rankingKey,
+                        child: RankingSection(
+                          seasonItems: ctrl.rankingForTab('season'),
+                          pastItems: ctrl.rankingForTab('past'),
+                          allItems: ctrl.rankingForTab('all'),
+                          movieItems: ctrl.rankingForTab('movie'),
+                          cacheManager: ctrl.cacheManager,
+                          onOpenPlayer: (item) => _openPlayerModal(item),
                         ),
-
-                        // 中间宽敞弹性拖动区（拉开视觉分布，鼠标按住即可顺滑拖动无边框窗口）
-                        const Expanded(
-                          child: DragToMoveArea(
-                            child: SizedBox(height: 68),
-                          ),
-                        ),
-
-                        // c) 右侧功能区：真实即时搜索框 + 圆形「我」+ 极简窗口控制钮
-                        Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 248,
-                              height: 36,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                              ),
-                              decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.84),
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: _showSearchDropdown
-                                      ? RhodesPalette.accentCyan
-                                      : Colors.white.withValues(alpha: 0.94),
-                                ),
-                              ),
-                              child: Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _searchCtrl,
-                                      style: const TextStyle(
-                                        fontSize: 13,
-                                        color: RhodesPalette.textMain,
-                                      ),
-                                      decoration: const InputDecoration(
-                                        hintText: '搜索真实番剧...',
-                                        hintStyle: TextStyle(
-                                          fontSize: 13,
-                                          color: RhodesPalette.textPlaceholder,
-                                        ),
-                                        border: InputBorder.none,
-                                        isDense: true,
-                                        contentPadding: EdgeInsets.zero,
-                                      ),
-                                      onChanged: _onSearchInputChanged,
-                                    ),
-                                  ),
-                                  if (_isSearching)
-                                    const SizedBox(
-                                      width: 14,
-                                      height: 14,
-                                      child: CircularProgressIndicator(
-                                        strokeWidth: 2,
-                                        color: RhodesPalette.accentCyan,
-                                      ),
-                                    )
-                                  else
-                                    const Icon(
-                                      Icons.search_rounded,
-                                      size: 16,
-                                      color: RhodesPalette.textMuted,
-                                    ),
-                                ],
-                              ),
-                            ),
-                            const SizedBox(width: 12),
-
-                            // 圆形「我」按钮
-                            Tooltip(
-                              message: '个人空间与设置',
-                              child: MouseRegion(
-                                cursor: SystemMouseCursors.click,
-                                child: GestureDetector(
-                                  onTap: () => _jumpToPage(3),
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 180),
-                                    width: 38,
-                                    height: 38,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      color: _currentPage == 3
-                                          ? RhodesPalette.accentCyan
-                                          : Colors.white.withValues(alpha: 0.86),
-                                      border: Border.all(
-                                        color: _currentPage == 3
-                                            ? RhodesPalette.accentCyan
-                                            : Colors.white
-                                                .withValues(alpha: 0.94),
-                                      ),
-                                      boxShadow: const [
-                                        BoxShadow(
-                                          color: Color(0x0D0F172A),
-                                          blurRadius: 8,
-                                          offset: Offset(0, 2),
-                                        ),
-                                      ],
-                                    ),
-                                    child: Text(
-                                      '我',
-                                      style: TextStyle(
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: _currentPage == 3
-                                            ? Colors.white
-                                            : RhodesPalette.textMain,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-
-                            if (Platform.isWindows ||
-                                Platform.isLinux ||
-                                Platform.isMacOS) ...[
-                              Container(
-                                height: 20,
-                                width: 1,
-                                margin:
-                                    const EdgeInsets.symmetric(horizontal: 12),
-                                color: RhodesPalette.textPlaceholder
-                                    .withValues(alpha: 0.35),
-                              ),
-                              _WindowControlBtn(
-                                tooltip: '最小化',
-                                icon: Icons.remove_rounded,
-                                onTap: _minimizeWindow,
-                              ),
-                              const SizedBox(width: 4),
-                              _WindowControlBtn(
-                                tooltip: _isWindowMaximized ? '还原' : '最大化',
-                                icon: _isWindowMaximized
-                                    ? Icons.filter_none_rounded
-                                    : Icons.crop_square_rounded,
-                                iconSize: _isWindowMaximized ? 14 : 15,
-                                onTap: _toggleMaximizeWindow,
-                              ),
-                              const SizedBox(width: 4),
-                              _WindowControlBtn(
-                                tooltip: '关闭并自动清理临时缓存',
-                                icon: Icons.close_rounded,
-                                isClose: true,
-                                onTap: _closeAppCleanly,
-                              ),
-                            ],
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-
-              // 顶栏实时搜索毛玻璃下拉联想
-              if (_showSearchDropdown)
-                Positioned(
-                  top: 74,
-                  right: 176,
-                  width: 360,
-                  child: FrostedGlassBox(
-                    blur: 24,
-                    borderRadius: BorderRadius.circular(16),
-                    padding: const EdgeInsets.all(8),
-                    child: _isSearching
-                        ? const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 20),
-                            child: Center(
-                              child: SizedBox(
-                                width: 20,
-                                height: 20,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color: RhodesPalette.accentCyan,
-                                ),
-                              ),
-                            ),
-                          )
-                        : _searchResults.isEmpty
-                            ? const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 16),
-                                child: Text(
-                                  '未搜索到匹配番剧，可尝试日文/英文名或检查代理',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    color: RhodesPalette.textMuted,
-                                  ),
-                                ),
-                              )
-                            : ConstrainedBox(
-                                constraints:
-                                    const BoxConstraints(maxHeight: 360),
-                                child: ListView.separated(
-                                  shrinkWrap: true,
-                                  itemCount: _searchResults.length,
-                                  separatorBuilder: (_, _) =>
-                                      const SizedBox(height: 4),
-                                  itemBuilder: (_, idx) {
-                                    final item = _searchResults[idx];
-                                    return InkWell(
-                                      borderRadius: BorderRadius.circular(12),
-                                      onTap: () {
-                                        _searchCtrl.clear();
-                                        setState(() {
-                                          _searchQuery = '';
-                                          _showSearchDropdown = false;
-                                        });
-                                        _openPlayerModal(item);
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 6,
-                                        ),
-                                        child: Row(
-                                          children: [
-                                            ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(6),
-                                              child: SizedBox(
-                                                width: 34,
-                                                height: 48,
-                                                child: RhodesCachedImage(
-                                                  url: item.work.hasPoster
-                                                      ? item.work.posterUrl
-                                                      : item.work.bannerUrl,
-                                                  cacheManager:
-                                                      ctrl.cacheManager,
-                                                ),
-                                              ),
-                                            ),
-                                            const SizedBox(width: 10),
-                                            Expanded(
-                                              child: Column(
-                                                crossAxisAlignment:
-                                                    CrossAxisAlignment.start,
-                                                children: [
-                                                  Text(
-                                                    item.work.title,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontSize: 13.5,
-                                                      fontWeight:
-                                                          FontWeight.w600,
-                                                      color: RhodesPalette
-                                                          .textMain,
-                                                    ),
-                                                  ),
-                                                  Text(
-                                                    '${item.work.year} · ${item.work.originalTitle.isNotEmpty ? item.work.originalTitle : item.work.description}',
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: const TextStyle(
-                                                      fontSize: 11,
-                                                      color: RhodesPalette
-                                                          .textMuted,
-                                                    ),
-                                                  ),
-                                                ],
-                                              ),
-                                            ),
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              item.work.score,
-                                              style: RhodesPalette.mono(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w700,
-                                                color: RhodesPalette.accentCyan,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                    );
-                                  },
-                                ),
-                              ),
+                      ),
+                    ],
                   ),
                 ),
 
-              // 毛玻璃播放浮窗 + 纯黑全屏暗黑影院
-              if (_modalAnime != null)
-                PlayerModalOverlay(
-                  controller: ctrl,
-                  item: _modalAnime!,
-                  initialVideoPath: _modalOverrideVideoPath,
-                  onClose: _closePlayerModal,
-                  onShowToast: _showToast,
-                ),
-
-              // Toast 浮层
-              if (_toastMessage != null)
+                // ==================== FIXED COMPACT 58PX TOP NAV BAR ====================
                 Positioned(
-                  bottom: 24,
+                  top: 0,
                   left: 0,
                   right: 0,
-                  child: IgnorePointer(
-                    child: Center(
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 18,
-                          vertical: 9,
-                        ),
-                        decoration: BoxDecoration(
-                          color: RhodesPalette.textMain,
-                          borderRadius: BorderRadius.circular(999),
-                          boxShadow: const [
-                            BoxShadow(
-                              color: Color(0x38000000),
-                              blurRadius: 18,
-                              offset: Offset(0, 6),
+                  height: 58,
+                  child: FrostedGlassBox(
+                    blur: 22,
+                    borderRadius: BorderRadius.zero,
+                    showHorizontalBorder: false,
+                    color: const Color(0xC7F8FAFC),
+                    borderColor: const Color(0xE0FFFFFF),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x0D1C242B),
+                        blurRadius: 20,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                    child: Padding(
+                      padding: const EdgeInsets.only(left: 18, right: 12),
+                      child: Row(
+                        children: [
+                          // 1. 最左侧吉祥物预留位 (56px, 可拖动窗口)
+                          DragToMoveArea(
+                            child: Tooltip(
+                              message: '吉祥物预留位（按住可拖动窗口）',
+                              child: MouseRegion(
+                                onEnter: (_) =>
+                                    setState(() => _mascotHovered = true),
+                                onExit: (_) =>
+                                    setState(() => _mascotHovered = false),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 180),
+                                  width: 56,
+                                  height: 36,
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: _mascotHovered
+                                          ? RhodesPalette.textPlaceholder
+                                              .withValues(alpha: 0.5)
+                                          : Colors.transparent,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+
+                          // 2. 主导航胶囊：首页 | 更新表 | 排行
+                          _TopNavPill(
+                            label: '首页',
+                            active: _activeSection == 'home',
+                            onTap: () => _scrollToSection('home'),
+                          ),
+                          const SizedBox(width: 6),
+                          _TopNavPill(
+                            label: '更新表',
+                            active: _activeSection == 'schedule',
+                            onTap: () => _scrollToSection('schedule'),
+                          ),
+                          const SizedBox(width: 6),
+                          _TopNavPill(
+                            label: '排行',
+                            active: _activeSection == 'ranking',
+                            onTap: () => _scrollToSection('ranking'),
+                          ),
+
+                          // 3. 弹性开放拖动区
+                          const Expanded(
+                            child: DragToMoveArea(
+                              child: SizedBox(height: 58),
+                            ),
+                          ),
+
+                          // 4. 右侧：搜索框 + 圆形「我」+ 极简无边框窗口控制钮
+                          Container(
+                            width: 242,
+                            height: 34,
+                            padding: const EdgeInsets.symmetric(horizontal: 14),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.95),
+                              borderRadius: BorderRadius.circular(999),
+                              border: Border.all(
+                                color: _showSearchDropdown
+                                    ? RhodesPalette.accentCyan
+                                    : Colors.white,
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x0A1C242B),
+                                  blurRadius: 8,
+                                  offset: Offset(0, 2),
+                                ),
+                              ],
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: TextField(
+                                    controller: _searchCtrl,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: RhodesPalette.textMain,
+                                    ),
+                                    decoration: const InputDecoration(
+                                      hintText: '搜索番剧...',
+                                      hintStyle: TextStyle(
+                                        fontSize: 13,
+                                        color: RhodesPalette.textPlaceholder,
+                                      ),
+                                      border: InputBorder.none,
+                                      isDense: true,
+                                      contentPadding: EdgeInsets.zero,
+                                    ),
+                                    onChanged: _onSearchChanged,
+                                  ),
+                                ),
+                                if (_isSearching)
+                                  const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: RhodesPalette.accentCyan,
+                                    ),
+                                  )
+                                else
+                                  const Icon(
+                                    Icons.search_rounded,
+                                    size: 16,
+                                    color: RhodesPalette.textMuted,
+                                  ),
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+
+                          // 圆形「我」按钮（唤起右侧 Personal Console. 抽屉）
+                          Tooltip(
+                            message: '个人终端控制台',
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () => setState(
+                                  () => _showMeDrawer = !_showMeDrawer,
+                                ),
+                                child: AnimatedContainer(
+                                  duration: const Duration(milliseconds: 160),
+                                  width: 36,
+                                  height: 36,
+                                  alignment: Alignment.center,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: _showMeDrawer
+                                        ? RhodesPalette.accentCyan
+                                        : Colors.white.withValues(alpha: 0.92),
+                                    border: Border.all(
+                                      color: _showMeDrawer
+                                          ? RhodesPalette.accentCyan
+                                          : Colors.white,
+                                    ),
+                                    boxShadow: const [
+                                      BoxShadow(
+                                        color: Color(0x0D1C242B),
+                                        blurRadius: 8,
+                                        offset: Offset(0, 2),
+                                      ),
+                                    ],
+                                  ),
+                                  child: Text(
+                                    '我',
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: _showMeDrawer
+                                          ? Colors.white
+                                          : RhodesPalette.textMain,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+
+                          if (Platform.isWindows ||
+                              Platform.isLinux ||
+                              Platform.isMacOS) ...[
+                            Container(
+                              height: 18,
+                              width: 1,
+                              margin: const EdgeInsets.symmetric(horizontal: 10),
+                              color: RhodesPalette.textPlaceholder
+                                  .withValues(alpha: 0.32),
+                            ),
+                            _WindowBtn(
+                              tooltip: '最小化',
+                              icon: Icons.remove_rounded,
+                              onTap: _minimizeWindow,
+                            ),
+                            const SizedBox(width: 3),
+                            _WindowBtn(
+                              tooltip: _isWindowMaximized ? '还原' : '最大化',
+                              icon: _isWindowMaximized
+                                  ? Icons.filter_none_rounded
+                                  : Icons.crop_square_rounded,
+                              iconSize: _isWindowMaximized ? 13 : 14,
+                              onTap: _toggleMaximizeWindow,
+                            ),
+                            const SizedBox(width: 3),
+                            _WindowBtn(
+                              tooltip: '关闭并自动清理缓存',
+                              icon: Icons.close_rounded,
+                              isClose: true,
+                              onTap: _closeAppCleanly,
                             ),
                           ],
-                        ),
-                        child: Text(
-                          _toastMessage!,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w500,
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+                // ==================== INSTANT SEARCH DROPDOWN ====================
+                if (_showSearchDropdown)
+                  Positioned(
+                    top: 64,
+                    right: 162,
+                    width: 340,
+                    child: FrostedGlassBox(
+                      blur: 24,
+                      borderRadius: BorderRadius.circular(16),
+                      color: const Color(0xE8FFFFFF),
+                      padding: const EdgeInsets.all(8),
+                      child: _isSearching
+                          ? const Padding(
+                              padding: EdgeInsets.symmetric(vertical: 18),
+                              child: Center(
+                                child: SizedBox(
+                                  width: 18,
+                                  height: 18,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: RhodesPalette.accentCyan,
+                                  ),
+                                ),
+                              ),
+                            )
+                          : _searchResults.isEmpty
+                              ? const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 16),
+                                  child: Text(
+                                    '未找到匹配番剧',
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: RhodesPalette.textMuted,
+                                    ),
+                                  ),
+                                )
+                              : ConstrainedBox(
+                                  constraints:
+                                      const BoxConstraints(maxHeight: 340),
+                                  child: ListView.separated(
+                                    shrinkWrap: true,
+                                    itemCount: _searchResults.length,
+                                    separatorBuilder: (_, _) =>
+                                        const SizedBox(height: 4),
+                                    itemBuilder: (_, idx) {
+                                      final item = _searchResults[idx];
+                                      return InkWell(
+                                        borderRadius: BorderRadius.circular(12),
+                                        onTap: () {
+                                          _searchCtrl.clear();
+                                          setState(() {
+                                            _searchQuery = '';
+                                            _showSearchDropdown = false;
+                                          });
+                                          _openPlayerModal(item);
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 8,
+                                            vertical: 6,
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              ClipRRect(
+                                                borderRadius:
+                                                    BorderRadius.circular(8),
+                                                child: SizedBox(
+                                                  width: 36,
+                                                  height: 48,
+                                                  child: RhodesCachedImage(
+                                                    url: item.work.hasPoster
+                                                        ? item.work.posterUrl
+                                                        : item.work.bannerUrl,
+                                                    cacheManager:
+                                                        ctrl.cacheManager,
+                                                  ),
+                                                ),
+                                              ),
+                                              const SizedBox(width: 10),
+                                              Expanded(
+                                                child: Column(
+                                                  crossAxisAlignment:
+                                                      CrossAxisAlignment.start,
+                                                  children: [
+                                                    Text(
+                                                      item.work.title,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: const TextStyle(
+                                                        fontSize: 13.5,
+                                                        fontWeight:
+                                                            FontWeight.w600,
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      '${item.work.year} · ★ ${item.work.score}',
+                                                      style: const TextStyle(
+                                                        fontSize: 11,
+                                                        color: RhodesPalette
+                                                            .textMuted,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                              ),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 2,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: RhodesPalette
+                                                      .accentCyan
+                                                      .withValues(alpha: 0.14),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                          999),
+                                                ),
+                                                child: Text(
+                                                  item.primaryEdition,
+                                                  style: const TextStyle(
+                                                    fontSize: 10,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: RhodesPalette
+                                                        .accentCyanDark,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                  ),
+                                ),
+                    ),
+                  ),
+
+                // ==================== PERSONAL CONSOLE DRAWER ('我') ====================
+                if (_showMeDrawer)
+                  PersonalConsoleDrawer(
+                    controller: ctrl,
+                    onClose: () => setState(() => _showMeDrawer = false),
+                    onOpenPlayer: (item, {overrideVideoPath}) =>
+                        _openPlayerModal(
+                      item,
+                      overrideVideoPath: overrideVideoPath,
+                    ),
+                    onShowToast: _showToast,
+                  ),
+
+                // ==================== PLAY. MODAL + DARK CINEMA ====================
+                if (_modalAnime != null)
+                  PlayerModalOverlay(
+                    controller: ctrl,
+                    item: _modalAnime!,
+                    initialVideoPath: _modalOverrideVideoPath,
+                    onClose: _closePlayerModal,
+                    onShowToast: _showToast,
+                  ),
+
+                // ==================== TOAST NOTIFICATION ====================
+                if (_toastMessage != null)
+                  Positioned(
+                    bottom: 24,
+                    left: 0,
+                    right: 0,
+                    child: IgnorePointer(
+                      child: Center(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 18,
+                            vertical: 9,
+                          ),
+                          decoration: BoxDecoration(
+                            color: RhodesPalette.textMain,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x38000000),
+                                blurRadius: 18,
+                                offset: Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: Text(
+                            _toastMessage!,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                            ),
                           ),
                         ),
                       ),
                     ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),
@@ -715,8 +775,8 @@ class _MainShellState extends State<MainShell> {
   }
 }
 
-class _NavPill extends StatefulWidget {
-  const _NavPill({
+class _TopNavPill extends StatefulWidget {
+  const _TopNavPill({
     required this.label,
     required this.active,
     required this.onTap,
@@ -727,10 +787,10 @@ class _NavPill extends StatefulWidget {
   final VoidCallback onTap;
 
   @override
-  State<_NavPill> createState() => _NavPillState();
+  State<_TopNavPill> createState() => _TopNavPillState();
 }
 
-class _NavPillState extends State<_NavPill> {
+class _TopNavPillState extends State<_TopNavPill> {
   bool _hovered = false;
 
   @override
@@ -742,26 +802,26 @@ class _NavPillState extends State<_NavPill> {
       child: GestureDetector(
         onTap: widget.onTap,
         child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 7),
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           decoration: BoxDecoration(
             color: widget.active
                 ? RhodesPalette.accentCyan
                 : (_hovered
-                    ? Colors.white.withValues(alpha: 0.80)
+                    ? Colors.white.withValues(alpha: 0.84)
                     : Colors.transparent),
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
             widget.label,
             style: TextStyle(
-              fontSize: 14,
-              fontWeight: FontWeight.w500,
+              fontSize: 13.5,
+              fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
               color: widget.active
                   ? Colors.white
                   : (_hovered
                       ? RhodesPalette.textMain
-                      : RhodesPalette.textSecondary),
+                      : const Color(0xFF4B5866)),
             ),
           ),
         ),
@@ -770,13 +830,13 @@ class _NavPillState extends State<_NavPill> {
   }
 }
 
-class _WindowControlBtn extends StatefulWidget {
-  const _WindowControlBtn({
+class _WindowBtn extends StatefulWidget {
+  const _WindowBtn({
     required this.tooltip,
     required this.icon,
     required this.onTap,
     this.isClose = false,
-    this.iconSize = 16,
+    this.iconSize = 15,
   });
 
   final String tooltip;
@@ -786,10 +846,10 @@ class _WindowControlBtn extends StatefulWidget {
   final double iconSize;
 
   @override
-  State<_WindowControlBtn> createState() => _WindowControlBtnState();
+  State<_WindowBtn> createState() => _WindowBtnState();
 }
 
-class _WindowControlBtnState extends State<_WindowControlBtn> {
+class _WindowBtnState extends State<_WindowBtn> {
   bool _hovered = false;
 
   @override
@@ -803,9 +863,9 @@ class _WindowControlBtnState extends State<_WindowControlBtn> {
         child: GestureDetector(
           onTap: widget.onTap,
           child: AnimatedContainer(
-            duration: const Duration(milliseconds: 150),
-            width: 30,
-            height: 30,
+            duration: const Duration(milliseconds: 140),
+            width: 28,
+            height: 28,
             alignment: Alignment.center,
             decoration: BoxDecoration(
               shape: BoxShape.circle,
@@ -820,7 +880,7 @@ class _WindowControlBtnState extends State<_WindowControlBtn> {
               size: widget.iconSize,
               color: _hovered && widget.isClose
                   ? Colors.white
-                  : RhodesPalette.textSecondary,
+                  : RhodesPalette.textMuted,
             ),
           ),
         ),

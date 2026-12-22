@@ -1,10 +1,12 @@
 import 'dart:io';
 
+import 'package:anime_client/app/app_controller.dart';
 import 'package:anime_client/core/cache/temp_cache_manager.dart';
 import 'package:anime_client/core/database/app_database.dart';
 import 'package:anime_client/core/network/proxy_http_client.dart';
 import 'package:anime_client/core/services/bangumi_service.dart';
 import 'package:anime_client/core/services/magnet_source_resolver.dart';
+import 'package:anime_client/core/streaming/torrserver_manager.dart';
 import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
@@ -157,6 +159,90 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         ),
         'PROXY 127.0.0.1:7890; DIRECT',
       );
+    });
+
+    test('V2.1 strips season suffixes and generates Chinese-first fallback keywords',
+        () {
+      final kws = MagnetSourceResolver.buildSearchKeywords(
+        titleCn: 'Re：从零开始的异世界生活 第四季 夺还篇',
+        originalTitle: 'Re:ゼロから始める異世界生活 4th season',
+      );
+      expect(kws.first, 'Re：从零开始的异世界生活');
+      expect(kws, contains('Re'));
+      expect(kws.any((k) => k.contains('ゼロ')), isTrue);
+    });
+
+    test('V2.1 Hero filter rejects unaired future anime and English-only summaries',
+        () {
+      final futureAnime = const RemoteAnimeEntry(
+        id: 'bgm_future',
+        titleCn: '未开播未来番',
+        titleOriginal: 'Future',
+        description: '这是一段很长的简体中文简介用于测试未来未开播过滤。',
+        score: '9.2',
+        numericScore: 9.2,
+        year: 2028,
+        airDateStr: '2028-04-01',
+        airDay: 6,
+        airTime: '2028-04-01',
+        posterUrl: 'https://example.com/p.jpg',
+        categories: ['all', 'seasonal'],
+      );
+      final englishAnime = const RemoteAnimeEntry(
+        id: 'bgm_en',
+        titleCn: 'Frieren',
+        titleOriginal: 'Sousou no Frieren',
+        description: 'An elf mage goes on a journey after defeating the demon king.',
+        score: '9.0',
+        numericScore: 9.0,
+        year: 2023,
+        airDateStr: '2023-09-29',
+        airDay: 5,
+        airTime: '2023-09-29',
+        posterUrl: 'https://example.com/p.jpg',
+        categories: ['all', 'top'],
+      );
+      final validAnime = const RemoteAnimeEntry(
+        id: 'bgm_400602',
+        titleCn: '葬送的芙莉莲',
+        titleOriginal: '葬送のフリーレン',
+        description: '打倒魔王的勇者一行人之一、身为精灵的魔法使芙莉莲踏上了了解人类的旅程。',
+        score: '8.6',
+        numericScore: 8.6,
+        year: 2023,
+        airDateStr: '2023-09-29',
+        airDay: 5,
+        airTime: '2023-09-29',
+        posterUrl: 'https://example.com/p.jpg',
+        categories: ['all', 'top'],
+      );
+
+      final picked = AppController.selectQualifiedHeroEntries(
+        seasonal: [futureAnime],
+        top: [englishAnime, validAnime],
+        calendar: const [],
+      );
+      expect(picked.length, 1);
+      expect(picked.first.id, 'bgm_400602');
+    });
+
+    test('V2.1 TorrServer main-video picker skips txt/small promos and selects main MKV/MP4',
+        () {
+      final files = [
+        {'id': 1, 'path': 'pack/readme.txt', 'length': 1024},
+        {'id': 2, 'path': 'pack/NCOP_1080p.mkv', 'length': 12 * 1024 * 1024},
+        {'id': 3, 'path': 'pack/[Sub] Frieren [01][1080p].mkv', 'length': 620 * 1024 * 1024},
+        {'id': 4, 'path': 'pack/[Sub] Frieren [02][1080p].mkv', 'length': 640 * 1024 * 1024},
+      ];
+      final pickedEp2 = TorrServerManager.selectBestMainVideoFile(
+        files,
+        targetEpisode: 2,
+      );
+      expect(pickedEp2, isNotNull);
+      expect(pickedEp2!.id, 4);
+
+      final pickedLargest = TorrServerManager.selectBestMainVideoFile(files);
+      expect(pickedLargest!.id, 4);
     });
   });
 

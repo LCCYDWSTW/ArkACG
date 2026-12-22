@@ -16,7 +16,11 @@ import '../domain/models/anime_models.dart';
 import '../domain/slots/provider_slots.dart';
 import '../plugins/builtin_slots.dart';
 
-/// 全局应用核心控制器（V2：真实 Bangumi + AniList HD Banner + Mikan/BT RSS + 本机 TorrServer + MPV RTX 4060）
+/// 全局应用核心控制器（V2.1）：
+/// - 严格锁死 Bangumi 简体中文元数据（name_cn + 中文 summary），绝对禁止 AniList 覆盖文本
+/// - AniList 仅用于按原名匹配高清 16:9 横版 bannerImage URL
+/// - 首屏 5 部严格筛选“已开播 + 高分 + 拥有完整中文标题与中文简介”的热门番剧
+/// - 支持用户为任意番剧手动指定本地高清壁纸并持久化到 SQLite
 class AppController extends ChangeNotifier {
   AppController._({
     required this.db,
@@ -46,16 +50,17 @@ class AppController extends ChangeNotifier {
   List<SlotConfig> _slots;
   String? _attachedLocalSubPath;
 
-  // V2 真实番剧库状态（支持离线磁盘缓存秒开 + 在线异步刷新）
   bool _isLoadingCatalog = true;
-  String _catalogSourceStatus = '正在同步真实番剧库...';
+  String _catalogSourceStatus = '正在同步 Bangumi 简中番剧库...';
   List<AnimeShowcaseItem> _heroItems = const [];
   final Map<String, List<AnimeShowcaseItem>> _rankingByTab = {
-    'seasonal': const [],
-    'top': const [],
+    'season': const [],
+    'past': const [],
+    'all': const [],
     'movie': const [],
   };
   List<AnimeShowcaseItem> _calendarItems = const [];
+  final Map<String, List<AnimeShowcaseItem>> _seasonScheduleCache = {};
 
   GpuEnvironmentInfo get gpuInfo => _gpuInfo;
   AppSettings get settings => _settings;
@@ -71,7 +76,34 @@ class AppController extends ChangeNotifier {
   List<AnimeShowcaseItem> rankingForTab(String tab) =>
       _rankingByTab[tab] ?? const [];
 
-  /// 继续观看列表（真实 SQLite 防归零续播记录 + 已入库本地/追番作品）
+  /// 按季度获取「更新表」真实番剧（当前季用 Bangumi /calendar，历史季动态拉取并缓存）
+  Future<List<AnimeShowcaseItem>> loadSeasonSchedule(String seasonLabel) async {
+    if (seasonLabel == '当季新番') {
+      return _calendarItems;
+    }
+    if (_seasonScheduleCache.containsKey(seasonLabel)) {
+      return _seasonScheduleCache[seasonLabel]!;
+    }
+    final (year, startM, endM) = switch (seasonLabel) {
+      '2026年秋季' => (2026, 10, 12),
+      '2026年夏季' => (2026, 7, 9),
+      '2026年春季' => (2026, 4, 6),
+      '2026年冬季' => (2026, 1, 3),
+      _ => (2026, 10, 12),
+    };
+    final list = await bangumiService.fetchSeasonAnime(
+      year: year,
+      startMonth: startM,
+      endMonth: endM,
+    );
+    final mapped = list.map(_entryToShowcase).toList();
+    if (mapped.isNotEmpty) {
+      _seasonScheduleCache[seasonLabel] = mapped;
+      notifyListeners();
+    }
+    return mapped.isNotEmpty ? mapped : _calendarItems;
+  }
+
   List<AnimeShowcaseItem> get continueWatchingItems {
     final withProg = _dbItems
         .where((e) => e.latestProgress != null || e.work.isUserAdded)
@@ -88,7 +120,6 @@ class AppController extends ChangeNotifier {
     final db = await AppDatabase.open();
     final settings = await db.loadSettings();
 
-    // 1. 立即应用代理配置（system/custom/direct），127.0.0.1 始终强制直连
     await ProxyHttpClient.applyConfig(
       NetworkProxyConfig(
         mode: settings.proxyMode,
@@ -96,7 +127,6 @@ class AppController extends ChangeNotifier {
       ),
     );
 
-    // 2. 初始化受控临时缓存目录（启动仅清理孤立流式缓冲与临时繁转简字幕，保留 API/封面缓存实现秒开）
     final cacheManager = await TempCacheManager.init(
       limitGb: settings.cacheLimitGb,
     );
@@ -139,7 +169,6 @@ class AppController extends ChangeNotifier {
       slots: slots,
     );
 
-    // 异步探测显卡并绑定 RTX 4060
     GpuDetector.detect().then((detected) async {
       ctrl._gpuInfo = detected;
       mpvService.updateGpuInfo(detected);
@@ -147,124 +176,134 @@ class AppController extends ChangeNotifier {
       ctrl.notifyListeners();
     });
 
-    // 先读本地磁盘缓存秒开，再后台拉取最新 Bangumi + AniList 真番剧库
     await ctrl._hydrateCatalogFromDiskCache();
     ctrl.refreshRemoteCatalog();
 
     return ctrl;
   }
 
+  /// 秒读 Bangumi 本地磁盘缓存（只读 Bangumi 中文缓存，绝不用英文 AniList 缓存污染首屏）
   Future<void> _hydrateCatalogFromDiskCache() async {
-    final bgmCal = await bangumiService.readCachedCalendar();
-    final alCal = await anilistService.readCachedList('anilist_calendar.json');
-    final cal = (bgmCal != null && bgmCal.isNotEmpty) ? bgmCal : (alCal ?? const []);
+    final cal = (await bangumiService.readCachedCalendar()) ?? const [];
+    final season =
+        (await bangumiService.readCachedRanking('season')) ??
+            (await bangumiService.readCachedRanking('seasonal')) ??
+            const [];
+    final past = (await bangumiService.readCachedRanking('past')) ?? const [];
+    final all = (await bangumiService.readCachedRanking('all')) ??
+        (await bangumiService.readCachedRanking('top')) ??
+        const [];
+    final movie = (await bangumiService.readCachedRanking('movie')) ?? const [];
 
-    final seasonal = (await bangumiService.readCachedRanking('seasonal')) ??
-        (await anilistService.readCachedList('anilist_rank_seasonal.json')) ??
-        const [];
-    final top = (await bangumiService.readCachedRanking('top')) ??
-        (await anilistService.readCachedList('anilist_rank_top.json')) ??
-        const [];
-    final movie = (await bangumiService.readCachedRanking('movie')) ??
-        (await anilistService.readCachedList('anilist_rank_movie.json')) ??
-        const [];
-
-    if (cal.isNotEmpty || seasonal.isNotEmpty || top.isNotEmpty) {
+    if (cal.isNotEmpty || season.isNotEmpty || all.isNotEmpty) {
       _calendarItems = cal.map(_entryToShowcase).toList();
-      _rankingByTab['seasonal'] = seasonal.map(_entryToShowcase).toList();
-      _rankingByTab['top'] = top.map(_entryToShowcase).toList();
+      _rankingByTab['season'] = season.map(_entryToShowcase).toList();
+      _rankingByTab['past'] = past.map(_entryToShowcase).toList();
+      _rankingByTab['all'] = all.map(_entryToShowcase).toList();
       _rankingByTab['movie'] = movie.map(_entryToShowcase).toList();
-      _rebuildHeroList(seasonal.isNotEmpty ? seasonal : (top.isNotEmpty ? top : cal));
-      _catalogSourceStatus = '已秒读本地缓存 · 后台刷新中';
+      final selectedHeroes = selectQualifiedHeroEntries(
+        seasonal: season,
+        top: all,
+        calendar: cal,
+      );
+      if (selectedHeroes.isNotEmpty) {
+        _rebuildHeroList(selectedHeroes);
+      }
+      _catalogSourceStatus = '已秒读 Bangumi 简中缓存 · 后台更新中';
       _isLoadingCatalog = false;
       notifyListeners();
     }
   }
 
-  /// 刷新真实番剧数据：优先 Bangumi 公开 API，自动通过 AniList 补全 16:9 高清 Banner；
-  /// 若 Bangumi 在当前网络波动超时，无缝回退至 AniList 真实当季/高分/剧场版/周表数据，绝不白屏。
-  Future<void> refreshRemoteCatalog() async {
-    _isLoadingCatalog = _heroItems.isEmpty;
-    notifyListeners();
+  /// V2.1 严格首屏选片规则：
+  /// 1. 必须已开播 (`isAlreadyAired`)，杜绝未开播未来番
+  /// 2. 必须有真实简体中文标题与中文简介 (`hasValidChineseHeroMetadata`)
+  /// 3. 优先高分热番（当季已播高分 + 历史经典高分混合精选 5 部，确保每部都有真片源可播）
+  static List<RemoteAnimeEntry> selectQualifiedHeroEntries({
+    required List<RemoteAnimeEntry> seasonal,
+    required List<RemoteAnimeEntry> top,
+    required List<RemoteAnimeEntry> calendar,
+  }) {
+    final picked = <RemoteAnimeEntry>[];
+    final seenIds = <String>{};
 
-    bool usedBangumi = false;
-    bool usedAniListFallback = false;
-
-    // 1. 拉取当季热门 / 历史高分 / 剧场版 / 周表
-    List<RemoteAnimeEntry> seasonal = const [];
-    List<RemoteAnimeEntry> top = const [];
-    List<RemoteAnimeEntry> movie = const [];
-    List<RemoteAnimeEntry> calendar = const [];
-
-    try {
-      final results = await Future.wait([
-        bangumiService.fetchCalendar(),
-        bangumiService.fetchRanking('seasonal'),
-        bangumiService.fetchRanking('top'),
-        bangumiService.fetchRanking('movie'),
-      ]);
-      calendar = results[0];
-      seasonal = results[1];
-      top = results[2];
-      movie = results[3];
-      usedBangumi = calendar.isNotEmpty || seasonal.isNotEmpty;
-    } catch (_) {
-      usedBangumi = false;
-    }
-
-    // 2. Bangumi 超时或被限流时，无缝切换 AniList 实时真实番剧库（天然自带高清 16:9 横版 Banner）
-    if (!usedBangumi) {
-      try {
-        final alResults = await Future.wait([
-          anilistService.fetchWeeklySchedule(),
-          anilistService.fetchRanking('seasonal'),
-          anilistService.fetchRanking('top'),
-          anilistService.fetchRanking('movie'),
-        ]);
-        calendar = alResults[0];
-        seasonal = alResults[1];
-        top = alResults[2];
-        movie = alResults[3];
-        usedAniListFallback = seasonal.isNotEmpty || top.isNotEmpty;
-      } catch (_) {}
-    }
-
-    // 3. 若使用 Bangumi 数据，自动为首屏精选 5 部匹配 AniList 高清 16:9 横版 bannerImage
-    final heroCandidates =
-        (seasonal.isNotEmpty ? seasonal : (top.isNotEmpty ? top : calendar))
-            .take(5)
-            .toList();
-
-    final enrichedHeroes = <RemoteAnimeEntry>[];
-    for (final entry in heroCandidates) {
-      if (entry.bannerUrl != null && entry.bannerUrl!.startsWith('http')) {
-        enrichedHeroes.add(entry);
-      } else {
-        final searchKey = entry.titleOriginal.isNotEmpty
-            ? entry.titleOriginal
-            : entry.titleCn;
-        final bannerInfo = await anilistService.resolveBannerForTitle(searchKey);
-        enrichedHeroes.add(
-          entry.copyWith(
-            bannerUrl: bannerInfo?.bannerImage,
-            anilistId: bannerInfo?.anilistId,
-            titleRomaji: bannerInfo?.titleRomaji,
-            posterUrl: entry.posterUrl.isNotEmpty
-                ? entry.posterUrl
-                : bannerInfo?.coverExtraLarge,
-          ),
-        );
+    void tryAddFrom(List<RemoteAnimeEntry> pool, {required double minScore, int maxTake = 5}) {
+      int added = 0;
+      for (final e in pool) {
+        if (picked.length >= 5 || added >= maxTake) break;
+        if (seenIds.contains(e.id)) continue;
+        if (!e.isAlreadyAired) continue;
+        if (!e.hasValidChineseHeroMetadata) continue;
+        if (e.numericScore < minScore) continue;
+        seenIds.add(e.id);
+        picked.add(e);
+        added++;
       }
     }
 
-    if (enrichedHeroes.isNotEmpty) {
-      _rebuildHeroList(enrichedHeroes);
+    // 先从当季已开播高分新番挑最多 2 部，再从历史高分经典（如葬送的芙莉莲等）挑 3 部，确保画质与片源全在线
+    tryAddFrom(seasonal, minScore: 7.2, maxTake: 2);
+    tryAddFrom(top, minScore: 8.0, maxTake: 5);
+    if (picked.length < 5) {
+      tryAddFrom(seasonal, minScore: 6.5, maxTake: 5);
     }
-    if (seasonal.isNotEmpty) {
-      _rankingByTab['seasonal'] = seasonal.map(_entryToShowcase).toList();
+    if (picked.length < 5) {
+      tryAddFrom(calendar, minScore: 6.5, maxTake: 5);
     }
-    if (top.isNotEmpty) {
-      _rankingByTab['top'] = top.map(_entryToShowcase).toList();
+    return picked;
+  }
+
+  /// V2.1 独立容错拉取 Bangumi 简中数据（单个接口失败绝不牵连其他接口，AniList 仅补充横版 Banner URL）
+  Future<void> refreshRemoteCatalog() async {
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    _isLoadingCatalog = _heroItems.isEmpty;
+    notifyListeners();
+
+    Future<List<RemoteAnimeEntry>> safeFetch(
+      Future<List<RemoteAnimeEntry>> Function() fn,
+      Future<List<RemoteAnimeEntry>?> Function() cacheFallback,
+    ) async {
+      try {
+        final live = await fn();
+        if (live.isNotEmpty) return live;
+      } catch (_) {}
+      return (await cacheFallback()) ?? const [];
+    }
+
+    final results = await Future.wait([
+      safeFetch(bangumiService.fetchCalendar, bangumiService.readCachedCalendar),
+      safeFetch(
+        () => bangumiService.fetchRanking('season'),
+        () => bangumiService.readCachedRanking('season'),
+      ),
+      safeFetch(
+        () => bangumiService.fetchRanking('past'),
+        () => bangumiService.readCachedRanking('past'),
+      ),
+      safeFetch(
+        () => bangumiService.fetchRanking('all'),
+        () => bangumiService.readCachedRanking('all'),
+      ),
+      safeFetch(
+        () => bangumiService.fetchRanking('movie'),
+        () => bangumiService.readCachedRanking('movie'),
+      ),
+    ]);
+
+    final calendar = results[0];
+    final season = results[1];
+    final past = results[2];
+    final all = results[3];
+    final movie = results[4];
+
+    if (season.isNotEmpty) {
+      _rankingByTab['season'] = season.map(_entryToShowcase).toList();
+    }
+    if (past.isNotEmpty) {
+      _rankingByTab['past'] = past.map(_entryToShowcase).toList();
+    }
+    if (all.isNotEmpty) {
+      _rankingByTab['all'] = all.map(_entryToShowcase).toList();
     }
     if (movie.isNotEmpty) {
       _rankingByTab['movie'] = movie.map(_entryToShowcase).toList();
@@ -273,14 +312,21 @@ class AppController extends ChangeNotifier {
       _calendarItems = calendar.map(_entryToShowcase).toList();
     }
 
-    if (usedBangumi) {
-      _catalogSourceStatus = 'Bangumi API + AniList 16:9 HD';
-    } else if (usedAniListFallback) {
-      _catalogSourceStatus = 'AniList 实时番剧库（可在「我」配置代理直连 Bangumi）';
-    } else if (_heroItems.isNotEmpty) {
-      _catalogSourceStatus = '离线缓存模式（未连接公网）';
-    } else {
-      _catalogSourceStatus = '网络暂不可达 · 请在「我」页面配置本机代理后刷新';
+    // 精选 5 部已开播、高分、完整简体中文的番剧进入首屏
+    final heroCandidates = selectQualifiedHeroEntries(
+      seasonal: season,
+      top: all,
+      calendar: calendar,
+    );
+
+    if (heroCandidates.isNotEmpty) {
+      _rebuildHeroList(heroCandidates);
+      _isLoadingCatalog = false;
+      _catalogSourceStatus = 'Bangumi 简中实时库';
+      notifyListeners();
+    } else if (_heroItems.isEmpty) {
+      _catalogSourceStatus =
+          'Bangumi 暂不可达 · 请在右上角「我」开启系统/自定义代理后重试';
     }
 
     _isLoadingCatalog = false;
@@ -289,8 +335,8 @@ class AppController extends ChangeNotifier {
   }
 
   void _rebuildHeroList(List<RemoteAnimeEntry> list) {
-    final top5 = list.take(5).toList();
-    _heroItems = top5
+    _heroItems = list
+        .take(5)
         .map((e) => _entryToShowcase(e, featured: true))
         .toList();
   }
@@ -302,9 +348,11 @@ class AppController extends ChangeNotifier {
     final existing = _dbItems.where((x) => x.work.id == entry.id).firstOrNull;
     final work = entry.toWork(
       featured: featured,
-      createdAt: existing?.work.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+      createdAt:
+          existing?.work.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+      customWallpaperPath: existing?.work.customWallpaperPath ?? '',
     );
-    final epCount = work.totalEpisodes.clamp(1, 24);
+    final epCount = work.totalEpisodes.clamp(1, 36);
     final episodes = existing != null && existing.episodes.isNotEmpty
         ? existing.episodes
         : List.generate(
@@ -346,27 +394,45 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// 顶栏即时搜索：并发搜索 Bangumi + AniList + 本机已入库番剧
+  /// 为指定番剧手动设置本地高清壁纸（持久化到 SQLite 并立即刷新首屏）
+  Future<void> setCustomWallpaperForWork(
+    AnimeShowcaseItem item,
+    String localImagePath,
+  ) async {
+    final updatedWork = item.work.copyWith(customWallpaperPath: localImagePath);
+    await db.upsertWork(updatedWork);
+    _dbItems = await db.loadShowcaseItems();
+    _heroItems = _heroItems.map((h) {
+      if (h.work.id == updatedWork.id) {
+        return AnimeShowcaseItem(
+          work: h.work.copyWith(customWallpaperPath: localImagePath),
+          releases: h.releases,
+          episodes: h.episodes,
+          latestProgress: h.latestProgress,
+        );
+      }
+      return h;
+    }).toList();
+    notifyListeners();
+  }
+
+  /// 顶栏即时搜索：严格以 Bangumi 简中结果为主 + 本地已入库番剧
   Future<List<AnimeShowcaseItem>> searchRealAnime(String keyword) async {
     final q = keyword.trim();
     if (q.isEmpty) return const [];
 
     final localMatches = _dbItems
-        .where((e) =>
-            e.work.title.toLowerCase().contains(q.toLowerCase()) ||
-            e.work.originalTitle.toLowerCase().contains(q.toLowerCase()))
+        .where(
+          (e) =>
+              e.work.title.toLowerCase().contains(q.toLowerCase()) ||
+              e.work.originalTitle.toLowerCase().contains(q.toLowerCase()),
+        )
         .toList();
 
     List<RemoteAnimeEntry> remote = const [];
     try {
       remote = await bangumiService.searchAnime(q);
     } catch (_) {}
-
-    if (remote.isEmpty) {
-      try {
-        remote = await anilistService.searchAnime(q);
-      } catch (_) {}
-    }
 
     final seen = <String>{...localMatches.map((e) => e.work.id)};
     final merged = <AnimeShowcaseItem>[...localMatches];
@@ -378,7 +444,6 @@ class AppController extends ChangeNotifier {
     return merged.take(12).toList();
   }
 
-  /// 打开任意真实番剧播放弹窗前，确保其已落库（使防归零续播与本地/在线流无缝关联）
   Future<AnimeShowcaseItem> ensureItemPersisted(AnimeShowcaseItem item) async {
     await db.upsertWork(item.work);
     for (final rel in item.releases) {
@@ -392,29 +457,32 @@ class AppController extends ChangeNotifier {
     return _dbItems.where((x) => x.work.id == item.work.id).firstOrNull ?? item;
   }
 
-  /// 检索当前番剧的高清磁力/种子片源（通过用户配置的 Mikan / BT RSS 插槽）
-  Future<List<TorrentSourceCandidate>> searchTorrentSources({
+  /// 检索当前番剧的高清磁力/种子片源（简中关键词优先 + Mikan 镜像故障切换 + 全过程进度日志）
+  Future<MagnetSearchResult> searchTorrentSources({
     required Work work,
     int? targetEpisode,
+    void Function(String status)? onProgress,
   }) async {
     return MagnetSourceResolver.searchAcrossSlots(
       slots: _slots,
       animeTitle: work.title,
       originalTitle: work.originalTitle,
       targetEpisode: targetEpisode,
+      onProgress: onProgress,
     );
   }
 
-  /// 通过本机 127.0.0.1 受控 TorrServer 将磁力/种子转为直链，交给 MPV 播放
   Future<TorrServerStreamInfo> resolveTorrServerStream({
     required TorrentSourceCandidate candidate,
     int? targetEpisode,
+    void Function(String status)? onStatus,
   }) async {
     final info = await torrServer.resolvePlayableStream(
       magnetOrTorrentLink: candidate.link,
       cacheLimitGb: _settings.cacheLimitGb,
       title: candidate.title,
       targetEpisode: targetEpisode,
+      onStatus: onStatus,
     );
     await refreshCacheStats();
     return info;
@@ -438,7 +506,6 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 防归零续播持久化：按 (work_id, episode_number) 独立保存
   Future<void> saveEpisodeProgress({
     required String workId,
     required int episodeNumber,
@@ -457,7 +524,6 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 本地视频直读入库（与在线源共用 SQLite 6 表和防归零续播）
   Future<AnimeShowcaseItem> ingestLocalVideoFile(
     String videoPath, {
     String? explicitSubtitlePath,
@@ -609,8 +675,6 @@ class AppController extends ChangeNotifier {
     await refreshAll();
   }
 
-  // ==================== Settings, Proxy & Cache ====================
-
   Future<void> clearCacheNow() async {
     await cacheManager.clearAll();
     _cacheStats = await cacheManager.inspectStats();
@@ -659,7 +723,6 @@ class AppController extends ChangeNotifier {
     return restoredCount;
   }
 
-  /// 正常退出清理钩子：精确终止自己启动的 TorrServer 子进程 PID + 按策略清理临时缓存
   Future<void> shutdownCleanly() async {
     await torrServer.stopCleanly();
     if (_settings.autoClearCacheOnExit) {

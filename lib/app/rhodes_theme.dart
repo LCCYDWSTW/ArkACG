@@ -2,40 +2,34 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
-/// 《明日方舟》罗德岛动态频道美学规范 — 1:1 对齐 anime-channel-prototype.html
+/// 《明日方舟》罗德岛动态频道美学规范 — 1:1 对齐新版样板（EPOCUE 画廊 + 统一毛玻璃架构）
 class RhodesPalette {
   static const Color bgCanvas = Color(0xFFE6EAEE);
-  static const Color bgCanvasTop = Color(0xFFEAEFF3);
-  static const Color bgCanvasBottom = Color(0xFFDDE3E9);
+  static const Color bgCanvasStart = Color(0xFFEDF1F5);
+  static const Color bgCanvasEnd = Color(0xFFDFE5EC);
 
-  static const Color textMain = Color(0xFF1F2937);
-  static const Color textSecondary = Color(0xFF475569);
-  static const Color textMuted = Color(0xFF64748B);
-  static const Color textPlaceholder = Color(0xFF94A3B8);
+  static const Color textMain = Color(0xFF1C242B);
+  static const Color textSecondary = Color(0xFF3B4854);
+  static const Color textMuted = Color(0xFF5A6774);
+  static const Color textPlaceholder = Color(0xFF8A98A8);
+  static const Color rankNumberMuted = Color(0xFF7B8894);
 
   static const Color accentCyan = Color(0xFF18C8C4);
   static const Color accentCyanHover = Color(0xFF12B3AF);
   static const Color accentCyanDark = Color(0xFF0E9F9A);
+  static const Color accentAmber = Color(0xFFD97706);
+  static const Color accentGold = Color(0xFFF59E0B);
+  static const Color accentFlame = Color(0xFFF97316);
 
   static const Color borderLight = Color(0xFFE2E8F0);
+  static const Color hairline = Color(0x141C242B);
   static const Color sliderTrack = Color(0xFFCBD5E1);
 
   // 全屏暗黑影院模式配色
-  static const Color cinemaBackdrop = Color(0xFA04060A);
-  static const Color cinemaModalBg = Color(0xFA0B0E13);
-  static const Color cinemaHeaderBg = Color(0xFF10141B);
-  static const Color cinemaCardBg = Color(0xE0161B24);
-  static const Color cinemaTextMain = Color(0xFFF8FAFC);
-  static const Color cinemaTextMuted = Color(0xFF94A3B8);
+  static const Color cinemaBackdrop = Color(0xFF04060A);
+  static const Color cinemaHeaderBg = Color(0xFF0B0F16);
 
   static const String sansFont = 'Microsoft YaHei UI';
-  static const List<String> sansFallbacks = [
-    'Noto Sans SC',
-    'PingFang SC',
-    'Microsoft YaHei',
-    'Segoe UI',
-  ];
-
   static const String monoFont = 'JetBrains Mono';
   static const List<String> monoFallbacks = [
     'Cascadia Mono',
@@ -80,18 +74,19 @@ class RhodesPalette {
   }
 }
 
-/// 磨砂毛玻璃容器（还原 .glass-nav / .glass-surface / .glass-hero-card / .glass-card）
+/// 磨砂毛玻璃容器（还原 .glass-nav / .glass-panel / .glass-card-strong）
 class FrostedGlassBox extends StatelessWidget {
   const FrostedGlassBox({
     super.key,
     required this.child,
-    this.blur = 20,
-    this.borderRadius = const BorderRadius.all(Radius.circular(16)),
-    this.color = const Color(0xC2F8FAFC),
-    this.borderColor = const Color(0xE0FFFFFF),
+    this.blur = 22,
+    this.borderRadius = const BorderRadius.all(Radius.circular(18)),
+    this.color = const Color(0xB8FFFFFF),
+    this.borderColor = const Color(0xD9FFFFFF),
     this.borderWidth = 1.0,
     this.padding,
     this.boxShadow,
+    this.showHorizontalBorder = true,
   });
 
   final Widget child;
@@ -102,18 +97,25 @@ class FrostedGlassBox extends StatelessWidget {
   final double borderWidth;
   final EdgeInsetsGeometry? padding;
   final List<BoxShadow>? boxShadow;
+  final bool showHorizontalBorder;
 
   @override
   Widget build(BuildContext context) {
+    final border = showHorizontalBorder
+        ? Border.all(color: borderColor, width: borderWidth)
+        : Border.symmetric(
+            horizontal: BorderSide(color: borderColor, width: borderWidth),
+          );
+
     return Container(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
         boxShadow: boxShadow ??
             const [
               BoxShadow(
-                color: Color(0x0F0F172A),
-                blurRadius: 24,
-                offset: Offset(0, 8),
+                color: Color(0x121C242B),
+                blurRadius: 34,
+                offset: Offset(0, 12),
               ),
             ],
       ),
@@ -126,7 +128,7 @@ class FrostedGlassBox extends StatelessWidget {
             decoration: BoxDecoration(
               color: color,
               borderRadius: borderRadius,
-              border: Border.all(color: borderColor, width: borderWidth),
+              border: border,
             ),
             child: child,
           ),
@@ -136,30 +138,30 @@ class FrostedGlassBox extends StatelessWidget {
   }
 }
 
-/// 罗德岛冷浅灰建筑线框背景（第 2–4 屏）
-class RhodesArchitecturalBackground extends StatelessWidget {
-  const RhodesArchitecturalBackground({
+/// 全局固定罗德岛建筑线框背景（带动态氛围光斑、交叉准星、曲线、星芒与右上等宽水印）
+class RhodesGlobalCanvas extends StatelessWidget {
+  const RhodesGlobalCanvas({
     super.key,
-    required this.watermarkText,
     required this.child,
-    this.circleRight = true,
+    this.glowColor1 = const Color(0x3318C8C4),
+    this.glowColor2 = const Color(0x3893C5FD),
   });
 
-  final String watermarkText;
   final Widget child;
-  final bool circleRight;
+  final Color glowColor1;
+  final Color glowColor2;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       decoration: const BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment(-0.7, -1.0),
-          end: Alignment(0.8, 1.0),
+          begin: Alignment(-0.3, -1.0),
+          end: Alignment(0.4, 1.0),
           colors: [
-            RhodesPalette.bgCanvasTop,
+            RhodesPalette.bgCanvasStart,
             RhodesPalette.bgCanvas,
-            RhodesPalette.bgCanvasBottom,
+            RhodesPalette.bgCanvasEnd,
           ],
           stops: [0.0, 0.55, 1.0],
         ),
@@ -167,61 +169,44 @@ class RhodesArchitecturalBackground extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 柔和白光与右下亮青氛围光斑
-          Positioned(
-            top: -120,
-            left: -80,
-            child: IgnorePointer(
-              child: Container(
-                width: 560,
-                height: 560,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [
-                      Colors.white.withValues(alpha: 0.65),
-                      Colors.white.withValues(alpha: 0.0),
-                    ],
-                  ),
-                ),
+          // 动态双氛围光斑（随首页精选番剧柔和过渡）
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 550),
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(-0.56, -0.64),
+                radius: 0.92,
+                colors: [glowColor1, Colors.transparent],
               ),
             ),
           ),
-          Positioned(
-            bottom: -140,
-            right: -100,
-            child: IgnorePointer(
-              child: Container(
-                width: 520,
-                height: 520,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  gradient: RadialGradient(
-                    colors: [
-                      RhodesPalette.accentCyan.withValues(alpha: 0.11),
-                      RhodesPalette.accentCyan.withValues(alpha: 0.0),
-                    ],
-                  ),
-                ),
+          AnimatedContainer(
+            duration: const Duration(milliseconds: 550),
+            decoration: BoxDecoration(
+              gradient: RadialGradient(
+                center: const Alignment(0.60, -0.32),
+                radius: 0.96,
+                colors: [glowColor2, Colors.transparent],
               ),
             ),
           ),
-          // 建筑线框与复古终端水印
+          // 建筑线框、曲线、准星与四芒星装饰
           IgnorePointer(
             child: CustomPaint(
-              painter: _RhodesWireframePainter(circleRight: circleRight),
+              painter: _RhodesGlobalWireframePainter(),
             ),
           ),
+          // 右上角复古终端水印
           Positioned(
-            top: 96,
-            right: 40,
+            top: 84,
+            right: 48,
             child: IgnorePointer(
               child: Text(
-                watermarkText,
+                'RHODES ISLAND // ANIME TERMINAL',
                 style: RhodesPalette.mono(
-                  fontSize: 13,
-                  letterSpacing: 4,
-                  color: const Color(0xFF94A3B8).withValues(alpha: 0.42),
+                  fontSize: 11,
+                  letterSpacing: 3.2,
+                  color: RhodesPalette.textMuted.withValues(alpha: 0.30),
                 ),
               ),
             ),
@@ -233,41 +218,103 @@ class RhodesArchitecturalBackground extends StatelessWidget {
   }
 }
 
-class _RhodesWireframePainter extends CustomPainter {
-  const _RhodesWireframePainter({required this.circleRight});
-  final bool circleRight;
-
+class _RhodesGlobalWireframePainter extends CustomPainter {
   @override
   void paint(Canvas canvas, Size size) {
-    final paint = Paint()
-      ..color = const Color(0xFF94A3B8).withValues(alpha: 0.20)
+    final linePaint = Paint()
+      ..color = const Color(0xFF8A99A8).withValues(alpha: 0.18)
       ..strokeWidth = 1.0
       ..style = PaintingStyle.stroke;
 
-    canvas.drawLine(
-      Offset(0, size.height * 0.18),
-      Offset(size.width, size.height * 0.18),
-      paint,
+    final crossPaint = Paint()
+      ..color = const Color(0xFF8A99A8).withValues(alpha: 0.34)
+      ..strokeWidth = 1.0
+      ..style = PaintingStyle.stroke;
+
+    final starPaint = Paint()
+      ..color = const Color(0xFF8A99A8).withValues(alpha: 0.28)
+      ..style = PaintingStyle.fill;
+
+    final topY = size.height * 0.12;
+    final botY = size.height * 0.88;
+    final leftX = size.width * 0.076;
+    final rightX = size.width * 0.924;
+
+    canvas.drawLine(Offset(0, topY), Offset(size.width, topY), linePaint);
+    canvas.drawLine(Offset(0, botY), Offset(size.width, botY), linePaint);
+    canvas.drawLine(Offset(leftX, 58), Offset(leftX, size.height), linePaint);
+    canvas.drawLine(Offset(rightX, 58), Offset(rightX, size.height), linePaint);
+
+    // 柔和建筑曲线
+    final curve1 = Path()
+      ..moveTo(-40, size.height * 0.80)
+      ..quadraticBezierTo(
+        size.width * 0.22,
+        size.height * 0.60,
+        size.width * 0.45,
+        size.height * 0.75,
+      )
+      ..quadraticBezierTo(
+        size.width * 0.72,
+        size.height * 0.88,
+        size.width + 40,
+        size.height * 0.64,
+      );
+    canvas.drawPath(curve1, linePaint);
+
+    // 右上虚线圆 + 左下实线圆
+    _drawDashedCircle(
+      canvas,
+      Offset(size.width * 0.90, size.height * 0.22),
+      175,
+      linePaint,
     );
-    canvas.drawLine(
-      Offset(0, size.height * 0.87),
-      Offset(size.width, size.height * 0.87),
-      paint,
+    canvas.drawCircle(
+      Offset(size.width * 0.10, size.height * 0.84),
+      140,
+      linePaint,
     );
 
-    final vX = circleRight ? size.width * 0.125 : size.width * 0.875;
-    canvas.drawLine(Offset(vX, 0), Offset(vX, size.height), paint);
+    // 四角十字准星
+    for (final pt in [
+      Offset(leftX, topY),
+      Offset(rightX, topY),
+      Offset(leftX, botY),
+      Offset(rightX, botY),
+    ]) {
+      canvas.drawLine(
+        Offset(pt.dx - 6, pt.dy),
+        Offset(pt.dx + 6, pt.dy),
+        crossPaint,
+      );
+      canvas.drawLine(
+        Offset(pt.dx, pt.dy - 6),
+        Offset(pt.dx, pt.dy + 6),
+        crossPaint,
+      );
+    }
 
-    // 虚线圆弧装饰
-    final center = Offset(
-      circleRight ? size.width * 0.92 : size.width * 0.09,
-      size.height * 0.84,
+    // 复古四芒星点缀
+    _drawStar(canvas, Offset(44, 102), 6.5, starPaint);
+    _drawStar(canvas, Offset(68, 90), 4.5, starPaint);
+    _drawStar(
+      canvas,
+      Offset(size.width - 44, size.height - 64),
+      6.5,
+      starPaint,
     );
-    const radius = 210.0;
-    const segments = 44;
+  }
+
+  void _drawDashedCircle(
+    Canvas canvas,
+    Offset center,
+    double radius,
+    Paint paint,
+  ) {
+    const segments = 48;
     for (int i = 0; i < segments; i += 2) {
       final start = (i / segments) * 6.2831853;
-      const sweep = (1 / segments) * 6.2831853 * 0.85;
+      const sweep = (1 / segments) * 6.2831853 * 0.82;
       canvas.drawArc(
         Rect.fromCircle(center: center, radius: radius),
         start,
@@ -278,7 +325,21 @@ class _RhodesWireframePainter extends CustomPainter {
     }
   }
 
+  void _drawStar(Canvas canvas, Offset c, double r, Paint paint) {
+    final inner = r * 0.30;
+    final path = Path()
+      ..moveTo(c.dx, c.dy - r)
+      ..lineTo(c.dx + inner, c.dy - inner)
+      ..lineTo(c.dx + r, c.dy)
+      ..lineTo(c.dx + inner, c.dy + inner)
+      ..lineTo(c.dx, c.dy + r)
+      ..lineTo(c.dx - inner, c.dy + inner)
+      ..lineTo(c.dx - r, c.dy)
+      ..lineTo(c.dx - inner, c.dy - inner)
+      ..close();
+    canvas.drawPath(path, paint);
+  }
+
   @override
-  bool shouldRepaint(covariant _RhodesWireframePainter oldDelegate) =>
-      oldDelegate.circleRight != circleRight;
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }

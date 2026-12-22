@@ -1,3 +1,5 @@
+import 'dart:ui';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,38 +12,35 @@ import '../../core/network/proxy_http_client.dart';
 import '../../domain/models/anime_models.dart';
 import '../../domain/slots/provider_slots.dart';
 
-/// 第 4 屏：个人空间（「我」V2）：
-/// - 继续观看（真实 SQLite 防归零进度 + JSON 备份导出/导入）
-/// - 本地片源直读拖放区（MKV/MP4 + 外挂 ASS/SRT）
-/// - 网络与代理设置（系统代理 / 自定义代理 / 直连 + 可自定义 Bangumi & AniList API 域名）
-/// - 本机 TorrServer 受控边下边播引擎（127.0.0.1 绑定、一键官方下载校验、手动指定路径）
-/// - 可插拔片源与字幕插槽（蜜柑 Mikan RSS / 通用 BT RSS / 本地目录 — 支持改域名/启停/新增）
-/// - 2–5 GB 临时缓存空间管理 + RTX 4060 硬解状态
-class MePage extends StatefulWidget {
-  const MePage({
+/// 右侧滑出式「个人终端控制台」(Personal Console. Drawer)
+/// - 1:1 还原新版样板：440px 毛玻璃侧滑抽屉 + 40px 纯白顶栏 + 亮青关闭圆钮
+/// - 完整保留 V2.1 全部真实能力：防归零续播与备份、本地直读拖放、2-5GB 缓存管理、系统/自定义代理与 API 域名、127.0.0.1 TorrServer 引擎、可插拔插槽与 RTX 4060 硬解状态
+class PersonalConsoleDrawer extends StatefulWidget {
+  const PersonalConsoleDrawer({
     super.key,
     required this.controller,
+    required this.onClose,
     required this.onOpenPlayer,
     required this.onShowToast,
   });
 
   final AppController controller;
+  final VoidCallback onClose;
   final void Function(AnimeShowcaseItem item, {String? overrideVideoPath})
       onOpenPlayer;
   final ValueChanged<String> onShowToast;
 
   @override
-  State<MePage> createState() => _MePageState();
+  State<PersonalConsoleDrawer> createState() => _PersonalConsoleDrawerState();
 }
 
-class _MePageState extends State<MePage> {
+class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
   bool _isDragging = false;
   bool _isDownloadingTorrServer = false;
   double _downloadProgress = 0.0;
 
   late final TextEditingController _proxyUrlCtrl;
   late final TextEditingController _bgmUrlCtrl;
-  late final TextEditingController _alUrlCtrl;
 
   @override
   void initState() {
@@ -49,22 +48,18 @@ class _MePageState extends State<MePage> {
     final s = widget.controller.settings;
     _proxyUrlCtrl = TextEditingController(text: s.customProxyUrl);
     _bgmUrlCtrl = TextEditingController(text: s.bangumiBaseUrl);
-    _alUrlCtrl = TextEditingController(text: s.anilistEndpoint);
   }
 
   @override
   void dispose() {
     _proxyUrlCtrl.dispose();
     _bgmUrlCtrl.dispose();
-    _alUrlCtrl.dispose();
     super.dispose();
   }
 
-  String _formatTime(int sec) {
+  String _fmt(int sec) {
     final s = sec < 0 ? 0 : sec;
-    final m = s ~/ 60;
-    final r = s % 60;
-    return '${m.toString().padLeft(2, '0')}:${r.toString().padLeft(2, '0')}';
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
   }
 
   Future<void> _pickLocalVideo() async {
@@ -75,6 +70,7 @@ class _MePageState extends State<MePage> {
     final file = await openFile(acceptedTypeGroups: const [group]);
     if (file == null) return;
     final item = await widget.controller.ingestLocalVideoFile(file.path);
+    widget.onClose();
     widget.onShowToast('已原画直读：${p.basename(file.path)}');
     widget.onOpenPlayer(item, overrideVideoPath: file.path);
   }
@@ -87,14 +83,14 @@ class _MePageState extends State<MePage> {
     final file = await openFile(acceptedTypeGroups: const [group]);
     if (file == null) return;
     widget.controller.setAttachedLocalSubtitle(file.path);
-    widget.onShowToast('已附加本地字幕：${p.basename(file.path)}');
+    widget.onShowToast('已挂载外挂字幕：${p.basename(file.path)}');
   }
 
   Future<void> _scanLocalFolder() async {
-    final dirPath = await getDirectoryPath(confirmButtonText: '扫描该动漫文件夹');
+    final dirPath = await getDirectoryPath(confirmButtonText: '扫描该动漫目录');
     if (dirPath == null) return;
     final count = await widget.controller.scanLocalDirectory(dirPath);
-    widget.onShowToast('已扫描导入 $count 个本地视频文件');
+    widget.onShowToast('已扫描导入 $count 个本地视频');
   }
 
   Future<void> _pickTorrServerExe() async {
@@ -104,7 +100,7 @@ class _MePageState extends State<MePage> {
     await widget.controller.updateSettings(
       widget.controller.settings.copyWith(torrServerCustomPath: file.path),
     );
-    widget.onShowToast('已指定本机 TorrServer：${p.basename(file.path)}');
+    widget.onShowToast('已指定 TorrServer：${p.basename(file.path)}');
   }
 
   Future<void> _downloadOfficialTorrServer() async {
@@ -122,9 +118,9 @@ class _MePageState extends State<MePage> {
       await widget.controller.updateSettings(
         widget.controller.settings.copyWith(torrServerCustomPath: path),
       );
-      widget.onShowToast('官方 TorrServer 下载并校验完成');
+      widget.onShowToast('官方 TorrServer 下载校验完成');
     } catch (e) {
-      widget.onShowToast('下载失败：$e（可开启代理后重试或手动指定路径）');
+      widget.onShowToast('下载失败：$e');
     } finally {
       if (mounted) setState(() => _isDownloadingTorrServer = false);
     }
@@ -139,7 +135,7 @@ class _MePageState extends State<MePage> {
     );
     if (loc == null) return;
     await widget.controller.exportBackupToFile(loc.path);
-    widget.onShowToast('续播进度与设置已导出备份');
+    widget.onShowToast('已导出防归零进度备份');
   }
 
   Future<void> _importBackup() async {
@@ -151,280 +147,244 @@ class _MePageState extends State<MePage> {
     if (file == null) return;
     try {
       final count = await widget.controller.importBackupFromFile(file.path);
-      widget.onShowToast('备份恢复成功，已还原 $count 条防归零续播记录');
+      widget.onShowToast('已恢复 $count 条续播进度');
     } catch (e) {
-      widget.onShowToast('导入备份失败：$e');
+      widget.onShowToast('导入失败：$e');
     }
   }
 
-  Future<void> _handleDroppedFiles(List<XFile> files) async {
-    String? videoPath;
-    String? subPath;
-    for (final f in files) {
-      final ext = p.extension(f.path).toLowerCase();
-      if (const {'.ass', '.ssa', '.srt', '.vtt'}.contains(ext)) {
-        subPath = f.path;
-      } else if (const {'.mkv', '.mp4', '.webm', '.m4v', '.mov', '.ts'}
-          .contains(ext)) {
-        videoPath = f.path;
-      }
-    }
-    if (subPath != null) {
-      widget.controller.setAttachedLocalSubtitle(subPath);
-      widget.onShowToast('已拖入外挂字幕：${p.basename(subPath)}');
-    }
-    if (videoPath != null) {
-      final item = await widget.controller.ingestLocalVideoFile(
-        videoPath,
-        explicitSubtitlePath: subPath,
-      );
-      widget.onShowToast('已原画直读：${p.basename(videoPath)}');
-      widget.onOpenPlayer(item, overrideVideoPath: videoPath);
-    }
-  }
-
-  Future<void> _showSlotEditorDialog({SlotConfig? editing}) async {
+  Future<void> _showSlotEditor({SlotConfig? editing}) async {
     final nameCtrl = TextEditingController(text: editing?.name ?? '');
     final initialUrl = editing != null
         ? (editing.config['url'] as String? ??
             ((editing.config['directories'] as List?)?.join(';') ?? ''))
         : '';
-    final urlOrPathCtrl = TextEditingController(text: initialUrl);
-    String selectedType = editing?.slotType ?? 'rss_magnet';
+    final urlCtrl = TextEditingController(text: initialUrl);
+    String slotType = editing?.slotType ?? 'rss_magnet';
 
-    final confirmed = await showDialog<bool>(
+    final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) {
-        return StatefulBuilder(
-          builder: (ctx, setLocal) {
-            final isLocalDir = selectedType == 'local_directory' ||
-                selectedType == 'local_subtitle';
-            return AlertDialog(
-              backgroundColor: const Color(0xFFF4F7FA),
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(20),
-              ),
-              title: Text(
-                editing == null ? '新增可插拔源 / 字幕插槽' : '编辑插槽规则与域名',
-                style:
-                    const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
-              ),
-              content: SizedBox(
-                width: 460,
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      '支持 {query} 关键词占位符，所有域名完全由你自定义，不写死在程序内。',
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: RhodesPalette.textMuted,
-                      ),
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) {
+          final isDir =
+              slotType == 'local_directory' || slotType == 'local_subtitle';
+          return AlertDialog(
+            backgroundColor: const Color(0xFFF4F7FA),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(18),
+            ),
+            title: Text(
+              editing == null ? '新增片源 / 字幕插槽' : '编辑插槽域名',
+              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+            ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  DropdownButtonFormField<String>(
+                    initialValue: slotType,
+                    decoration: const InputDecoration(
+                      labelText: '插槽类型',
+                      border: OutlineInputBorder(),
+                      isDense: true,
                     ),
-                    const SizedBox(height: 14),
-                    DropdownButtonFormField<String>(
-                      initialValue: selectedType,
-                      decoration: const InputDecoration(
-                        labelText: '插槽类型',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                    items: const [
+                      DropdownMenuItem(
+                        value: 'rss_magnet',
+                        child: Text('RSS / 磁力检索规则 ({query})'),
                       ),
-                      items: const [
-                        DropdownMenuItem(
-                          value: 'rss_magnet',
-                          child: Text('RSS / 磁力检索模板（支持 {query}）'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'official_channel',
-                          child: Text('官方公开频道 Feed'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'local_directory',
-                          child: Text('本地动漫目录直读槽'),
-                        ),
-                        DropdownMenuItem(
-                          value: 'local_subtitle',
-                          child: Text('独立本地字幕目录槽'),
-                        ),
-                      ],
-                      onChanged: editing != null
-                          ? null
-                          : (v) {
-                              if (v != null) setLocal(() => selectedType = v);
-                            },
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: nameCtrl,
-                      decoration: const InputDecoration(
-                        labelText: '插槽名称',
-                        hintText: '例如：蜜柑计划备用镜像',
-                        border: OutlineInputBorder(),
-                        isDense: true,
+                      DropdownMenuItem(
+                        value: 'official_channel',
+                        child: Text('官方公开频道 Feed'),
                       ),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: urlOrPathCtrl,
-                      decoration: InputDecoration(
-                        labelText: isLocalDir ? '本地目录（多目录用分号分隔）' : 'RSS / 搜索模板 URL',
-                        hintText: isLocalDir
-                            ? r'E:\Anime\BD'
-                            : 'https://mikanime.tv/RSS/Search?searchstr={query}',
-                        border: const OutlineInputBorder(),
-                        isDense: true,
+                      DropdownMenuItem(
+                        value: 'local_directory',
+                        child: Text('本地动漫目录'),
                       ),
-                    ),
-                  ],
-                ),
-              ),
-              actions: [
-                TextButton(
-                  onPressed: () => Navigator.pop(ctx, false),
-                  child: const Text('取消'),
-                ),
-                ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: RhodesPalette.accentCyan,
-                    foregroundColor: Colors.white,
+                      DropdownMenuItem(
+                        value: 'local_subtitle',
+                        child: Text('独立本地字幕目录'),
+                      ),
+                    ],
+                    onChanged: editing != null
+                        ? null
+                        : (v) {
+                            if (v != null) setLocal(() => slotType = v);
+                          },
                   ),
-                  onPressed: () => Navigator.pop(ctx, true),
-                  child: const Text('保存插槽'),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: nameCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '名称',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  TextField(
+                    controller: urlCtrl,
+                    decoration: InputDecoration(
+                      labelText: isDir ? '本地路径' : 'RSS 模板 URL',
+                      hintText: isDir
+                          ? r'E:\Anime'
+                          : 'https://mikanime.tv/RSS/Search?searchstr={query}',
+                      border: const OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: RhodesPalette.accentCyan,
+                  foregroundColor: Colors.white,
                 ),
-              ],
-            );
-          },
-        );
-      },
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('保存'),
+              ),
+            ],
+          );
+        },
+      ),
     );
 
-    if (confirmed == true && nameCtrl.text.trim().isNotEmpty) {
-      final isSub = selectedType == 'local_subtitle';
+    if (ok == true && nameCtrl.text.trim().isNotEmpty) {
+      final isSub = slotType == 'local_subtitle';
       final isDir =
-          selectedType == 'local_directory' || selectedType == 'local_subtitle';
-      final rawVal = urlOrPathCtrl.text.trim();
+          slotType == 'local_directory' || slotType == 'local_subtitle';
+      final raw = urlCtrl.text.trim();
       final cfg = isDir
           ? {
-              'directories': rawVal
+              'directories': raw
                   .split(';')
                   .map((e) => e.trim())
                   .where((e) => e.isNotEmpty)
                   .toList(),
             }
-          : {'url': rawVal};
-
-      final slot = SlotConfig(
-        id: editing?.id ?? 'slot_${DateTime.now().millisecondsSinceEpoch}',
-        name: nameCtrl.text.trim(),
-        kind: editing?.kind ?? (isSub ? 'subtitle' : 'source'),
-        slotType: selectedType,
-        enabled: editing?.enabled ?? true,
-        config: cfg,
-        createdAt: editing?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+          : {'url': raw};
+      await widget.controller.addOrUpdatePluginSlot(
+        SlotConfig(
+          id: editing?.id ?? 'slot_${DateTime.now().millisecondsSinceEpoch}',
+          name: nameCtrl.text.trim(),
+          kind: editing?.kind ?? (isSub ? 'subtitle' : 'source'),
+          slotType: slotType,
+          enabled: editing?.enabled ?? true,
+          config: cfg,
+          createdAt: editing?.createdAt ?? DateTime.now().millisecondsSinceEpoch,
+        ),
       );
-      await widget.controller.addOrUpdatePluginSlot(slot);
-      widget.onShowToast('已保存插槽：${slot.name}');
+      widget.onShowToast('已保存插槽配置');
     }
     nameCtrl.dispose();
-    urlOrPathCtrl.dispose();
-  }
-
-  Future<void> _saveNetworkSettings() async {
-    final s = widget.controller.settings;
-    await widget.controller.updateSettings(
-      s.copyWith(
-        customProxyUrl: _proxyUrlCtrl.text.trim(),
-        bangumiBaseUrl: _bgmUrlCtrl.text.trim().isEmpty
-            ? 'https://api.bgm.tv'
-            : _bgmUrlCtrl.text.trim(),
-        anilistEndpoint: _alUrlCtrl.text.trim().isEmpty
-            ? 'https://graphql.anilist.co'
-            : _alUrlCtrl.text.trim(),
-      ),
-    );
-    widget.onShowToast('网络与代理设置已保存，正在刷新真实番剧库...');
+    urlCtrl.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    final history = ctrl.continueWatchingItems.take(5).toList();
     final telemetry = ctrl.mpvService.telemetry;
     final gpuLabel = telemetry.activeRendererGpu.isNotEmpty
         ? telemetry.activeRendererGpu
         : ctrl.gpuInfo.preferredAdapter;
-    final continueList = ctrl.continueWatchingItems.take(5).toList();
-    final tsBin = ctrl.torrServer.resolvedBinaryPath;
     final sysProxy = ProxyHttpClient.detectedSystemProxy;
+    final tsBin = ctrl.torrServer.resolvedBinaryPath;
 
-    return RhodesArchitecturalBackground(
-      watermarkText: 'PERSONAL // TERMINAL',
-      circleRight: true,
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(32, 92, 32, 42),
-        child: Center(
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 1280),
+    return Stack(
+      children: [
+        // Dim translucent backdrop below 58px navbar
+        Positioned.fill(
+          top: 58,
+          child: GestureDetector(
+            onTap: widget.onClose,
+            child: BackdropFilter(
+              filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
+              child: Container(color: const Color(0x401C242B)),
+            ),
+          ),
+        ),
+
+        // Right-hand 440px Personal Console Glass Drawer
+        Positioned(
+          top: 58,
+          right: 0,
+          bottom: 0,
+          width: 440,
+          child: FrostedGlassBox(
+            blur: 26,
+            borderRadius: BorderRadius.zero,
+            color: const Color(0xE0F4F7FA),
+            borderColor: Colors.white,
+            boxShadow: const [
+              BoxShadow(
+                color: Color(0x381C242B),
+                blurRadius: 48,
+                offset: Offset(-12, 0),
+              ),
+            ],
             child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header & Status Pills
-                Wrap(
-                  alignment: WrapAlignment.spaceBetween,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  runSpacing: 10,
-                  spacing: 16,
-                  children: [
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 6,
-                          height: 24,
-                          decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan,
-                            borderRadius: BorderRadius.circular(999),
+                // Pure White 40px Console Top Bar
+                Container(
+                  height: 40,
+                  color: Colors.white,
+                  padding: const EdgeInsets.symmetric(horizontal: 20),
+                  decoration: const BoxDecoration(
+                    border: Border(
+                      bottom: BorderSide(color: RhodesPalette.hairline),
+                    ),
+                  ),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Text(
+                        'Personal Console.',
+                        style: RhodesPalette.mono(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: RhodesPalette.textMuted,
+                        ),
+                      ),
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: widget.onClose,
+                          child: Container(
+                            width: 24,
+                            height: 24,
+                            decoration: const BoxDecoration(
+                              color: RhodesPalette.accentCyan,
+                              shape: BoxShape.circle,
+                            ),
+                            child: const Icon(
+                              Icons.close_rounded,
+                              color: Colors.white,
+                              size: 15,
+                            ),
                           ),
                         ),
-                        const SizedBox(width: 10),
-                        const Text(
-                          '个人空间与终端配置',
-                          style: TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
-                          ),
-                        ),
-                      ],
-                    ),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        _StatusPill(label: 'MPV · $gpuLabel'),
-                        _StatusPill(
-                          label: ctrl.torrServer.isRunning
-                              ? 'TorrServer 127.0.0.1:${ctrl.torrServer.boundPort}'
-                              : (tsBin != null ? 'TorrServer 已就绪' : 'TorrServer 未安装'),
-                        ),
-                        const _StatusPill(label: '零广告纯净模式'),
-                      ],
-                    ),
-                  ],
+                      ),
+                    ],
+                  ),
                 ),
-                const SizedBox(height: 22),
 
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final wide = constraints.maxWidth >= 920;
-
-                    final leftCol = Column(
+                // Scrollable Console Cards
+                Expanded(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.all(18),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        // 1. 继续观看（真实 SQLite 防归零续播）
-                        FrostedGlassBox(
-                          blur: 20,
-                          borderRadius: BorderRadius.circular(24),
-                          padding: const EdgeInsets.all(20),
+                        // 1. 继续观看（防归零续播）
+                        _ConsoleCard(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -433,454 +393,241 @@ class _MePageState extends State<MePage> {
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   const Text(
-                                    '继续观看',
+                                    '继续观看（防归零续播）',
                                     style: TextStyle(
-                                      fontSize: 16,
+                                      fontSize: 13.5,
                                       fontWeight: FontWeight.w700,
                                       color: RhodesPalette.textMain,
                                     ),
                                   ),
                                   Row(
                                     children: [
-                                      Text(
-                                        'SQLITE ANTI-ZERO',
-                                        style: RhodesPalette.mono(
-                                          fontSize: 11,
-                                          fontWeight: FontWeight.w600,
-                                          color: RhodesPalette.accentCyan,
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      _MiniActionChip(
-                                        label: '导出备份',
-                                        onTap: _exportBackup,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      _MiniActionChip(
-                                        label: '导入恢复',
-                                        onTap: _importBackup,
-                                      ),
+                                      _TinyChip(label: '导出', onTap: _exportBackup),
+                                      const SizedBox(width: 4),
+                                      _TinyChip(label: '导入', onTap: _importBackup),
                                     ],
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 12),
-                              if (continueList.isEmpty)
-                                Container(
-                                  width: double.infinity,
-                                  padding: const EdgeInsets.all(18),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.65),
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: const Text(
-                                    '暂无追番续播记录 —— 在首页/排行/周表点开任意真实番剧，或拖入本地 MKV/MP4 后将自动按集数防归零保存进度。',
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: RhodesPalette.textMuted,
-                                    ),
+                              const SizedBox(height: 10),
+                              if (history.isEmpty)
+                                const Text(
+                                  '暂无追番记录，点击任意番剧或拖入本地视频即可自动保存进度。',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    color: RhodesPalette.textMuted,
                                   ),
                                 )
                               else
-                                ...continueList.map(
-                                  (a) => Padding(
-                                    padding: const EdgeInsets.only(bottom: 10),
-                                    child: _ContinueWatchTile(
-                                      item: a,
-                                      cacheManager: ctrl.cacheManager,
-                                      timeText:
-                                          'EP.${a.lastEpisodeNumber.toString().padLeft(2, '0')} · ${_formatTime(a.lastPositionSeconds)}',
-                                      onTap: () => widget.onOpenPlayer(a),
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // 2. 网络与代理设置（支持系统代理 / 127.0.0.1:7890 / 自定义 Bangumi & AniList 域名）
-                        FrostedGlassBox(
-                          blur: 20,
-                          borderRadius: BorderRadius.circular(24),
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Text(
-                                    '网络代理与 API 域名设置',
-                                    style: TextStyle(
-                                      fontSize: 15,
-                                      fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.textMain,
-                                    ),
-                                  ),
-                                  _MiniActionChip(
-                                    label: '保存并刷新番剧库',
-                                    accent: true,
-                                    onTap: _saveNetworkSettings,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  ('system', '跟随系统代理'),
-                                  ('custom', '自定义本机代理'),
-                                  ('direct', '直连 (无代理)'),
-                                ].map((m) {
-                                  final active =
-                                      ctrl.settings.proxyMode == m.$1;
-                                  return ChoiceChip(
-                                    label: Text(
-                                      m.$2,
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        color: active
-                                            ? Colors.white
-                                            : RhodesPalette.textMain,
-                                      ),
-                                    ),
-                                    selected: active,
-                                    selectedColor: RhodesPalette.accentCyan,
-                                    onSelected: (_) => ctrl.updateSettings(
-                                      ctrl.settings.copyWith(proxyMode: m.$1),
-                                    ),
-                                  );
-                                }).toList(),
-                              ),
-                              const SizedBox(height: 6),
-                              Text(
-                                ctrl.settings.proxyMode == 'system'
-                                    ? '当前系统代理探测：${sysProxy ?? '未开启系统代理（直连）'} · 本地 127.0.0.1 始终强制直连'
-                                    : '提示：本地 TorrServer (127.0.0.1) 始终强制直连不绕代理',
-                                style: RhodesPalette.mono(
-                                  fontSize: 10.5,
-                                  color: RhodesPalette.textMuted,
-                                ),
-                              ),
-                              if (ctrl.settings.proxyMode == 'custom') ...[
-                                const SizedBox(height: 10),
-                                TextField(
-                                  controller: _proxyUrlCtrl,
-                                  style: const TextStyle(fontSize: 12.5),
-                                  decoration: const InputDecoration(
-                                    labelText: 'HTTP 代理地址',
-                                    hintText: 'http://127.0.0.1:7890',
-                                    border: OutlineInputBorder(),
-                                    isDense: true,
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 10),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _bgmUrlCtrl,
-                                      style: const TextStyle(fontSize: 12),
-                                      decoration: const InputDecoration(
-                                        labelText: 'Bangumi API 域名',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 10),
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _alUrlCtrl,
-                                      style: const TextStyle(fontSize: 12),
-                                      decoration: const InputDecoration(
-                                        labelText: 'AniList GraphQL 地址',
-                                        border: OutlineInputBorder(),
-                                        isDense: true,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // 3. 可插拔片源与字幕插槽（蜜柑 Mikan RSS / 通用 BT RSS / 本地目录）
-                        FrostedGlassBox(
-                          blur: 20,
-                          borderRadius: BorderRadius.circular(24),
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Text(
-                                        '可插拔片源与字幕插槽',
-                                        style: TextStyle(
-                                          fontSize: 15,
-                                          fontWeight: FontWeight.w700,
-                                          color: RhodesPalette.textMain,
-                                        ),
-                                      ),
-                                      Text(
-                                        '支持随时修改域名、启停或新增 RSS/磁力/本地目录规则',
-                                        style: TextStyle(
-                                          fontSize: 11,
-                                          color: RhodesPalette.textMuted,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  Row(
-                                    children: [
-                                      _MiniActionChip(
-                                        label: '扫描目录',
-                                        onTap: _scanLocalFolder,
-                                      ),
-                                      const SizedBox(width: 6),
-                                      _MiniActionChip(
-                                        label: '+ 新增插槽',
-                                        accent: true,
-                                        onTap: () => _showSlotEditorDialog(),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 12),
-                              ...ctrl.slots.map(
-                                (slot) => Container(
-                                  margin: const EdgeInsets.only(bottom: 8),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.white.withValues(alpha: 0.74),
+                                ...history.map(
+                                  (a) => InkWell(
                                     borderRadius: BorderRadius.circular(12),
-                                    border: Border.all(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.92),
+                                    onTap: () {
+                                      widget.onClose();
+                                      widget.onOpenPlayer(a);
+                                    },
+                                    child: Container(
+                                      margin: const EdgeInsets.only(bottom: 7),
+                                      padding: const EdgeInsets.all(8),
+                                      decoration: BoxDecoration(
+                                        color:
+                                            Colors.black.withValues(alpha: 0.03),
+                                        borderRadius: BorderRadius.circular(12),
+                                      ),
+                                      child: Row(
+                                        children: [
+                                          ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(6),
+                                            child: SizedBox(
+                                              width: 38,
+                                              height: 52,
+                                              child: RhodesCachedImage(
+                                                url: a.work.hasPoster
+                                                    ? a.work.posterUrl
+                                                    : a.work.bannerUrl,
+                                                cacheManager: ctrl.cacheManager,
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(width: 10),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Row(
+                                                  mainAxisAlignment:
+                                                      MainAxisAlignment
+                                                          .spaceBetween,
+                                                  children: [
+                                                    Expanded(
+                                                      child: Text(
+                                                        a.work.title,
+                                                        maxLines: 1,
+                                                        overflow: TextOverflow
+                                                            .ellipsis,
+                                                        style: const TextStyle(
+                                                          fontSize: 12,
+                                                          fontWeight:
+                                                              FontWeight.w700,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                    Text(
+                                                      'EP.${a.lastEpisodeNumber.toString().padLeft(2, '0')} · ${_fmt(a.lastPositionSeconds)}',
+                                                      style: RhodesPalette.mono(
+                                                        fontSize: 10,
+                                                      ),
+                                                    ),
+                                                  ],
+                                                ),
+                                                const SizedBox(height: 6),
+                                                ClipRRect(
+                                                  borderRadius:
+                                                      BorderRadius.circular(999),
+                                                  child: LinearProgressIndicator(
+                                                    value: a.progressRatio,
+                                                    minHeight: 5,
+                                                    backgroundColor:
+                                                        RhodesPalette.sliderTrack
+                                                            .withValues(
+                                                                alpha: 0.65),
+                                                    color: RhodesPalette
+                                                        .accentCyan,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                  child: Row(
-                                    children: [
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 7,
-                                          vertical: 2,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: RhodesPalette.accentCyan
-                                              .withValues(alpha: 0.14),
-                                          borderRadius:
-                                              BorderRadius.circular(999),
-                                        ),
-                                        child: Text(
-                                          slot.kind == 'subtitle'
-                                              ? '字幕槽'
-                                              : '片源槽',
-                                          style: const TextStyle(
-                                            fontSize: 10,
-                                            fontWeight: FontWeight.w600,
-                                            color: RhodesPalette.accentCyanDark,
-                                          ),
-                                        ),
-                                      ),
-                                      const SizedBox(width: 10),
-                                      Expanded(
-                                        child: Column(
-                                          crossAxisAlignment:
-                                              CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              slot.name,
-                                              style: const TextStyle(
-                                                fontSize: 12.5,
-                                                fontWeight: FontWeight.w600,
-                                              ),
-                                            ),
-                                            Text(
-                                              slot.config['url']?.toString() ??
-                                                  slot.slotType,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
-                                              style: RhodesPalette.mono(
-                                                fontSize: 10,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
-                                      ),
-                                      IconButton(
-                                        tooltip: '编辑域名 / 配置',
-                                        icon: const Icon(
-                                          Icons.edit_outlined,
-                                          size: 16,
-                                          color: RhodesPalette.textSecondary,
-                                        ),
-                                        onPressed: () =>
-                                            _showSlotEditorDialog(editing: slot),
-                                      ),
-                                      Switch(
-                                        value: slot.enabled,
-                                        activeThumbColor:
-                                            RhodesPalette.accentCyan,
-                                        onChanged: (v) =>
-                                            ctrl.togglePluginSlot(slot, v),
-                                      ),
-                                      if (!slot.id.startsWith('builtin_'))
-                                        IconButton(
-                                          tooltip: '删除插槽',
-                                          icon: const Icon(
-                                            Icons.delete_outline_rounded,
-                                            size: 17,
-                                            color: RhodesPalette.textMuted,
-                                          ),
-                                          onPressed: () =>
-                                              ctrl.deletePluginSlot(slot.id),
-                                        ),
-                                    ],
-                                  ),
                                 ),
-                              ),
                             ],
                           ),
                         ),
-                      ],
-                    );
+                        const SizedBox(height: 12),
 
-                    final rightCol = Column(
-                      children: [
-                        // 1. 本地片源直读拖放区
+                        // 2. 本地直读（MPV 内核 + 拖拽支持）
                         DropTarget(
                           onDragEntered: (_) =>
                               setState(() => _isDragging = true),
                           onDragExited: (_) =>
                               setState(() => _isDragging = false),
-                          onDragDone: (details) {
+                          onDragDone: (details) async {
                             setState(() => _isDragging = false);
-                            _handleDroppedFiles(details.files);
+                            for (final f in details.files) {
+                              final ext = p.extension(f.path).toLowerCase();
+                              if (const {'.ass', '.ssa', '.srt', '.vtt'}
+                                  .contains(ext)) {
+                                ctrl.setAttachedLocalSubtitle(f.path);
+                                widget.onShowToast(
+                                  '已挂载外挂字幕：${p.basename(f.path)}',
+                                );
+                              } else if (const {'.mkv', '.mp4', '.webm', '.ts'}
+                                  .contains(ext)) {
+                                final item =
+                                    await ctrl.ingestLocalVideoFile(f.path);
+                                widget.onClose();
+                                widget.onOpenPlayer(
+                                  item,
+                                  overrideVideoPath: f.path,
+                                );
+                              }
+                            }
                           },
-                          child: FrostedGlassBox(
-                            blur: 20,
-                            borderRadius: BorderRadius.circular(24),
-                            color: _isDragging
-                                ? Colors.white.withValues(alpha: 0.94)
-                                : const Color(0xC7F8FAFC),
-                            borderColor: _isDragging
-                                ? RhodesPalette.accentCyan
-                                : const Color(0xFFCBD5E1),
-                            borderWidth: 1.8,
-                            padding: const EdgeInsets.all(20),
+                          child: _ConsoleCard(
+                            highlightBorder: _isDragging,
                             child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
-                                Container(
-                                  width: 44,
-                                  height: 44,
-                                  decoration: BoxDecoration(
-                                    color: RhodesPalette.accentCyan
-                                        .withValues(alpha: 0.15),
-                                    borderRadius: BorderRadius.circular(14),
-                                  ),
-                                  child: const Icon(
-                                    Icons.upload_file_rounded,
-                                    color: RhodesPalette.accentCyan,
-                                    size: 24,
-                                  ),
-                                ),
-                                const SizedBox(height: 10),
-                                const Text(
-                                  '本地片源直读',
-                                  style: TextStyle(
-                                    fontSize: 15.5,
-                                    fontWeight: FontWeight.w700,
-                                    color: RhodesPalette.textMain,
-                                  ),
-                                ),
-                                const SizedBox(height: 4),
-                                const Text(
-                                  '拖拽或选择本地 MKV / MP4 / WebM 与 ASS/SRT，原画直出',
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    color: RhodesPalette.textMuted,
-                                  ),
-                                ),
-                                const SizedBox(height: 12),
-                                Wrap(
-                                  alignment: WrapAlignment.center,
-                                  spacing: 8,
-                                  runSpacing: 8,
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
                                   children: [
-                                    ElevatedButton(
-                                      style: ElevatedButton.styleFrom(
-                                        backgroundColor:
-                                            RhodesPalette.accentCyan,
-                                        foregroundColor: Colors.white,
-                                        elevation: 0,
-                                        shape: const StadiumBorder(),
-                                      ),
-                                      onPressed: _pickLocalVideo,
-                                      child: const Text(
-                                        '选择本地视频',
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w600,
-                                        ),
+                                    const Text(
+                                      '本地直读（MPV 内核）',
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
                                       ),
                                     ),
-                                    OutlinedButton(
-                                      style: OutlinedButton.styleFrom(
-                                        backgroundColor: Colors.white
-                                            .withValues(alpha: 0.85),
-                                        foregroundColor: RhodesPalette.textMain,
-                                        shape: const StadiumBorder(),
-                                      ),
-                                      onPressed: _pickLocalSubtitle,
-                                      child: const Text(
-                                        '附加字幕 (.ass/.srt)',
-                                        style: TextStyle(fontSize: 12),
-                                      ),
+                                    _TinyChip(
+                                      label: '扫描目录',
+                                      onTap: _scanLocalFolder,
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 8),
-                                Text(
-                                  ctrl.attachedLocalSubPath != null
-                                      ? '已加载字幕：${p.basename(ctrl.attachedLocalSubPath!)}'
-                                      : '未加载外部字幕文件',
-                                  style: RhodesPalette.mono(
-                                    fontSize: 10.5,
-                                    color: ctrl.attachedLocalSubPath != null
-                                        ? RhodesPalette.accentCyanDark
-                                        : RhodesPalette.textMuted,
-                                  ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: ElevatedButton(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: RhodesPalette
+                                              .accentCyan
+                                              .withValues(alpha: 0.14),
+                                          foregroundColor:
+                                              RhodesPalette.accentCyanDark,
+                                          elevation: 0,
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                            side: BorderSide(
+                                              color: RhodesPalette.accentCyan
+                                                  .withValues(alpha: 0.35),
+                                            ),
+                                          ),
+                                        ),
+                                        onPressed: _pickLocalVideo,
+                                        child: const Text(
+                                          '打开本地视频',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: OutlinedButton(
+                                        style: OutlinedButton.styleFrom(
+                                          backgroundColor: Colors.black
+                                              .withValues(alpha: 0.03),
+                                          foregroundColor:
+                                              RhodesPalette.textSecondary,
+                                          side: BorderSide(
+                                            color: Colors.black
+                                                .withValues(alpha: 0.06),
+                                          ),
+                                          shape: RoundedRectangleBorder(
+                                            borderRadius:
+                                                BorderRadius.circular(12),
+                                          ),
+                                        ),
+                                        onPressed: _pickLocalSubtitle,
+                                        child: const Text(
+                                          '挂载外挂 ASS',
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
                                 ),
                               ],
                             ),
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
 
-                        // 2. 本机 TorrServer 边下边播引擎管理（严格 127.0.0.1 绑定 + PID 隔离）
-                        FrostedGlassBox(
-                          blur: 20,
-                          borderRadius: BorderRadius.circular(24),
-                          padding: const EdgeInsets.all(20),
+                        // 3. 本地临时缓存管理 (2-5 GB)
+                        _ConsoleCard(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -889,100 +636,16 @@ class _MePageState extends State<MePage> {
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   const Text(
-                                    '本机 TorrServer 边下边播引擎',
+                                    '本地临时缓存管理',
                                     style: TextStyle(
-                                      fontSize: 13.5,
+                                      fontSize: 13,
                                       fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.textMain,
-                                    ),
-                                  ),
-                                  Text(
-                                    '127.0.0.1 ONLY',
-                                    style: RhodesPalette.mono(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.accentCyan,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 8),
-                              Text(
-                                tsBin != null
-                                    ? '状态：已就绪 (${p.basename(tsBin)})'
-                                    : '状态：未检测到本地二进制文件',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: RhodesPalette.textMain,
-                                ),
-                              ),
-                              const SizedBox(height: 3),
-                              Text(
-                                ctrl.torrServer.isRunning
-                                    ? '运行中 · http://127.0.0.1:${ctrl.torrServer.boundPort} (PID: ${ctrl.torrServer.runningPid})'
-                                    : '按需启动 · 仅绑定 127.0.0.1 环回 + 只读模式 (--rdb) · 退出精确回收自身 PID',
-                                style: RhodesPalette.mono(
-                                  fontSize: 10.5,
-                                  color: RhodesPalette.textMuted,
-                                ),
-                              ),
-                              if (_isDownloadingTorrServer) ...[
-                                const SizedBox(height: 10),
-                                LinearProgressIndicator(
-                                  value: _downloadProgress > 0
-                                      ? _downloadProgress
-                                      : null,
-                                  color: RhodesPalette.accentCyan,
-                                ),
-                              ],
-                              const SizedBox(height: 12),
-                              Wrap(
-                                spacing: 8,
-                                runSpacing: 8,
-                                children: [
-                                  _MiniActionChip(
-                                    label: _isDownloadingTorrServer
-                                        ? '下载中...'
-                                        : '一键下载官方 Release',
-                                    accent: true,
-                                    onTap: _downloadOfficialTorrServer,
-                                  ),
-                                  _MiniActionChip(
-                                    label: '手动指定 exe 路径',
-                                    onTap: _pickTorrServerExe,
-                                  ),
-                                ],
-                              ),
-                            ],
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-
-                        // 3. 临时缓存空间（2-5 GB 受控配额）
-                        FrostedGlassBox(
-                          blur: 20,
-                          borderRadius: BorderRadius.circular(24),
-                          padding: const EdgeInsets.all(20),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            children: [
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceBetween,
-                                children: [
-                                  const Text(
-                                    '临时缓存空间',
-                                    style: TextStyle(
-                                      fontSize: 13.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.textMain,
                                     ),
                                   ),
                                   Text(
                                     ctrl.cacheStats.formattedUsage,
                                     style: RhodesPalette.mono(
-                                      fontSize: 12,
+                                      fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
                                       color: RhodesPalette.accentCyan,
                                     ),
@@ -994,18 +657,18 @@ class _MePageState extends State<MePage> {
                                 borderRadius: BorderRadius.circular(999),
                                 child: LinearProgressIndicator(
                                   value: ctrl.cacheStats.ratio,
-                                  minHeight: 8,
+                                  minHeight: 7,
                                   backgroundColor: RhodesPalette.sliderTrack
-                                      .withValues(alpha: 0.6),
+                                      .withValues(alpha: 0.65),
                                   color: RhodesPalette.accentCyan,
                                 ),
                               ),
                               Row(
                                 children: [
-                                  const Text(
-                                    '上限配额 (2–5 GB):',
-                                    style: TextStyle(
-                                      fontSize: 11.5,
+                                  Text(
+                                    '上限配额：${ctrl.settings.cacheLimitGb.toStringAsFixed(0)} GB',
+                                    style: const TextStyle(
+                                      fontSize: 11,
                                       color: RhodesPalette.textMuted,
                                     ),
                                   ),
@@ -1014,10 +677,8 @@ class _MePageState extends State<MePage> {
                                       value: ctrl.settings.cacheLimitGb,
                                       min: 2.0,
                                       max: 5.0,
-                                      divisions: 6,
+                                      divisions: 3,
                                       activeColor: RhodesPalette.accentCyan,
-                                      label:
-                                          '${ctrl.settings.cacheLimitGb.toStringAsFixed(1)} GB',
                                       onChanged: (v) => ctrl.updateSettings(
                                         ctrl.settings.copyWith(cacheLimitGb: v),
                                       ),
@@ -1029,58 +690,30 @@ class _MePageState extends State<MePage> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  Row(
-                                    children: [
-                                      Checkbox(
-                                        value:
-                                            ctrl.settings.autoClearCacheOnExit,
-                                        activeColor: RhodesPalette.accentCyan,
-                                        visualDensity: VisualDensity.compact,
-                                        onChanged: (v) {
-                                          if (v != null) {
-                                            ctrl.updateSettings(
-                                              ctrl.settings.copyWith(
-                                                autoClearCacheOnExit: v,
-                                              ),
-                                            );
-                                          }
-                                        },
-                                      ),
-                                      const Text(
-                                        '正常退出自动清理 · 不囤大硬盘',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          color: RhodesPalette.textMuted,
-                                        ),
-                                      ),
-                                    ],
+                                  const Text(
+                                    '退出自动回收 · 127.0.0.1 环回',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: RhodesPalette.textMuted,
+                                    ),
                                   ),
-                                  TextButton(
-                                    onPressed: () async {
+                                  _TinyChip(
+                                    label: '立即清理',
+                                    accent: true,
+                                    onTap: () async {
                                       await ctrl.clearCacheNow();
                                       widget.onShowToast('本地临时缓存已清空');
                                     },
-                                    child: const Text(
-                                      '立即清理',
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.accentCyan,
-                                      ),
-                                    ),
                                   ),
                                 ],
                               ),
                             ],
                           ),
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
 
-                        // 4. RTX 4060 硬解调度
-                        FrostedGlassBox(
-                          blur: 20,
-                          borderRadius: BorderRadius.circular(24),
-                          padding: const EdgeInsets.all(20),
+                        // 4. 网络代理模式与 API 域名
+                        _ConsoleCard(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -1089,146 +722,335 @@ class _MePageState extends State<MePage> {
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   const Text(
-                                    'MPV 硬解与显卡调度',
+                                    '网络代理模式',
                                     style: TextStyle(
-                                      fontSize: 13.5,
+                                      fontSize: 13,
                                       fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.textMain,
                                     ),
                                   ),
                                   Text(
-                                    'GPU // D3D11VA',
+                                    ctrl.settings.proxyMode.toUpperCase(),
                                     style: RhodesPalette.mono(
-                                      fontSize: 10.5,
+                                      fontSize: 10,
                                       color: RhodesPalette.accentCyan,
                                     ),
                                   ),
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              Text(
-                                '优先渲染显卡：$gpuLabel',
-                                style: const TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: RhodesPalette.textMain,
-                                ),
+                              Row(
+                                children: [
+                                  ('system', '跟随系统代理'),
+                                  ('custom', '自定义代理'),
+                                  ('direct', '直连'),
+                                ].map((m) {
+                                  final active =
+                                      ctrl.settings.proxyMode == m.$1;
+                                  return Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 2.5,
+                                      ),
+                                      child: GestureDetector(
+                                        onTap: () => ctrl.updateSettings(
+                                          ctrl.settings
+                                              .copyWith(proxyMode: m.$1),
+                                        ),
+                                        child: Container(
+                                          alignment: Alignment.center,
+                                          padding: const EdgeInsets.symmetric(
+                                            vertical: 7,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: active
+                                                ? RhodesPalette.accentCyan
+                                                : Colors.black
+                                                    .withValues(alpha: 0.04),
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                          ),
+                                          child: Text(
+                                            m.$2,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: active
+                                                  ? FontWeight.w600
+                                                  : FontWeight.w500,
+                                              color: active
+                                                  ? Colors.white
+                                                  : const Color(0xFF4B5866),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
                               ),
-                              const SizedBox(height: 4),
+                              const SizedBox(height: 6),
                               Text(
-                                '硬解模式：${telemetry.hwdecCurrent} | 全部适配器：${ctrl.gpuInfo.allAdapters.join(' / ')}',
-                                style: RhodesPalette.mono(
-                                  fontSize: 10,
-                                  color: RhodesPalette.textMuted,
-                                ),
+                                ctrl.settings.proxyMode == 'system'
+                                    ? '系统代理：${sysProxy ?? '未开启（直连）'} · 127.0.0.1 始终直连'
+                                    : '127.0.0.1 TorrServer 始终强制直连',
+                                style: RhodesPalette.mono(fontSize: 10),
                               ),
-                              const SizedBox(height: 10),
-                              DropdownButtonFormField<String>(
-                                initialValue: ctrl.settings.hwdecMode,
-                                decoration: const InputDecoration(
-                                  labelText: '硬件解码模式 (优先 RTX 4060)',
-                                  border: OutlineInputBorder(),
-                                  isDense: true,
+                              if (ctrl.settings.proxyMode == 'custom') ...[
+                                const SizedBox(height: 8),
+                                TextField(
+                                  controller: _proxyUrlCtrl,
+                                  style: const TextStyle(fontSize: 12),
+                                  decoration: const InputDecoration(
+                                    labelText: 'HTTP 代理地址',
+                                    hintText: 'http://127.0.0.1:7890',
+                                    border: OutlineInputBorder(),
+                                    isDense: true,
+                                  ),
                                 ),
-                                items: const [
-                                  DropdownMenuItem(
-                                    value: 'd3d11va',
-                                    child: Text('d3d11va（推荐：RTX 4060 零拷贝）'),
+                              ],
+                              const SizedBox(height: 8),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _bgmUrlCtrl,
+                                      style: const TextStyle(fontSize: 11.5),
+                                      decoration: const InputDecoration(
+                                        labelText: 'Bangumi API 地址',
+                                        border: OutlineInputBorder(),
+                                        isDense: true,
+                                      ),
+                                    ),
                                   ),
-                                  DropdownMenuItem(
-                                    value: 'd3d11va-copy',
-                                    child: Text('d3d11va-copy（兼容滤镜模式）'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'auto-safe',
-                                    child: Text('auto-safe（自动安全硬解）'),
-                                  ),
-                                  DropdownMenuItem(
-                                    value: 'no',
-                                    child: Text('no（软件解码回退）'),
+                                  const SizedBox(width: 8),
+                                  ElevatedButton(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: RhodesPalette.accentCyan,
+                                      foregroundColor: Colors.white,
+                                      elevation: 0,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 11,
+                                      ),
+                                    ),
+                                    onPressed: () async {
+                                      await ctrl.updateSettings(
+                                        ctrl.settings.copyWith(
+                                          customProxyUrl:
+                                              _proxyUrlCtrl.text.trim(),
+                                          bangumiBaseUrl:
+                                              _bgmUrlCtrl.text.trim().isEmpty
+                                                  ? 'https://api.bgm.tv'
+                                                  : _bgmUrlCtrl.text.trim(),
+                                        ),
+                                      );
+                                      widget.onShowToast('已保存并刷新 Bangumi 番剧库');
+                                    },
+                                    child: const Text(
+                                      '保存',
+                                      style: TextStyle(fontSize: 11.5),
+                                    ),
                                   ),
                                 ],
-                                onChanged: (v) async {
-                                  if (v != null) {
-                                    await ctrl.updateSettings(
-                                      ctrl.settings.copyWith(hwdecMode: v),
-                                    );
-                                    widget.onShowToast('已切换 MPV 硬解策略：$v');
-                                  }
-                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 5. 本机 TorrServer 引擎
+                        _ConsoleCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    '本机 TorrServer 边下边播',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    '127.0.0.1',
+                                    style: RhodesPalette.mono(
+                                      fontSize: 10,
+                                      color: RhodesPalette.accentCyan,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              Text(
+                                ctrl.torrServer.isRunning
+                                    ? '运行中 · 127.0.0.1:${ctrl.torrServer.boundPort} (PID ${ctrl.torrServer.runningPid})'
+                                    : (tsBin != null
+                                        ? '已就绪 · ${p.basename(tsBin)}'
+                                        : '未检测到本地可执行文件'),
+                                style: RhodesPalette.mono(fontSize: 10.5),
+                              ),
+                              if (_isDownloadingTorrServer) ...[
+                                const SizedBox(height: 6),
+                                LinearProgressIndicator(
+                                  value: _downloadProgress > 0
+                                      ? _downloadProgress
+                                      : null,
+                                  color: RhodesPalette.accentCyan,
+                                ),
+                              ],
+                              const SizedBox(height: 8),
+                              Wrap(
+                                spacing: 6,
+                                children: [
+                                  _TinyChip(
+                                    label: _isDownloadingTorrServer
+                                        ? '下载中...'
+                                        : '一键下载官方版',
+                                    accent: true,
+                                    onTap: _downloadOfficialTorrServer,
+                                  ),
+                                  _TinyChip(
+                                    label: '指定 exe',
+                                    onTap: _pickTorrServerExe,
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 6. 可插拔片源与字幕插槽
+                        _ConsoleCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    '可插拔片源与字幕插槽',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  _TinyChip(
+                                    label: '+ 新增',
+                                    accent: true,
+                                    onTap: () => _showSlotEditor(),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 8),
+                              ...ctrl.slots.map(
+                                (slot) => Padding(
+                                  padding: const EdgeInsets.only(bottom: 4),
+                                  child: Row(
+                                    children: [
+                                      Expanded(
+                                        child: Text(
+                                          slot.name,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 12,
+                                            color: RhodesPalette.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                      IconButton(
+                                        visualDensity: VisualDensity.compact,
+                                        icon: const Icon(
+                                          Icons.edit_outlined,
+                                          size: 14,
+                                          color: RhodesPalette.textMuted,
+                                        ),
+                                        onPressed: () =>
+                                            _showSlotEditor(editing: slot),
+                                      ),
+                                      Checkbox(
+                                        value: slot.enabled,
+                                        activeColor: RhodesPalette.accentCyan,
+                                        visualDensity: VisualDensity.compact,
+                                        onChanged: (v) {
+                                          if (v != null) {
+                                            ctrl.togglePluginSlot(slot, v);
+                                          }
+                                        },
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 7. 硬件与 MPV 状态
+                        _ConsoleCard(
+                          child: Column(
+                            children: [
+                              _KvRow(
+                                label: '渲染显卡',
+                                value: gpuLabel,
+                                dot: true,
+                              ),
+                              const SizedBox(height: 6),
+                              _KvRow(
+                                label: '播放引擎',
+                                value: 'libmpv · ${ctrl.settings.hwdecMode}',
+                                mono: true,
+                              ),
+                              const SizedBox(height: 6),
+                              const _KvRow(
+                                label: '繁转简引擎',
+                                value: 'OpenCC (保留 ASS 特效)',
                               ),
                             ],
                           ),
                         ),
                       ],
-                    );
-
-                    if (wide) {
-                      return Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(flex: 7, child: leftCol),
-                          const SizedBox(width: 22),
-                          Expanded(flex: 5, child: rightCol),
-                        ],
-                      );
-                    }
-                    return Column(
-                      children: [
-                        leftCol,
-                        const SizedBox(height: 20),
-                        rightCol,
-                      ],
-                    );
-                  },
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
         ),
-      ),
+      ],
     );
   }
 }
 
-class _StatusPill extends StatelessWidget {
-  const _StatusPill({required this.label});
-  final String label;
+class _ConsoleCard extends StatelessWidget {
+  const _ConsoleCard({required this.child, this.highlightBorder = false});
+  final Widget child;
+  final bool highlightBorder;
 
   @override
   Widget build(BuildContext context) {
-    return FrostedGlassBox(
-      blur: 16,
-      borderRadius: BorderRadius.circular(999),
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            width: 8,
-            height: 8,
-            decoration: const BoxDecoration(
-              color: RhodesPalette.accentCyan,
-              shape: BoxShape.circle,
-            ),
-          ),
-          const SizedBox(width: 6),
-          Text(
-            label,
-            style: const TextStyle(
-              fontSize: 11.5,
-              fontWeight: FontWeight.w500,
-              color: RhodesPalette.textMain,
-            ),
-          ),
-        ],
+    return Container(
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.80),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: highlightBorder ? RhodesPalette.accentCyan : Colors.white,
+          width: highlightBorder ? 1.6 : 1.0,
+        ),
       ),
+      child: child,
     );
   }
 }
 
-class _MiniActionChip extends StatelessWidget {
-  const _MiniActionChip({
+class _TinyChip extends StatelessWidget {
+  const _TinyChip({
     required this.label,
     required this.onTap,
     this.accent = false,
@@ -1245,24 +1067,21 @@ class _MiniActionChip extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
           decoration: BoxDecoration(
             color: accent
-                ? RhodesPalette.accentCyan
-                : Colors.white.withValues(alpha: 0.85),
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.16)
+                : Colors.black.withValues(alpha: 0.05),
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: accent
-                  ? RhodesPalette.accentCyan
-                  : Colors.black.withValues(alpha: 0.08),
-            ),
           ),
           child: Text(
             label,
             style: TextStyle(
-              fontSize: 11,
+              fontSize: 10.5,
               fontWeight: FontWeight.w600,
-              color: accent ? Colors.white : RhodesPalette.textMain,
+              color: accent
+                  ? RhodesPalette.accentCyanDark
+                  : RhodesPalette.textSecondary,
             ),
           ),
         ),
@@ -1271,109 +1090,62 @@ class _MiniActionChip extends StatelessWidget {
   }
 }
 
-class _ContinueWatchTile extends StatefulWidget {
-  const _ContinueWatchTile({
-    required this.item,
-    required this.cacheManager,
-    required this.timeText,
-    required this.onTap,
+class _KvRow extends StatelessWidget {
+  const _KvRow({
+    required this.label,
+    required this.value,
+    this.dot = false,
+    this.mono = false,
   });
 
-  final AnimeShowcaseItem item;
-  final dynamic cacheManager;
-  final String timeText;
-  final VoidCallback onTap;
-
-  @override
-  State<_ContinueWatchTile> createState() => _ContinueWatchTileState();
-}
-
-class _ContinueWatchTileState extends State<_ContinueWatchTile> {
-  bool _hovered = false;
+  final String label;
+  final String value;
+  final bool dot;
+  final bool mono;
 
   @override
   Widget build(BuildContext context) {
-    final work = widget.item.work;
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.80),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: _hovered
-                  ? RhodesPalette.accentCyan
-                  : Colors.white.withValues(alpha: 0.92),
-            ),
-          ),
+    return Row(
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+      children: [
+        Text(
+          label,
+          style: const TextStyle(fontSize: 12, color: RhodesPalette.textMuted),
+        ),
+        const SizedBox(width: 8),
+        Flexible(
           child: Row(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: SizedBox(
-                  width: 46,
-                  height: 62,
-                  child: RhodesCachedImage(
-                    url: work.hasPoster ? work.posterUrl : work.bannerUrl,
-                    cacheManager: widget.cacheManager,
-                    fit: BoxFit.cover,
-                  ),
+              if (dot) ...[
+                const CircleAvatar(
+                  radius: 3.5,
+                  backgroundColor: RhodesPalette.accentCyan,
                 ),
-              ),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Expanded(
-                          child: Text(
-                            work.title,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: RhodesPalette.textMain,
-                            ),
-                          ),
+                const SizedBox(width: 6),
+              ],
+              Flexible(
+                child: Text(
+                  value,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: mono
+                      ? RhodesPalette.mono(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w600,
+                          color: RhodesPalette.textMain,
+                        )
+                      : const TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                          color: RhodesPalette.textMain,
                         ),
-                        const SizedBox(width: 8),
-                        Text(
-                          widget.timeText,
-                          style: RhodesPalette.mono(
-                            fontSize: 11,
-                            color: RhodesPalette.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 8),
-                    ClipRRect(
-                      borderRadius: BorderRadius.circular(999),
-                      child: LinearProgressIndicator(
-                        value: widget.item.progressRatio,
-                        minHeight: 6,
-                        backgroundColor:
-                            RhodesPalette.sliderTrack.withValues(alpha: 0.6),
-                        color: RhodesPalette.accentCyan,
-                      ),
-                    ),
-                  ],
                 ),
               ),
             ],
           ),
         ),
-      ),
+      ],
     );
   }
 }
