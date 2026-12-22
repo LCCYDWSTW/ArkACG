@@ -9,52 +9,64 @@ import 'app/app_controller.dart';
 import 'app/rhodes_theme.dart';
 import 'presentation/shell/main_shell.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-
-  final controller = await AppController.bootstrap();
-
-  if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-    try {
-      final win = WindowManager.instance.getCurrent();
-      if (win != null) {
-        win.title = '私人高清动漫终端 · Rhodes Island Terminal';
-        win.minimumSize = const Size(960, 640).toNative();
-        win.backgroundColor = RhodesPalette.bgCanvas.toNative();
-      }
-    } catch (_) {}
-  }
-
-  runApp(PrivateAnimeApp(controller: controller));
+  runApp(const _BootstrapApp());
 }
 
-class PrivateAnimeApp extends StatefulWidget {
-  const PrivateAnimeApp({super.key, required this.controller});
-
-  final AppController controller;
+class _BootstrapApp extends StatefulWidget {
+  const _BootstrapApp();
 
   @override
-  State<PrivateAnimeApp> createState() => _PrivateAnimeAppState();
+  State<_BootstrapApp> createState() => _BootstrapAppState();
 }
 
-class _PrivateAnimeAppState extends State<PrivateAnimeApp> {
-  late final AppLifecycleListener _lifecycleListener;
+class _BootstrapAppState extends State<_BootstrapApp> {
+  AppController? _controller;
+  Object? _error;
+  AppLifecycleListener? _lifecycleListener;
 
   @override
   void initState() {
     super.initState();
-    _lifecycleListener = AppLifecycleListener(
-      onExitRequested: () async {
-        await widget.controller.shutdownCleanly();
-        return AppExitResponse.exit;
-      },
-    );
+    _init();
+  }
+
+  Future<void> _init() async {
+    try {
+      final ctrl = await AppController.bootstrap();
+      if (!mounted) return;
+      _lifecycleListener = AppLifecycleListener(
+        onExitRequested: () async {
+          await ctrl.shutdownCleanly();
+          return AppExitResponse.exit;
+        },
+      );
+      setState(() => _controller = ctrl);
+
+      // 首帧显示后再通过 nativeapi 同步标题与最小尺寸，保证窗口立即可见
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+          try {
+            final win = WindowManager.instance.getCurrent();
+            if (win != null) {
+              win.title = '私人高清动漫终端 · Rhodes Island Terminal';
+              win.minimumSize = const Size(960, 640).toNative();
+              win.backgroundColor = RhodesPalette.bgCanvas.toNative();
+            }
+          } catch (_) {}
+        }
+      });
+    } catch (e, st) {
+      debugPrint('Bootstrap error: $e\n$st');
+      if (mounted) setState(() => _error = e);
+    }
   }
 
   @override
   void dispose() {
-    _lifecycleListener.dispose();
+    _lifecycleListener?.dispose();
     super.dispose();
   }
 
@@ -64,7 +76,44 @@ class _PrivateAnimeAppState extends State<PrivateAnimeApp> {
       title: '私人高清动漫终端',
       debugShowCheckedModeBanner: false,
       theme: RhodesPalette.buildLightTheme(),
-      home: MainShell(controller: widget.controller),
+      home: _error != null
+          ? Scaffold(
+              backgroundColor: RhodesPalette.bgCanvas,
+              body: Center(
+                child: Padding(
+                  padding: const EdgeInsets.all(32),
+                  child: Text(
+                    '初始化失败：$_error',
+                    style: const TextStyle(color: RhodesPalette.textMain),
+                  ),
+                ),
+              ),
+            )
+          : _controller == null
+              ? const Scaffold(
+                  backgroundColor: RhodesPalette.bgCanvas,
+                  body: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(
+                          color: RhodesPalette.accentCyan,
+                        ),
+                        SizedBox(height: 16),
+                        Text(
+                          'RHODES TERMINAL // INITIALIZING...',
+                          style: TextStyle(
+                            fontFamily: 'Consolas',
+                            fontSize: 12,
+                            letterSpacing: 2,
+                            color: RhodesPalette.textMuted,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : MainShell(controller: _controller!),
     );
   }
 }

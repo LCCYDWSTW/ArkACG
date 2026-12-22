@@ -70,8 +70,12 @@ class MpvPlayerService {
   }
 
   final TempCacheManager cacheManager;
-  final GpuEnvironmentInfo gpuInfo;
+  GpuEnvironmentInfo gpuInfo;
   String _hwdecMode;
+
+  void updateGpuInfo(GpuEnvironmentInfo info) {
+    gpuInfo = info;
+  }
 
   late final Player player;
   late final VideoController videoController;

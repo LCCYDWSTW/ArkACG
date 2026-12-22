@@ -16,18 +16,20 @@ class AppController extends ChangeNotifier {
   AppController._({
     required this.db,
     required this.cacheManager,
-    required this.gpuInfo,
+    required GpuEnvironmentInfo gpuInfo,
     required this.mpvService,
     required this._settings,
     required this._items,
     required this._cacheStats,
     required this._slots,
-  });
+  }) : _gpuInfo = gpuInfo;
 
   final AppDatabase db;
   final TempCacheManager cacheManager;
-  final GpuEnvironmentInfo gpuInfo;
+  GpuEnvironmentInfo _gpuInfo;
   final MpvPlayerService mpvService;
+
+  GpuEnvironmentInfo get gpuInfo => _gpuInfo;
 
   AppSettings _settings;
   List<AnimeShowcaseItem> _items;
@@ -57,10 +59,10 @@ class AppController extends ChangeNotifier {
     // 启动兜底清理：回收异常退出残留的流式缓冲与临时转换字幕
     await cacheManager.cleanupOrphanedOnStartup();
 
-    final gpuInfo = await GpuDetector.detect();
+    // 启动阶段不阻塞首帧渲染：先以默认 GPU 配置秒开窗口，再异步探测真实显卡列表并绑定 RTX 4060
     final mpvService = MpvPlayerService(
       cacheManager: cacheManager,
-      gpuInfo: gpuInfo,
+      gpuInfo: GpuEnvironmentInfo.unknown,
       hwdecMode: settings.hwdecMode,
     );
     await mpvService.configureHardwareAndAss();
@@ -69,16 +71,26 @@ class AppController extends ChangeNotifier {
     final stats = await cacheManager.inspectStats();
     final slots = await db.loadPluginSlots();
 
-    return AppController._(
+    final ctrl = AppController._(
       db: db,
       cacheManager: cacheManager,
-      gpuInfo: gpuInfo,
+      gpuInfo: GpuEnvironmentInfo.unknown,
       mpvService: mpvService,
       settings: settings,
       items: items,
       cacheStats: stats,
       slots: slots,
     );
+
+    // 异步探测显卡并更新 MPV d3d11-adapter 优先绑定 NVIDIA 独显
+    GpuDetector.detect().then((detected) async {
+      ctrl._gpuInfo = detected;
+      mpvService.updateGpuInfo(detected);
+      await mpvService.configureHardwareAndAss();
+      ctrl.notifyListeners();
+    });
+
+    return ctrl;
   }
 
   void setAttachedLocalSubtitle(String? path) {
