@@ -43,7 +43,7 @@ List<int> sortedStackedVirtualSlots(double position, int count) {
   final candidates = <int>[];
   if (loop) {
     for (int v = centerFloor - 2; v <= centerFloor + 3; v++) {
-      if ((v - position).abs() <= 2.35) {
+      if ((v - position).abs() <= 2.2) {
         candidates.add(v);
       }
     }
@@ -119,7 +119,7 @@ class _RankingSectionState extends State<RankingSection> {
     final endRank = 5 + displayRest.length;
 
     final viewportHeight = MediaQuery.sizeOf(context).height;
-    final galleryHeight = (viewportHeight * 0.52).clamp(380.0, 480.0);
+    final galleryHeight = (viewportHeight * 0.52).clamp(400.0, 480.0);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 36, 28, 0),
@@ -560,105 +560,111 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
           child: Listener(
             onPointerSignal: _handlePointerSignal,
             child: SizedBox(
+              width: double.infinity,
               height: widget.galleryHeight,
               child: LayoutBuilder(
                 builder: (context, stageBox) {
-                  final stageW = stageBox.maxWidth;
-                  final stageH = widget.galleryHeight;
-                  final cardH = (stageH - 36.0).clamp(320.0, 444.0);
-                  final cardW = stageW >= 780
-                      ? (stageW * 0.52).clamp(450.0, 660.0)
-                      : (stageW * 0.80).clamp(300.0, 520.0);
-
-                  // 左右相邻卡缩放为 0.85，水平位置向中心收拢使约 30%–40% 藏在中心卡片背后，同时完整保留两侧可点区域
-                  final maxInnerDx = math.max(
-                    cardW * 0.32,
-                    stageW / 2 - cardW * 0.425 - 10.0,
-                  );
-                  final sideDx = math.min(cardW * 0.625, maxInnerDx);
+                  final stageWidth = stageBox.maxWidth;
+                  final stageHeight = widget.galleryHeight;
+                  final cardWidth = stageWidth >= 580
+                      ? (stageWidth * 0.52).clamp(540.0, 740.0)
+                      : math.max(280.0, stageWidth - 24.0);
+                  final cardHeight = (stageHeight - 24.0).clamp(360.0, 440.0);
+                  final stepX = cardWidth * 0.56;
 
                   final canPrev = loop || activeRealIndex > 0;
                   final canNext = loop || activeRealIndex < count - 1;
 
-                  return GestureDetector(
-                    behavior: HitTestBehavior.translucent,
-                    onHorizontalDragStart: (_) {
-                      _animController.stop();
-                    },
-                    onHorizontalDragUpdate: (details) {
-                      final deltaPx = details.primaryDelta ?? 0.0;
-                      if (deltaPx == 0.0 || sideDx <= 1.0) return;
-                      setState(() {
-                        var next = _position - (deltaPx / sideDx);
-                        if (!loop) {
-                          next = next.clamp(-0.22, (count - 1) + 0.22);
-                        }
-                        _position = next;
-                      });
-                    },
-                    onHorizontalDragEnd: (details) {
-                      final v = details.primaryVelocity ?? 0.0;
-                      double target;
-                      if (v < -240) {
-                        target = (_position + 0.45).ceilToDouble();
-                      } else if (v > 240) {
-                        target = (_position - 0.45).floorToDouble();
-                      } else {
-                        target = _position.roundToDouble();
-                      }
-                      _animateToVirtual(
-                        target,
-                        duration: const Duration(milliseconds: 340),
-                      );
-                    },
-                    child: ClipRect(
-                      child: Stack(
-                        alignment: Alignment.center,
-                        children: [
-                          // 严格按 Z-index 从远到近绘制：±2 -> ±1 -> 0（中心卡稳压最顶层）
-                          for (final virtualIdx in slots)
-                            _buildStackedCardSlot(
-                              virtualIdx: virtualIdx,
-                              items: items,
-                              cardW: cardW,
-                              cardH: cardH,
-                              sideDx: sideDx,
-                            ),
+                  return ClipRect(
+                    clipper: const _HorizontalOnlyClipper(),
+                    child: SizedBox(
+                      width: stageWidth,
+                      height: stageHeight,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onHorizontalDragStart: (_) {
+                          _animController.stop();
+                        },
+                        onHorizontalDragUpdate: (details) {
+                          final deltaPx = details.primaryDelta ?? 0.0;
+                          if (deltaPx == 0.0 || stepX <= 1.0) return;
+                          setState(() {
+                            var next = _position - (deltaPx / stepX);
+                            if (!loop) {
+                              next = next.clamp(-0.22, (count - 1) + 0.22);
+                            }
+                            _position = next;
+                          });
+                        },
+                        onHorizontalDragEnd: (details) {
+                          final v = details.primaryVelocity ?? 0.0;
+                          double target;
+                          if (v < -240) {
+                            target = (_position + 0.45).ceilToDouble();
+                          } else if (v > 240) {
+                            target = (_position - 0.45).floorToDouble();
+                          } else {
+                            target = _position.roundToDouble();
+                          }
+                          _animateToVirtual(
+                            target,
+                            duration: const Duration(milliseconds: 340),
+                          );
+                        },
+                        child: Stack(
+                          clipBehavior: Clip.none,
+                          children: [
+                            // 严格按 Z-index 从远到近绘制：±2 -> ±1 -> 0（中心卡稳压最顶层）
+                            for (final virtualIdx in slots)
+                              _buildStackedCardSlot(
+                                virtualIdx: virtualIdx,
+                                items: items,
+                                stageWidth: stageWidth,
+                                stageHeight: stageHeight,
+                                cardWidth: cardWidth,
+                                cardHeight: cardHeight,
+                                stepX: stepX,
+                              ),
 
-                          // Left Edge Hover Arrow (<)
-                          Positioned(
-                            left: 10,
-                            child: AnimatedOpacity(
-                              duration: const Duration(milliseconds: 180),
-                              opacity: _galleryHovered && canPrev ? 1.0 : 0.0,
-                              child: IgnorePointer(
-                                ignoring: !(_galleryHovered && canPrev),
-                                child: _GalleryArrowButton(
-                                  icon: Icons.chevron_left_rounded,
-                                  tooltip: '上一名',
-                                  onTap: () => _stepBy(-1),
+                            // Left Edge Hover Arrow (<)
+                            Positioned(
+                              left: 12,
+                              top: (stageHeight - 42) / 2,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 180),
+                                opacity:
+                                    _galleryHovered && canPrev ? 1.0 : 0.0,
+                                child: IgnorePointer(
+                                  ignoring: !(_galleryHovered && canPrev),
+                                  child: _GalleryArrowButton(
+                                    icon: Icons.chevron_left_rounded,
+                                    tooltip: '上一名',
+                                    onTap: () => _stepBy(-1),
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
 
-                          // Right Edge Hover Arrow (>)
-                          Positioned(
-                            right: 10,
-                            child: AnimatedOpacity(
-                              duration: const Duration(milliseconds: 180),
-                              opacity: _galleryHovered && canNext ? 1.0 : 0.0,
-                              child: IgnorePointer(
-                                ignoring: !(_galleryHovered && canNext),
-                                child: _GalleryArrowButton(
-                                  icon: Icons.chevron_right_rounded,
-                                  tooltip: '下一名',
-                                  onTap: () => _stepBy(1),
+                            // Right Edge Hover Arrow (>)
+                            Positioned(
+                              right: 12,
+                              top: (stageHeight - 42) / 2,
+                              child: AnimatedOpacity(
+                                duration: const Duration(milliseconds: 180),
+                                opacity:
+                                    _galleryHovered && canNext ? 1.0 : 0.0,
+                                child: IgnorePointer(
+                                  ignoring: !(_galleryHovered && canNext),
+                                  child: _GalleryArrowButton(
+                                    icon: Icons.chevron_right_rounded,
+                                    tooltip: '下一名',
+                                    onTap: () => _stepBy(1),
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   );
@@ -692,77 +698,86 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
   Widget _buildStackedCardSlot({
     required int virtualIdx,
     required List<AnimeShowcaseItem> items,
-    required double cardW,
-    required double cardH,
-    required double sideDx,
+    required double stageWidth,
+    required double stageHeight,
+    required double cardWidth,
+    required double cardHeight,
+    required double stepX,
   }) {
     final count = items.length;
     final realIdx = wrapCarouselIndex(virtualIdx, count);
     final item = items[realIdx];
 
-    final d = virtualIdx - _position;
-    final absD = d.abs();
+    final delta = virtualIdx - _position;
+    final absD = delta.abs();
 
-    // 连续插值：0 -> scale 1.0 / opacity 1.0；±1 -> scale 0.85 / opacity 0.78；±2 -> 平滑隐入背后
-    final double scale;
+    // V3.7.2 精确公式：中心 scale=1.0 / opacity=1.0；±1 scale=0.85 / opacity=0.82；±2 平滑淡出至 0.0
+    final scale = (1.0 - absD * 0.15).clamp(0.72, 1.0);
     final double opacity;
-    final double translateX;
     if (absD <= 1.0) {
-      scale = lerpDouble(1.0, 0.85, absD)!;
-      opacity = lerpDouble(1.0, 0.78, absD)!;
-      translateX = d * sideDx;
+      opacity = lerpDouble(1.0, 0.82, absD)!;
     } else {
-      final t = (absD - 1.0).clamp(0.0, 1.0);
-      scale = lerpDouble(0.85, 0.72, t)!;
-      opacity = lerpDouble(0.78, 0.0, t)!;
-      translateX = d.sign * (sideDx + t * (sideDx * 0.36));
+      final t = ((absD - 1.0) / 1.2).clamp(0.0, 1.0);
+      opacity = lerpDouble(0.82, 0.0, t)!;
     }
+
+    final cardLeft = (stageWidth - cardWidth) / 2 + delta * stepX;
+    final cardTop = (stageHeight - cardHeight) / 2;
 
     final focusAmount = (1.0 - absD).clamp(0.0, 1.0);
     final isCentered = absD < 0.35;
     final isInteractive = absD < 1.55;
 
-    return KeyedSubtree(
+    return Positioned(
       key: ValueKey('stacked_${widget.categoryKey}_v$virtualIdx'),
+      left: cardLeft,
+      top: cardTop,
+      width: cardWidth,
+      height: cardHeight,
       child: IgnorePointer(
         ignoring: !isInteractive,
-        child: Transform.translate(
-          offset: Offset(translateX, 0),
-          child: Transform.scale(
-            scale: scale,
-            child: Opacity(
-              opacity: opacity.clamp(0.0, 1.0),
-              child: SizedBox(
-                width: cardW,
-                height: cardH,
-                child: _CarouselRankCard(
-                  rankIndex: realIdx,
-                  item: item,
-                  isCentered: isCentered,
-                  focusAmount: focusAmount,
-                  cacheManager: widget.cacheManager,
-                  onTapCard: () {
-                    if (isCentered) {
-                      widget.onOpenPlayer(item);
-                    } else {
-                      _animateToVirtual(virtualIdx.toDouble());
-                    }
-                  },
-                  onPlay: () {
-                    if (isCentered) {
-                      widget.onOpenPlayer(item);
-                    } else {
-                      _animateToVirtual(virtualIdx.toDouble());
-                    }
-                  },
-                ),
-              ),
+        child: Transform.scale(
+          scale: scale,
+          alignment: Alignment.center,
+          child: Opacity(
+            opacity: opacity.clamp(0.0, 1.0),
+            child: _CarouselRankCard(
+              rankIndex: realIdx,
+              item: item,
+              isCentered: isCentered,
+              focusAmount: focusAmount,
+              cacheManager: widget.cacheManager,
+              onTapCard: () {
+                if (isCentered) {
+                  widget.onOpenPlayer(item);
+                } else {
+                  _animateToVirtual(virtualIdx.toDouble());
+                }
+              },
+              onPlay: () {
+                if (isCentered) {
+                  widget.onOpenPlayer(item);
+                } else {
+                  _animateToVirtual(virtualIdx.toDouble());
+                }
+              },
             ),
           ),
         ),
       ),
     );
   }
+}
+
+/// 仅裁切画廊左右边界，避免外侧卡片溢出左侧栏，同时完整保留中心卡片上下悬浮投影
+class _HorizontalOnlyClipper extends CustomClipper<Rect> {
+  const _HorizontalOnlyClipper();
+
+  @override
+  Rect getClip(Size size) => Rect.fromLTRB(0, -48, size.width, size.height + 48);
+
+  @override
+  bool shouldReclip(covariant CustomClipper<Rect> oldClipper) => false;
 }
 
 class _GalleryArrowButton extends StatefulWidget {

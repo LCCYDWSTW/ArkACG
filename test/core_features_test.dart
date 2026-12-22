@@ -19,6 +19,7 @@ import 'package:anime_client/domain/models/anime_models.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 void main() {
@@ -1513,6 +1514,105 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       // 滑动过半 (0.65) 时，目标卡片 1 已经跃升到最顶层
       final midSlide = sortedStackedVirtualSlots(0.65, 5);
       expect(midSlide.last, 1);
+    });
+
+    testWidgets('V3.7.2 renders left/center/right stacked cards simultaneously with exact Positioned geometry', (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final dir = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('rhodes_v372_test_'),
+      );
+      addTearDown(() async {
+        if (dir != null && dir.existsSync()) await dir.delete(recursive: true);
+      });
+      final cache = (await tester.runAsync(
+        () => TempCacheManager.init(customRootPath: dir!.path, limitGb: 2.0),
+      ))!;
+      final items = List.generate(
+        5,
+        (i) => AnimeShowcaseItem(
+          work: Work(
+            id: 'w_${i + 1}',
+            title: '测试排行番剧0${i + 1}',
+            description: '这是第 ${i + 1} 名测试简介。',
+            score: '9.${5 - i}',
+            year: 2026,
+            categories: const ['season', '奇幻'],
+            airDay: 1,
+            airTime: '23:00',
+            totalEpisodes: 12,
+            featured: i == 0,
+            createdAt: 0,
+          ),
+          releases: const [],
+          episodes: const [],
+        ),
+      );
+
+      AnimeShowcaseItem? opened;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: RankingSection(
+                seasonItems: items,
+                pastItems: items,
+                allItems: items,
+                movieItems: items,
+                cacheManager: cache,
+                onOpenPlayer: (it) => opened = it,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 停留在 01 时，左(05)、中(01)、右(02)三张卡片必须同时存在于舞台上
+      final leftCard = find.byKey(const ValueKey('stacked_season_v-1'));
+      final centerCard = find.byKey(const ValueKey('stacked_season_v0'));
+      final rightCard = find.byKey(const ValueKey('stacked_season_v1'));
+      expect(leftCard, findsOneWidget);
+      expect(centerCard, findsOneWidget);
+      expect(rightCard, findsOneWidget);
+
+      final leftRect = tester.getRect(leftCard);
+      final centerRect = tester.getRect(centerCard);
+      final rightRect = tester.getRect(rightCard);
+
+      // 精确水平位置：左卡在左、中卡居中、右卡在右，且与中心卡部分重叠而非消失
+      expect(leftRect.center.dx, lessThan(centerRect.center.dx));
+      expect(rightRect.center.dx, greaterThan(centerRect.center.dx));
+      expect(rightRect.left, lessThan(centerRect.right)); // 半藏在中心卡片背后
+      expect(rightRect.right, greaterThan(centerRect.right + 120)); // 右侧清晰露头
+      expect(leftRect.left, lessThan(centerRect.left - 120)); // 左侧清晰露头
+
+      // 点击右侧露头的 02 卡片可视区域（避开外层 ClipRect 边缘与缩放边距）-> 应滑动到 02，而非直接进播放页
+      await tester.tapAt(Offset(centerRect.right + 120, rightRect.center.dy));
+      await tester.pumpAndSettle();
+      expect(opened, isNull);
+      final newCenter02 = tester.getRect(find.byKey(const ValueKey('stacked_season_v1')));
+      expect((newCenter02.center.dx - centerRect.center.dx).abs(), lessThan(2.0));
+
+      // 点击已居中的 02 卡片 -> 直接进入播放页
+      await tester.tapAt(newCenter02.center);
+      await tester.pump();
+      expect(opened?.work.id, 'w_2');
+
+      // 点底部 05 胶囊再点右侧露头的 01 -> 验证 05 -> 01 无限循环无缝切换
+      opened = null;
+      await tester.tap(find.text('05'));
+      await tester.pumpAndSettle();
+      final wrapped01OnRight = find.byKey(const ValueKey('stacked_season_v0'));
+      expect(wrapped01OnRight, findsOneWidget);
+      await tester.tapAt(Offset(centerRect.right + 120, centerRect.center.dy));
+      await tester.pumpAndSettle();
+      expect(opened, isNull);
+      final recentered01 = tester.getRect(find.byKey(const ValueKey('stacked_season_v0')));
+      expect((recentered01.center.dx - centerRect.center.dx).abs(), lessThan(2.0));
     });
   });
 }
