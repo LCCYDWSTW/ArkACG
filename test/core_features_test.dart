@@ -211,24 +211,29 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         posterUrl: 'https://example.com/p.jpg',
         categories: ['all', 'top'],
       );
-      final validAnime = const RemoteAnimeEntry(
+      final recentDate = DateTime.now().subtract(const Duration(days: 45));
+      final recentDateStr =
+          '${recentDate.year}-${recentDate.month.toString().padLeft(2, '0')}-${recentDate.day.toString().padLeft(2, '0')}';
+      final validAnime = RemoteAnimeEntry(
         id: 'bgm_400602',
-        titleCn: '葬送的芙莉莲',
-        titleOriginal: '葬送のフリーレン',
+        titleCn: '葬送的芙莉莲 第二季',
+        titleOriginal: '葬送のフリーレン 第2期',
         description: '打倒魔王的勇者一行人之一、身为精灵的魔法使芙莉莲踏上了了解人类的旅程。',
         score: '8.6',
         numericScore: 8.6,
-        year: 2023,
-        airDateStr: '2023-09-29',
+        ratingTotal: 5200,
+        year: recentDate.year,
+        airDateStr: recentDateStr,
         airDay: 5,
-        airTime: '2023-09-29',
+        airTime: recentDateStr,
         posterUrl: 'https://example.com/p.jpg',
-        categories: ['all', 'top'],
+        categories: const ['all', 'season'],
+        rawMetaTags: const ['日本', 'TV', '奇幻'],
       );
 
       final picked = AppController.selectQualifiedHeroEntries(
-        seasonal: [futureAnime],
-        top: [englishAnime, validAnime],
+        seasonal: [futureAnime, validAnime],
+        top: [englishAnime],
         calendar: const [],
       );
       expect(picked.length, 1);
@@ -1613,6 +1618,172 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(opened, isNull);
       final recentered01 = tester.getRect(find.byKey(const ValueKey('stacked_season_v0')));
       expect((recentered01.center.dx - centerRect.center.dx).abs(), lessThan(2.0));
+    });
+  });
+
+  group('V3.8 Pure Japanese Filter, Historical Quarters & Gallery Style', () {
+    test('rejects 2009 old anime, donghua, western/kids/shorts from Hero & TOP 5', () {
+      final refNow = DateTime(2026, 12, 23);
+
+      const old2009 = RemoteAnimeEntry(
+        id: 'bgm_2009',
+        titleCn: '钢之炼金术师 FULLMETAL ALCHEMIST',
+        titleOriginal: '鋼の錬金術師 FULLMETAL ALCHEMIST',
+        description: '爱德华和阿尔冯斯为了找回失去的身体踏上寻找贤者之石的冒险旅程。',
+        score: '9.1',
+        numericScore: 9.1,
+        ratingTotal: 28000,
+        year: 2009,
+        airDateStr: '2009-04-05',
+        airDay: 0,
+        airTime: '2009-04-05',
+        posterUrl: 'https://example.com/2009.jpg',
+        categories: ['all', 'top'],
+        rawMetaTags: ['日本', 'TV', '奇幻'],
+      );
+      const donghua = RemoteAnimeEntry(
+        id: 'bgm_cn',
+        titleCn: '凡人修仙传',
+        titleOriginal: '凡人修仙传',
+        description: '一个普通的山村穷小子偶然之下跨入到一个江湖小门派并踏上修仙之路。',
+        score: '8.3',
+        numericScore: 8.3,
+        ratingTotal: 4200,
+        year: 2026,
+        airDateStr: '2026-10-05',
+        airDay: 1,
+        airTime: '2026-10-05',
+        posterUrl: 'https://example.com/cn.jpg',
+        categories: ['all', 'season'],
+        rawMetaTags: ['国产', '3D', '动态漫画'],
+      );
+      const western = RemoteAnimeEntry(
+        id: 'bgm_us',
+        titleCn: '双城之战 衍生篇',
+        titleOriginal: 'Arcane Side Story',
+        description: '皮尔特沃夫与祖安之间围绕海克斯科技展开的新一轮冲突故事。',
+        score: '8.5',
+        numericScore: 8.5,
+        ratingTotal: 3200,
+        year: 2026,
+        airDateStr: '2026-11-02',
+        airDay: 2,
+        airTime: '2026-11-02',
+        posterUrl: 'https://example.com/us.jpg',
+        categories: ['all', 'season'],
+        rawMetaTags: ['欧美', '美国'],
+      );
+      const lowScoreGarbage = RemoteAnimeEntry(
+        id: 'bgm_low',
+        titleCn: '某冷门低分新番',
+        titleOriginal: 'マイナーアニメ',
+        description: '评分极低且几乎无人观看的冷门制作试验动画短片作品。',
+        score: '4.9',
+        numericScore: 4.9,
+        ratingTotal: 12,
+        year: 2026,
+        airDateStr: '2026-10-10',
+        airDay: 3,
+        airTime: '2026-10-10',
+        posterUrl: 'https://example.com/low.jpg',
+        categories: ['all', 'season'],
+        rawMetaTags: ['日本', 'TV'],
+      );
+      final validJpSeason = List.generate(
+        5,
+        (i) => RemoteAnimeEntry(
+          id: 'bgm_jp_$i',
+          titleCn: '当季高热日番0${i + 1}',
+          titleOriginal: '今季人気アニメ 0${i + 1}',
+          description: '这是一部在当季开播且口碑极佳的纯正日本电视动画新作剧情简介。',
+          score: '8.${4 - (i % 4)}',
+          numericScore: 8.4 - (i % 4) * 0.1,
+          ratingTotal: 1200 + i * 300,
+          year: 2026,
+          airDateStr: '2026-10-0${i + 1}',
+          airDay: (i + 1) % 7,
+          airTime: '2026-10-0${i + 1}',
+          posterUrl: 'https://example.com/jp_$i.jpg',
+          categories: const ['all', 'season'],
+          rawMetaTags: const ['日本', 'TV'],
+        ),
+      );
+
+      // 1. 纯正日番过滤器校验
+      expect(AnimeContentFilter.isPureJapaneseAnime(donghua), isFalse);
+      expect(AnimeContentFilter.isPureJapaneseAnime(western), isFalse);
+      expect(AnimeContentFilter.isPureJapaneseAnime(validJpSeason.first), isTrue);
+
+      // 2. 首页 Hero 严禁出现 2009 老番、国漫、美漫、低分条目
+      final heroes = AppController.selectQualifiedHeroEntries(
+        seasonal: [donghua, western, lowScoreGarbage, ...validJpSeason],
+        top: [old2009],
+        calendar: const [],
+        referenceDate: refNow,
+      );
+      expect(heroes.map((e) => e.id), isNot(contains('bgm_2009')));
+      expect(heroes.map((e) => e.id), isNot(contains('bgm_cn')));
+      expect(heroes.map((e) => e.id), isNot(contains('bgm_us')));
+      expect(heroes.map((e) => e.id), isNot(contains('bgm_low')));
+      expect(heroes.length, 5);
+
+      // 3. 排行清洗：剔除国漫/美漫，并将冷门低分条排除出 TOP 5
+      final ranked = AnimeContentFilter.filterAndPrioritizeRanking([
+        donghua,
+        western,
+        lowScoreGarbage,
+        ...validJpSeason,
+      ]);
+      expect(ranked.any((e) => e.id == 'bgm_cn' || e.id == 'bgm_us'), isFalse);
+      final top5Ids = ranked.take(5).map((e) => e.id).toList();
+      expect(top5Ids, isNot(contains('bgm_low')));
+      expect(top5Ids.length, 5);
+
+      // 4. 更新表清洗：1999 超长篇年番排到当季新番之后
+      const onepiece1999 = RemoteAnimeEntry(
+        id: 'bgm_1999',
+        titleCn: '海贼王',
+        titleOriginal: 'ONE PIECE',
+        description: '蒙奇·D·路飞出海寻找大秘宝的冒险故事。',
+        score: '8.2',
+        numericScore: 8.2,
+        ratingTotal: 12000,
+        year: 1999,
+        airDateStr: '1999-10-20',
+        airDay: 0,
+        airTime: '1999-10-20',
+        posterUrl: 'https://example.com/op.jpg',
+        categories: ['all', 'calendar'],
+      );
+      final cleanedSchedule = AnimeContentFilter.cleanScheduleEntries(
+        [onepiece1999, donghua, validJpSeason.first],
+        onlyJapanese: true,
+        referenceDate: refNow,
+      );
+      expect(cleanedSchedule.map((e) => e.id).toList(), ['bgm_jp_0', 'bgm_1999']);
+    });
+
+    test('AnimeSeasonQuarter covers 2010..currentYear & AppSettings persists rankingGalleryStyle', () {
+      final refNow = DateTime(2026, 12, 23);
+      final current = AnimeSeasonQuarter.current(refNow);
+      expect(current, const AnimeSeasonQuarter(year: 2026, quarter: 4));
+      expect(current.startDateStr, '2026-10-01');
+      expect(current.endDateStr, '2026-12-31');
+
+      final prev = AnimeSeasonQuarter.latestCompleted(refNow);
+      expect(prev, const AnimeSeasonQuarter(year: 2026, quarter: 3));
+      expect(prev.startDateStr, '2026-07-01');
+      expect(prev.endDateStr, '2026-09-30');
+
+      final years = AnimeSeasonQuarter.supportedYears(refNow);
+      expect(years.first, 2026);
+      expect(years.last, 2010);
+
+      const s0 = AppSettings();
+      expect(s0.rankingGalleryStyle, 'stacked');
+      final flat = s0.copyWith(rankingGalleryStyle: 'flat');
+      final restored = AppSettings.fromJson(flat.toJson());
+      expect(restored.rankingGalleryStyle, 'flat');
     });
   });
 }

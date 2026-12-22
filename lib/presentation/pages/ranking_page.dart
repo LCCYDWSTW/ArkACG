@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/cache/temp_cache_manager.dart';
 import '../../core/network/cached_image_provider.dart';
+import '../../core/services/bangumi_service.dart';
 import '../../domain/models/anime_models.dart';
 
 /// 环形取模映射：将任意虚拟索引（支持负数与超出 count）映射回 [0, count - 1]
@@ -63,7 +64,7 @@ List<int> sortedStackedVirtualSlots(double position, int count) {
   return candidates;
 }
 
-/// SECTION 3: 排行 — V3.7.1 上半区 TOP 01–05 3D 层叠无限循环画廊 + 下半区 6–50 名紧凑双列榜
+/// SECTION 3: 排行 — V3.8 纯正日番榜单 + 过去季度全历史选择器 + 实验室画廊样式（层叠纵深 / 平铺分离）
 class RankingSection extends StatefulWidget {
   const RankingSection({
     super.key,
@@ -73,6 +74,10 @@ class RankingSection extends StatefulWidget {
     required this.movieItems,
     required this.cacheManager,
     required this.onOpenPlayer,
+    this.selectedPastQuarter,
+    this.isLoadingPastQuarter = false,
+    this.onSelectPastQuarter,
+    this.galleryStyle = 'stacked',
   });
 
   final List<AnimeShowcaseItem> seasonItems;
@@ -81,6 +86,10 @@ class RankingSection extends StatefulWidget {
   final List<AnimeShowcaseItem> movieItems;
   final TempCacheManager cacheManager;
   final ValueChanged<AnimeShowcaseItem> onOpenPlayer;
+  final AnimeSeasonQuarter? selectedPastQuarter;
+  final bool isLoadingPastQuarter;
+  final Future<void> Function(AnimeSeasonQuarter quarter)? onSelectPastQuarter;
+  final String galleryStyle; // 'stacked' | 'flat'
 
   @override
   State<RankingSection> createState() => _RankingSectionState();
@@ -97,15 +106,170 @@ class _RankingSectionState extends State<RankingSection> {
     ('movie', '剧场排行'),
   ];
 
+  AnimeSeasonQuarter get _activePastQuarter =>
+      widget.selectedPastQuarter ?? AnimeSeasonQuarter.latestCompleted();
+
   List<AnimeShowcaseItem> get _activePool {
+    if (_selectedCat == 'past') {
+      return widget.pastItems;
+    }
     final pool = switch (_selectedCat) {
-      'past' => widget.pastItems,
       'all' => widget.allItems,
       'movie' => widget.movieItems,
       _ => widget.seasonItems,
     };
     if (pool.isNotEmpty) return pool;
     return widget.allItems.isNotEmpty ? widget.allItems : widget.seasonItems;
+  }
+
+  void _pickPastQuarter(AnimeSeasonQuarter quarter) {
+    setState(() => _expandTo50 = false);
+    widget.onSelectPastQuarter?.call(quarter);
+  }
+
+  Widget _buildPastQuarterSelectorBar() {
+    final currentQ = AnimeSeasonQuarter.current();
+    final activeQ = _activePastQuarter;
+    final years = AnimeSeasonQuarter.supportedYears();
+
+    return FrostedGlassBox(
+      blur: 20,
+      borderRadius: BorderRadius.circular(999),
+      color: const Color(0xD9FFFFFF),
+      borderColor: Colors.white,
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          // 年份下拉选择（当前年回溯至 2010）
+          PopupMenuButton<int>(
+            tooltip: '选择历史年份（2010年至今）',
+            onSelected: (newYear) {
+              var targetQ = activeQ.quarter;
+              // 若选到当前年且所选季度在未来，自动切回当前年最近已播季度
+              while (targetQ > 1 &&
+                  AnimeSeasonQuarter(year: newYear, quarter: targetQ)
+                      .isAfter(currentQ)) {
+                targetQ--;
+              }
+              _pickPastQuarter(
+                AnimeSeasonQuarter(year: newYear, quarter: targetQ),
+              );
+            },
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+            color: const Color(0xF8FFFFFF),
+            constraints: const BoxConstraints(maxHeight: 320),
+            itemBuilder: (_) => years
+                .map(
+                  (y) => PopupMenuItem<int>(
+                    value: y,
+                    height: 36,
+                    child: Text(
+                      '$y年',
+                      style: RhodesPalette.mono(
+                        fontSize: 12.5,
+                        fontWeight: y == activeQ.year
+                            ? FontWeight.w700
+                            : FontWeight.w500,
+                        color: y == activeQ.year
+                            ? RhodesPalette.accentCyanDark
+                            : RhodesPalette.textMain,
+                      ),
+                    ),
+                  ),
+                )
+                .toList(),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+              decoration: BoxDecoration(
+                color: const Color(0xFFF1F5F9),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    '${activeQ.year}年',
+                    style: RhodesPalette.mono(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: RhodesPalette.textMain,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(
+                    Icons.keyboard_arrow_down_rounded,
+                    size: 16,
+                    color: RhodesPalette.textMuted,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+
+          // 四季胶囊：冬(1月) / 春(4月) / 夏(7月) / 秋(10月)
+          ...[1, 2, 3, 4].map((q) {
+            final qObj = AnimeSeasonQuarter(year: activeQ.year, quarter: q);
+            final isFuture = qObj.isAfter(currentQ);
+            final selected = activeQ.quarter == q;
+            return Padding(
+              padding: const EdgeInsets.only(right: 4),
+              child: MouseRegion(
+                cursor: isFuture
+                    ? SystemMouseCursors.forbidden
+                    : SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: isFuture ? null : () => _pickPastQuarter(qObj),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isFuture
+                          ? Colors.transparent
+                          : (selected
+                              ? RhodesPalette.accentCyan
+                              : Colors.transparent),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      qObj.pillLabel,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w600,
+                        color: isFuture
+                            ? RhodesPalette.textPlaceholder
+                            : (selected
+                                ? Colors.white
+                                : RhodesPalette.textSecondary),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }),
+
+          if (widget.isLoadingPastQuarter) ...[
+            const SizedBox(width: 6),
+            const SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: RhodesPalette.accentCyan,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -120,43 +284,55 @@ class _RankingSectionState extends State<RankingSection> {
 
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final galleryHeight = (viewportHeight * 0.52).clamp(400.0, 480.0);
+    final galleryCategoryKey = _selectedCat == 'past'
+        ? 'past_${_activePastQuarter.key}'
+        : _selectedCat;
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 36, 28, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Section Header (clean, no redundant right English text)
-          FrostedGlassBox(
-            blur: 20,
-            borderRadius: BorderRadius.circular(999),
-            color: const Color(0xD6FFFFFF),
-            padding: const EdgeInsets.symmetric(
-              horizontal: 16,
-              vertical: 7,
-            ),
-            child: const Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                CircleAvatar(
-                  radius: 5,
-                  backgroundColor: RhodesPalette.accentCyan,
+          // Section Header + 「过去季度」专属历史季度选择条
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 14,
+            runSpacing: 10,
+            children: [
+              FrostedGlassBox(
+                blur: 20,
+                borderRadius: BorderRadius.circular(999),
+                color: const Color(0xD6FFFFFF),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 7,
                 ),
-                SizedBox(width: 8),
-                Text(
-                  '排行',
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    color: RhodesPalette.textMain,
-                  ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    CircleAvatar(
+                      radius: 5,
+                      backgroundColor: RhodesPalette.accentCyan,
+                    ),
+                    SizedBox(width: 8),
+                    Text(
+                      '排行',
+                      style: TextStyle(
+                        fontSize: 15,
+                        fontWeight: FontWeight.w700,
+                        color: RhodesPalette.textMain,
+                      ),
+                    ),
+                  ],
                 ),
-              ],
-            ),
+              ),
+              if (_selectedCat == 'past') _buildPastQuarterSelectorBar(),
+            ],
           ),
           const SizedBox(height: 18),
 
-          // UPPER PART: Left 168px Category Sidebar + Right TOP 01–05 Sliding Carousel Gallery
+          // UPPER PART: Left 168px Category Sidebar + Right TOP 01–05 Infinite Carousel Gallery
           LayoutBuilder(
             builder: (context, constraints) {
               final wide = constraints.maxWidth >= 900;
@@ -186,9 +362,11 @@ class _RankingSectionState extends State<RankingSection> {
               );
 
               final gallery = _RankingCarouselGallery(
-                categoryKey: _selectedCat,
+                categoryKey: galleryCategoryKey,
                 items: top5,
+                isLoading: _selectedCat == 'past' && widget.isLoadingPastQuarter,
                 galleryHeight: galleryHeight,
+                galleryStyle: widget.galleryStyle,
                 cacheManager: widget.cacheManager,
                 onOpenPlayer: widget.onOpenPlayer,
               );
@@ -391,19 +569,23 @@ class _RankingSectionState extends State<RankingSection> {
   }
 }
 
-/// TOP 01–05 3D 层叠无限循环画廊（Stack 由远及近排序绘制，中间压顶、两侧半藏于后、首尾无缝衔接）
+/// TOP 01–05 无限循环画廊（支持「层叠纵深」与「平铺分离」双风格，完整保留首尾无缝循环）
 class _RankingCarouselGallery extends StatefulWidget {
   const _RankingCarouselGallery({
     required this.categoryKey,
     required this.items,
+    this.isLoading = false,
     required this.galleryHeight,
+    required this.galleryStyle,
     required this.cacheManager,
     required this.onOpenPlayer,
   });
 
   final String categoryKey;
   final List<AnimeShowcaseItem> items;
+  final bool isLoading;
   final double galleryHeight;
+  final String galleryStyle; // 'stacked' | 'flat'
   final TempCacheManager cacheManager;
   final ValueChanged<AnimeShowcaseItem> onOpenPlayer;
 
@@ -531,7 +713,7 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
   @override
   Widget build(BuildContext context) {
     final items = widget.items;
-    if (items.isEmpty) {
+    if (widget.isLoading || items.isEmpty) {
       return Container(
         height: widget.galleryHeight,
         decoration: BoxDecoration(
@@ -540,14 +722,23 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
           border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
         ),
         alignment: Alignment.center,
-        child: const CircularProgressIndicator(
-          color: RhodesPalette.accentCyan,
-        ),
+        child: widget.isLoading
+            ? const CircularProgressIndicator(
+                color: RhodesPalette.accentCyan,
+              )
+            : const Text(
+                '正在同步纯正日番榜单...',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: RhodesPalette.textMuted,
+                ),
+              ),
       );
     }
 
     final count = items.length;
     final loop = count >= 3;
+    final isFlat = widget.galleryStyle == 'flat';
     final activeRealIndex = wrapCarouselIndex(_position.round(), count);
     final slots = sortedStackedVirtualSlots(_position, count);
 
@@ -567,10 +758,14 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
                   final stageWidth = stageBox.maxWidth;
                   final stageHeight = widget.galleryHeight;
                   final cardWidth = stageWidth >= 580
-                      ? (stageWidth * 0.52).clamp(540.0, 740.0)
+                      ? (isFlat
+                          ? (stageWidth * 0.56).clamp(520.0, 760.0)
+                          : (stageWidth * 0.52).clamp(540.0, 740.0))
                       : math.max(280.0, stageWidth - 24.0);
                   final cardHeight = (stageHeight - 24.0).clamp(360.0, 440.0);
-                  final stepX = cardWidth * 0.56;
+                  // 层叠模式：stepX = 0.56W（约 43% 藏于中心卡后）；平铺模式：stepX = 0.96W + 24px（清晰独立间距、零遮挡）
+                  final stepX =
+                      isFlat ? (cardWidth * 0.96 + 24.0) : (cardWidth * 0.56);
 
                   final canPrev = loop || activeRealIndex > 0;
                   final canNext = loop || activeRealIndex < count - 1;
@@ -619,6 +814,7 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
                               _buildStackedCardSlot(
                                 virtualIdx: virtualIdx,
                                 items: items,
+                                isFlat: isFlat,
                                 stageWidth: stageWidth,
                                 stageHeight: stageHeight,
                                 cardWidth: cardWidth,
@@ -698,6 +894,7 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
   Widget _buildStackedCardSlot({
     required int virtualIdx,
     required List<AnimeShowcaseItem> items,
+    required bool isFlat,
     required double stageWidth,
     required double stageHeight,
     required double cardWidth,
@@ -711,14 +908,17 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
     final delta = virtualIdx - _position;
     final absD = delta.abs();
 
-    // V3.7.2 精确公式：中心 scale=1.0 / opacity=1.0；±1 scale=0.85 / opacity=0.82；±2 平滑淡出至 0.0
-    final scale = (1.0 - absD * 0.15).clamp(0.72, 1.0);
+    // 层叠模式：中心 1.0 / ±1 0.85 / opacity 0.82；平铺模式：中心 1.0 / ±1 0.92 / opacity 0.76
+    final scale = isFlat
+        ? (1.0 - absD * 0.08).clamp(0.84, 1.0)
+        : (1.0 - absD * 0.15).clamp(0.72, 1.0);
+    final sideOpacity = isFlat ? 0.76 : 0.82;
     final double opacity;
     if (absD <= 1.0) {
-      opacity = lerpDouble(1.0, 0.82, absD)!;
+      opacity = lerpDouble(1.0, sideOpacity, absD)!;
     } else {
       final t = ((absD - 1.0) / 1.2).clamp(0.0, 1.0);
-      opacity = lerpDouble(0.82, 0.0, t)!;
+      opacity = lerpDouble(sideOpacity, 0.0, t)!;
     }
 
     final cardLeft = (stageWidth - cardWidth) / 2 + delta * stepX;

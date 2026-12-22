@@ -65,8 +65,13 @@ class AppController extends ChangeNotifier {
     'all': const [],
     'movie': const [],
   };
-  List<AnimeShowcaseItem> _calendarItems = const [];
+  List<AnimeShowcaseItem> _calendarItemsJapanese = const [];
+  List<AnimeShowcaseItem> _calendarItemsAll = const [];
   final Map<String, List<AnimeShowcaseItem>> _seasonScheduleCache = {};
+  AnimeSeasonQuarter _selectedPastQuarter =
+      AnimeSeasonQuarter.latestCompleted();
+  bool _isLoadingPastQuarter = false;
+  final Map<String, List<AnimeShowcaseItem>> _pastQuarterRankingCache = {};
 
   GpuEnvironmentInfo get gpuInfo => _gpuInfo;
   AppSettings get settings => _settings;
@@ -81,36 +86,77 @@ class AppController extends ChangeNotifier {
   bool get isLoadingCatalog => _isLoadingCatalog;
   String get catalogSourceStatus => _catalogSourceStatus;
   List<AnimeShowcaseItem> get featuredItems => _heroItems;
-  List<AnimeShowcaseItem> get calendarItems => _calendarItems;
+  List<AnimeShowcaseItem> get calendarItems => _calendarItemsJapanese;
+  List<AnimeShowcaseItem> get calendarItemsAll => _calendarItemsAll;
+  AnimeSeasonQuarter get selectedPastQuarter => _selectedPastQuarter;
+  bool get isLoadingPastQuarter => _isLoadingPastQuarter;
   List<AnimeShowcaseItem> rankingForTab(String tab) =>
       _rankingByTab[tab] ?? const [];
 
-  /// 按季度获取「更新表」真实番剧（当前季用 Bangumi /calendar，历史季动态拉取并缓存）
-  Future<List<AnimeShowcaseItem>> loadSeasonSchedule(String seasonLabel) async {
-    if (seasonLabel == '当季新番') {
-      return _calendarItems;
+  /// V3.8 按任意历史季度获取「更新表」真实番剧（当季新番用清洗后的 /calendar，历史季按 YYYY + 季度动态拉取并缓存）
+  Future<List<AnimeShowcaseItem>> loadSeasonSchedule(
+    AnimeSeasonQuarter? quarter, {
+    bool onlyJapanese = true,
+  }) async {
+    if (quarter == null) {
+      return onlyJapanese ? _calendarItemsJapanese : _calendarItemsAll;
     }
-    if (_seasonScheduleCache.containsKey(seasonLabel)) {
-      return _seasonScheduleCache[seasonLabel]!;
+    final cacheKey = '${quarter.key}_${onlyJapanese ? 'jp' : 'all'}';
+    if (_seasonScheduleCache.containsKey(cacheKey)) {
+      return _seasonScheduleCache[cacheKey]!;
     }
-    final (year, startM, endM) = switch (seasonLabel) {
-      '2026年秋季' => (2026, 10, 12),
-      '2026年夏季' => (2026, 7, 9),
-      '2026年春季' => (2026, 4, 6),
-      '2026年冬季' => (2026, 1, 3),
-      _ => (2026, 10, 12),
-    };
     final list = await bangumiService.fetchSeasonAnime(
-      year: year,
-      startMonth: startM,
-      endMonth: endM,
+      year: quarter.year,
+      startMonth: quarter.startMonth,
+      endMonth: quarter.endMonth,
+      onlyJapanese: onlyJapanese,
     );
     final mapped = list.map(_entryToShowcase).toList();
     if (mapped.isNotEmpty) {
-      _seasonScheduleCache[seasonLabel] = mapped;
+      _seasonScheduleCache[cacheKey] = mapped;
       notifyListeners();
     }
-    return mapped.isNotEmpty ? mapped : _calendarItems;
+    return mapped;
+  }
+
+  /// V3.8 排行页「过去季度」切换任意历史年份/季度并实时拉取纯正日番榜单
+  Future<void> loadPastQuarterRanking(AnimeSeasonQuarter quarter) async {
+    _selectedPastQuarter = quarter;
+    final key = quarter.key;
+    if (_pastQuarterRankingCache.containsKey(key)) {
+      _rankingByTab['past'] = _pastQuarterRankingCache[key]!;
+      _isLoadingPastQuarter = false;
+      notifyListeners();
+      return;
+    }
+
+    _isLoadingPastQuarter = true;
+    notifyListeners();
+
+    List<RemoteAnimeEntry> fetched = const [];
+    try {
+      fetched = await bangumiService.fetchRanking(
+        'past',
+        pastQuarter: quarter,
+      );
+    } catch (_) {
+      fetched = (await bangumiService.readCachedRanking(
+            'past',
+            pastQuarter: quarter,
+          )) ??
+          const [];
+    }
+
+    // 防止快速连切季度时旧请求覆盖新选择
+    if (_selectedPastQuarter != quarter) return;
+
+    final mapped = fetched.map(_entryToShowcase).toList();
+    if (mapped.isNotEmpty) {
+      _pastQuarterRankingCache[key] = mapped;
+    }
+    _rankingByTab['past'] = mapped;
+    _isLoadingPastQuarter = false;
+    notifyListeners();
   }
 
   List<AnimeShowcaseItem> get continueWatchingItems {
@@ -193,78 +239,112 @@ class AppController extends ChangeNotifier {
     return ctrl;
   }
 
-  /// 秒读 Bangumi 本地磁盘缓存（只读 Bangumi 中文缓存，绝不用英文 AniList 缓存污染首屏）
+  /// 秒读 Bangumi V3.8 纯正日番本地磁盘缓存
   Future<void> _hydrateCatalogFromDiskCache() async {
     final cal = (await bangumiService.readCachedCalendar()) ?? const [];
-    final season =
-        (await bangumiService.readCachedRanking('season')) ??
-            (await bangumiService.readCachedRanking('seasonal')) ??
-            const [];
-    final past = (await bangumiService.readCachedRanking('past')) ?? const [];
-    final all = (await bangumiService.readCachedRanking('all')) ??
-        (await bangumiService.readCachedRanking('top')) ??
+    final season = (await bangumiService.readCachedRanking('season')) ?? const [];
+    final past = (await bangumiService.readCachedRanking(
+          'past',
+          pastQuarter: _selectedPastQuarter,
+        )) ??
         const [];
+    final all = (await bangumiService.readCachedRanking('all')) ?? const [];
     final movie = (await bangumiService.readCachedRanking('movie')) ?? const [];
 
     if (cal.isNotEmpty || season.isNotEmpty || all.isNotEmpty) {
-      _calendarItems = cal.map(_entryToShowcase).toList();
+      final verifiedJpIds = <String>{
+        ...season.map((e) => e.id),
+        ...past.map((e) => e.id),
+      };
+      final cleanedCalJp = AnimeContentFilter.cleanScheduleEntries(
+        cal,
+        onlyJapanese: true,
+        verifiedJapaneseIds: verifiedJpIds,
+      );
+      final cleanedCalAll = AnimeContentFilter.cleanScheduleEntries(
+        cal,
+        onlyJapanese: false,
+      );
+
+      _calendarItemsJapanese = cleanedCalJp.map(_entryToShowcase).toList();
+      _calendarItemsAll = cleanedCalAll.map(_entryToShowcase).toList();
       _rankingByTab['season'] = season.map(_entryToShowcase).toList();
       _rankingByTab['past'] = past.map(_entryToShowcase).toList();
+      if (past.isNotEmpty) {
+        _pastQuarterRankingCache[_selectedPastQuarter.key] =
+            _rankingByTab['past']!;
+      }
       _rankingByTab['all'] = all.map(_entryToShowcase).toList();
       _rankingByTab['movie'] = movie.map(_entryToShowcase).toList();
       final selectedHeroes = selectQualifiedHeroEntries(
         seasonal: season,
+        past: past,
         top: all,
-        calendar: cal,
+        calendar: cleanedCalJp,
       );
       if (selectedHeroes.isNotEmpty) {
         _rebuildHeroList(selectedHeroes);
       }
-      _catalogSourceStatus = '已秒读 Bangumi 简中缓存 · 后台更新中';
+      _catalogSourceStatus = '已秒读 Bangumi 日番缓存 · 后台更新中';
       _isLoadingCatalog = false;
       notifyListeners();
     }
   }
 
-  /// V2.1 严格首屏选片规则：
-  /// 1. 必须已开播 (`isAlreadyAired`)，杜绝未开播未来番
-  /// 2. 必须有真实简体中文标题与中文简介 (`hasValidChineseHeroMetadata`)
-  /// 3. 优先高分热番（当季已播高分 + 历史经典高分混合精选 5 部，确保每部都有真片源可播）
+  /// V3.8 严格首屏 Hero 选片规则（彻底杜绝 2009 老番、国漫/美漫、未播新番与低分垃圾）：
+  /// 1. 必须通过「纯正日番精选过滤器」 (`AnimeContentFilter.isPureJapaneseAnime`)
+  /// 2. 必须已开播且开播日期硬性限定在近 1 年内 (`isWithinRecentOneYear`)，绝不混入历史老番
+  /// 3. 必须有真实简体中文标题与中文简介 (`hasValidChineseHeroMetadata`)
+  /// 4. 仅从当季高热日番（优先）与近期过往季/更新表新番中按热度精选 5–6 部
   static List<RemoteAnimeEntry> selectQualifiedHeroEntries({
     required List<RemoteAnimeEntry> seasonal,
-    required List<RemoteAnimeEntry> top,
+    List<RemoteAnimeEntry> past = const [],
+    List<RemoteAnimeEntry> top = const [],
     required List<RemoteAnimeEntry> calendar,
+    DateTime? referenceDate,
   }) {
+    final now = referenceDate ?? DateTime.now();
     final picked = <RemoteAnimeEntry>[];
     final seenIds = <String>{};
 
-    void tryAddFrom(List<RemoteAnimeEntry> pool, {required double minScore, int maxTake = 5}) {
-      int added = 0;
+    void tryAddFrom(
+      List<RemoteAnimeEntry> pool, {
+      required double minScore,
+      required int minRatingTotal,
+      int maxTotal = 6,
+    }) {
       for (final e in pool) {
-        if (picked.length >= 5 || added >= maxTake) break;
+        if (picked.length >= maxTotal) break;
         if (seenIds.contains(e.id)) continue;
-        if (!e.isAlreadyAired) continue;
+        if (!AnimeContentFilter.isPureJapaneseAnime(e)) continue;
+        if (!e.isWithinRecentOneYear(referenceDate: now)) continue;
         if (!e.hasValidChineseHeroMetadata) continue;
         if (e.numericScore < minScore) continue;
+        if (e.ratingTotal > 0 && e.ratingTotal < minRatingTotal) continue;
         seenIds.add(e.id);
         picked.add(e);
-        added++;
       }
     }
 
-    // 先从当季已开播高分新番挑最多 2 部，再从历史高分经典（如葬送的芙莉莲等）挑 3 部，确保画质与片源全在线
-    tryAddFrom(seasonal, minScore: 7.2, maxTake: 2);
-    tryAddFrom(top, minScore: 8.0, maxTake: 5);
-    if (picked.length < 5) {
-      tryAddFrom(seasonal, minScore: 6.5, maxTake: 5);
+    // 1. 首选当季高热日番 TV（热度已由 Bangumi sort=heat 排好）
+    tryAddFrom(seasonal, minScore: 6.2, minRatingTotal: 25);
+    // 2. 不足 6 部时，补充近期 1 年内完结/播出的高热日番
+    if (picked.length < 6) {
+      tryAddFrom(past, minScore: 6.5, minRatingTotal: 30);
     }
+    // 3. 适度放宽当季门槛（如新季刚开播前 2 周）
     if (picked.length < 5) {
-      tryAddFrom(calendar, minScore: 6.5, maxTake: 5);
+      tryAddFrom(seasonal, minScore: 5.5, minRatingTotal: 10);
+    }
+    // 4. 兜底从近期 1 年内高分日番（含 calendar / top 中近 1 年开播者，老番依然被 isWithinRecentOneYear 严格拦截）
+    if (picked.length < 5) {
+      tryAddFrom(calendar, minScore: 6.0, minRatingTotal: 10);
+      tryAddFrom(top, minScore: 7.0, minRatingTotal: 30);
     }
     return picked;
   }
 
-  /// V2.1 独立容错拉取 Bangumi 简中数据（单个接口失败绝不牵连其他接口，AniList 仅补充横版 Banner URL）
+  /// V3.8 独立容错拉取 Bangumi 纯正日番数据（含指定历史季度榜单）
   Future<void> refreshRemoteCatalog() async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
     _isLoadingCatalog = _heroItems.isEmpty;
@@ -281,6 +361,7 @@ class AppController extends ChangeNotifier {
       return (await cacheFallback()) ?? const [];
     }
 
+    final pastQ = _selectedPastQuarter;
     final results = await Future.wait([
       safeFetch(bangumiService.fetchCalendar, bangumiService.readCachedCalendar),
       safeFetch(
@@ -288,8 +369,8 @@ class AppController extends ChangeNotifier {
         () => bangumiService.readCachedRanking('season'),
       ),
       safeFetch(
-        () => bangumiService.fetchRanking('past'),
-        () => bangumiService.readCachedRanking('past'),
+        () => bangumiService.fetchRanking('past', pastQuarter: pastQ),
+        () => bangumiService.readCachedRanking('past', pastQuarter: pastQ),
       ),
       safeFetch(
         () => bangumiService.fetchRanking('all'),
@@ -301,17 +382,33 @@ class AppController extends ChangeNotifier {
       ),
     ]);
 
-    final calendar = results[0];
+    final calendarRaw = results[0];
     final season = results[1];
     final past = results[2];
     final all = results[3];
     final movie = results[4];
 
+    final verifiedJpIds = <String>{
+      ...season.map((e) => e.id),
+      ...past.map((e) => e.id),
+    };
+    final calendarJp = AnimeContentFilter.cleanScheduleEntries(
+      calendarRaw,
+      onlyJapanese: true,
+      verifiedJapaneseIds: verifiedJpIds,
+    );
+    final calendarAll = AnimeContentFilter.cleanScheduleEntries(
+      calendarRaw,
+      onlyJapanese: false,
+    );
+
     if (season.isNotEmpty) {
       _rankingByTab['season'] = season.map(_entryToShowcase).toList();
     }
-    if (past.isNotEmpty) {
-      _rankingByTab['past'] = past.map(_entryToShowcase).toList();
+    if (past.isNotEmpty && _selectedPastQuarter == pastQ) {
+      final mappedPast = past.map(_entryToShowcase).toList();
+      _rankingByTab['past'] = mappedPast;
+      _pastQuarterRankingCache[pastQ.key] = mappedPast;
     }
     if (all.isNotEmpty) {
       _rankingByTab['all'] = all.map(_entryToShowcase).toList();
@@ -319,21 +416,23 @@ class AppController extends ChangeNotifier {
     if (movie.isNotEmpty) {
       _rankingByTab['movie'] = movie.map(_entryToShowcase).toList();
     }
-    if (calendar.isNotEmpty) {
-      _calendarItems = calendar.map(_entryToShowcase).toList();
+    if (calendarRaw.isNotEmpty) {
+      _calendarItemsJapanese = calendarJp.map(_entryToShowcase).toList();
+      _calendarItemsAll = calendarAll.map(_entryToShowcase).toList();
     }
 
-    // 精选 5 部已开播、高分、完整简体中文的番剧进入首屏
+    // 精选 5–6 部近 1 年内已开播的高热纯正日番进入首屏
     final heroCandidates = selectQualifiedHeroEntries(
       seasonal: season,
+      past: past,
       top: all,
-      calendar: calendar,
+      calendar: calendarJp,
     );
 
     if (heroCandidates.isNotEmpty) {
       _rebuildHeroList(heroCandidates);
       _isLoadingCatalog = false;
-      _catalogSourceStatus = 'Bangumi 简中实时库';
+      _catalogSourceStatus = 'Bangumi 纯正日番实时库';
       notifyListeners();
     } else if (_heroItems.isEmpty) {
       _catalogSourceStatus =
@@ -347,7 +446,7 @@ class AppController extends ChangeNotifier {
 
   void _rebuildHeroList(List<RemoteAnimeEntry> list) {
     _heroItems = list
-        .take(5)
+        .take(6)
         .map((e) => _entryToShowcase(e, featured: true))
         .toList();
   }
@@ -865,17 +964,19 @@ class AppController extends ChangeNotifier {
     }
   }
 
-  /// 轻量实时更新更新表排版密度与实验性羽化融合卡片参数（拖动滑块零 IO 60fps 刷新，松手落库）
+  /// 轻量实时更新更新表排版密度、实验性羽化融合卡片与排行画廊风格（拖动滑块零 IO 60fps 刷新，松手落库）
   Future<void> updateScheduleAndCardLabSettings({
     int? scheduleColumns,
     bool? seamlessFadeCardEnabled,
     double? seamlessFadeHeightRatio,
+    String? rankingGalleryStyle,
     bool persist = true,
   }) async {
     _settings = _settings.copyWith(
       scheduleColumns: scheduleColumns,
       seamlessFadeCardEnabled: seamlessFadeCardEnabled,
       seamlessFadeHeightRatio: seamlessFadeHeightRatio,
+      rankingGalleryStyle: rankingGalleryStyle,
     );
     notifyListeners();
     if (persist) {

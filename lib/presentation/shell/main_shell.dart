@@ -332,11 +332,12 @@ class _MainShellState extends State<MainShell> {
                         ),
                       ),
 
-                      // SECTION 2: V3.6.2 更新表（季度下拉 + 周一～周日 + 5/6/7/8 列密度切换 + 羽化融合卡片）
+                      // SECTION 2: V3.8 更新表（全历史季度选择器 + 全部/周一～周日 + 仅日番/全部开关 + 5/6/7/8 列密度切换）
                       KeyedSubtree(
                         key: _scheduleKey,
                         child: ScheduleSection(
                           calendarItems: ctrl.calendarItems,
+                          calendarItemsAll: ctrl.calendarItemsAll,
                           cacheManager: ctrl.cacheManager,
                           preferredColumns: ctrl.settings.scheduleColumns,
                           seamlessFadeCardEnabled:
@@ -349,13 +350,16 @@ class _MainShellState extends State<MainShell> {
                               persist: true,
                             ),
                           ),
-                          onLoadSeason: (season) =>
-                              ctrl.loadSeasonSchedule(season),
+                          onLoadSeason: (quarter, {required onlyJapanese}) =>
+                              ctrl.loadSeasonSchedule(
+                            quarter,
+                            onlyJapanese: onlyJapanese,
+                          ),
                           onOpenPlayer: (item) => _openPlayerModal(item),
                         ),
                       ),
 
-                      // SECTION 3: 排行（EPOQUE Top 1–5 竖幅手风琴 + 6–50 名紧凑双列榜）
+                      // SECTION 3: V3.8 排行（纯正日番榜单 + 过去季度选择器 + 层叠/平铺无限循环画廊）
                       KeyedSubtree(
                         key: _rankingKey,
                         child: RankingSection(
@@ -363,6 +367,11 @@ class _MainShellState extends State<MainShell> {
                           pastItems: ctrl.rankingForTab('past'),
                           allItems: ctrl.rankingForTab('all'),
                           movieItems: ctrl.rankingForTab('movie'),
+                          selectedPastQuarter: ctrl.selectedPastQuarter,
+                          isLoadingPastQuarter: ctrl.isLoadingPastQuarter,
+                          onSelectPastQuarter: (q) =>
+                              ctrl.loadPastQuarterRanking(q),
+                          galleryStyle: ctrl.settings.rankingGalleryStyle,
                           cacheManager: ctrl.cacheManager,
                           onOpenPlayer: (item) => _openPlayerModal(item),
                         ),
@@ -561,7 +570,10 @@ class _MainShellState extends State<MainShell> {
                                       ),
                                       if ((ctrl.settings.heroAmbientBlurEnabled ||
                                               ctrl.settings
-                                                  .seamlessFadeCardEnabled) &&
+                                                  .seamlessFadeCardEnabled ||
+                                              ctrl.settings
+                                                      .rankingGalleryStyle ==
+                                                  'flat') &&
                                           !_showLabsPanel)
                                         Positioned(
                                           top: 6,
@@ -1367,6 +1379,81 @@ class _MainShellState extends State<MainShell> {
                         ),
 
                         const SizedBox(height: 10),
+
+                        // 实验项 #3：排行页画廊风格（层叠纵深 vs 平铺分离）
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.90),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: s.rankingGalleryStyle == 'flat'
+                                  ? RhodesPalette.accentCyan
+                                      .withValues(alpha: 0.35)
+                                  : const Color(0xFFE5EAF0),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              const Text(
+                                '排行页画廊风格',
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w700,
+                                  color: RhodesPalette.textMain,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              const Text(
+                                '切换 TOP 01–05 的层叠景深或经典宽距平铺（均支持首尾无限循环）',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: RhodesPalette.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              Container(
+                                padding: const EdgeInsets.all(3),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFEDF2F7),
+                                  borderRadius: BorderRadius.circular(10),
+                                ),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: _buildLabStyleOption(
+                                        label: '层叠纵深（默认）',
+                                        active:
+                                            s.rankingGalleryStyle != 'flat',
+                                        onTap: () => ctrl
+                                            .updateScheduleAndCardLabSettings(
+                                          rankingGalleryStyle: 'stacked',
+                                          persist: true,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Expanded(
+                                      child: _buildLabStyleOption(
+                                        label: '平铺分离',
+                                        active:
+                                            s.rankingGalleryStyle == 'flat',
+                                        onTap: () => ctrl
+                                            .updateScheduleAndCardLabSettings(
+                                          rankingGalleryStyle: 'flat',
+                                          persist: true,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+
+                        const SizedBox(height: 10),
                         Center(
                           child: Text(
                             '更多实验特性将持续收纳于此面板',
@@ -1382,6 +1469,45 @@ class _MainShellState extends State<MainShell> {
                   ),
                 ),
               ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildLabStyleOption({
+    required String label,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(vertical: 7),
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active ? RhodesPalette.accentCyan : Colors.transparent,
+            borderRadius: BorderRadius.circular(8),
+            boxShadow: active
+                ? const [
+                    BoxShadow(
+                      color: Color(0x2618C8C4),
+                      blurRadius: 6,
+                      offset: Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+              color: active ? Colors.white : RhodesPalette.textSecondary,
             ),
           ),
         ),

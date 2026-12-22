@@ -381,6 +381,8 @@ class AppSettings {
   final int scheduleColumns; // 5 | 6 | 7 | 8, default 6
   final bool seamlessFadeCardEnabled;
   final double seamlessFadeHeightRatio; // 0.10 ~ 0.35, default 0.22
+  // V3.8 实验性功能 #3：排行页画廊风格 ('stacked' 层叠纵深 | 'flat' 平铺分离)
+  final String rankingGalleryStyle;
   final List<String> favoriteWorkIds;
 
   const AppSettings({
@@ -401,6 +403,7 @@ class AppSettings {
     this.scheduleColumns = 6,
     this.seamlessFadeCardEnabled = false,
     this.seamlessFadeHeightRatio = 0.22,
+    this.rankingGalleryStyle = 'stacked',
     this.favoriteWorkIds = const [],
   });
 
@@ -422,8 +425,13 @@ class AppSettings {
     int? scheduleColumns,
     bool? seamlessFadeCardEnabled,
     double? seamlessFadeHeightRatio,
+    String? rankingGalleryStyle,
     List<String>? favoriteWorkIds,
   }) {
+    final normalizedStyle =
+        (rankingGalleryStyle ?? this.rankingGalleryStyle) == 'flat'
+            ? 'flat'
+            : 'stacked';
     return AppSettings(
       cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
       autoClearCacheOnExit: autoClearCacheOnExit ?? this.autoClearCacheOnExit,
@@ -449,6 +457,7 @@ class AppSettings {
       seamlessFadeHeightRatio:
           (seamlessFadeHeightRatio ?? this.seamlessFadeHeightRatio)
               .clamp(0.10, 0.35),
+      rankingGalleryStyle: normalizedStyle,
       favoriteWorkIds: favoriteWorkIds ?? this.favoriteWorkIds,
     );
   }
@@ -471,6 +480,7 @@ class AppSettings {
         'scheduleColumns': scheduleColumns,
         'seamlessFadeCardEnabled': seamlessFadeCardEnabled,
         'seamlessFadeHeightRatio': seamlessFadeHeightRatio,
+        'rankingGalleryStyle': rankingGalleryStyle,
         'favoriteWorkIds': favoriteWorkIds,
       };
 
@@ -505,6 +515,10 @@ class AppSettings {
         seamlessFadeHeightRatio:
             ((json['seamlessFadeHeightRatio'] as num?)?.toDouble() ?? 0.22)
                 .clamp(0.10, 0.35),
+        rankingGalleryStyle:
+            (json['rankingGalleryStyle'] as String?) == 'flat'
+                ? 'flat'
+                : 'stacked',
         favoriteWorkIds: (json['favoriteWorkIds'] as List?)
                 ?.map((e) => e.toString())
                 .toList() ??
