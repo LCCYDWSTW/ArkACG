@@ -17,6 +17,7 @@ import 'package:anime_client/core/streaming/torrserver_manager.dart';
 import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
+import 'package:anime_client/presentation/pages/ranking_page.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -1477,6 +1478,41 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         await db.close();
         if (dir.existsSync()) await dir.delete(recursive: true);
       }
+    });
+  });
+
+  group('V3.7.1 Stacked Infinite Ranking Carousel Math', () {
+    test('wraps virtual indices circularly and computes shortest arc across seam', () {
+      expect(wrapCarouselIndex(0, 5), 0);
+      expect(wrapCarouselIndex(-1, 5), 4); // 01 左侧紧邻 05
+      expect(wrapCarouselIndex(5, 5), 0); // 05 右侧紧邻 01
+      expect(wrapCarouselIndex(-6, 5), 4);
+
+      // 停留在 05 (index=4) 点 01 (index=0) -> 向右滑 +1 至虚拟位 5.0
+      expect(shortestCarouselTarget(4.0, 0, 5), 5.0);
+      // 停留在 01 (index=0) 点 05 (index=4) -> 向左滑 -1 至虚拟位 -1.0
+      expect(shortestCarouselTarget(0.0, 4, 5), -1.0);
+      // 停留在 05 (index=4) 点 02 (index=1) -> 向右滑 +2 至虚拟位 6.0
+      expect(shortestCarouselTarget(4.0, 1, 5), 6.0);
+      // 停留在 01 (index=0) 点 03 (index=2) -> 向右滑 +2 至虚拟位 2.0
+      expect(shortestCarouselTarget(0.0, 2, 5), 2.0);
+    });
+
+    test('sorts stacked slots farthest-to-nearest so center card always paints on top', () {
+      final atFirst = sortedStackedVirtualSlots(0.0, 5);
+      expect(atFirst.last, 0); // 01 居中压在最顶层
+      expect(atFirst.sublist(atFirst.length - 3, atFirst.length - 1), containsAll([-1, 1]));
+      expect(wrapCarouselIndex(-1, 5), 4); // 左侧是 05
+      expect(wrapCarouselIndex(1, 5), 1); // 右侧是 02
+
+      final atLast = sortedStackedVirtualSlots(4.0, 5);
+      expect(atLast.last, 4); // 05 居中压在最顶层
+      expect(wrapCarouselIndex(3, 5), 3); // 左侧是 04
+      expect(wrapCarouselIndex(5, 5), 0); // 右侧是 01
+
+      // 滑动过半 (0.65) 时，目标卡片 1 已经跃升到最顶层
+      final midSlide = sortedStackedVirtualSlots(0.65, 5);
+      expect(midSlide.last, 1);
     });
   });
 }
