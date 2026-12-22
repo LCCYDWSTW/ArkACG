@@ -21,6 +21,10 @@ class TorrentSourceCandidate {
   final int sizeBytes;
   final String sourceSlotName;
   final int priorityScore;
+  final int? seeders;
+  final int? leechers;
+  final bool isPriorityFansub;
+  final bool isSoftSubMkv;
 
   const TorrentSourceCandidate({
     required this.title,
@@ -36,6 +40,10 @@ class TorrentSourceCandidate {
     required this.sizeBytes,
     required this.sourceSlotName,
     required this.priorityScore,
+    this.seeders,
+    this.leechers,
+    this.isPriorityFansub = false,
+    this.isSoftSubMkv = false,
   });
 
   String get formattedSize {
@@ -171,11 +179,12 @@ class MagnetSourceResolver {
 
       final nested = await Future.wait(futures);
       final merged = <TorrentSourceCandidate>[];
-      final seenLinks = <String>{};
+      final seenKeys = <String>{};
 
       for (final list in nested) {
         for (final item in list) {
-          if (seenLinks.add(item.link)) {
+          final dedupeKey = _dedupeKeyForCandidate(item);
+          if (seenKeys.add(dedupeKey)) {
             merged.add(item);
           }
         }
@@ -185,6 +194,8 @@ class MagnetSourceResolver {
         merged.sort((a, b) {
           final byScore = b.priorityScore.compareTo(a.priorityScore);
           if (byScore != 0) return byScore;
+          final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+          if (bySeeders != 0) return bySeeders;
           final byGroup = a.subGroup.compareTo(b.subGroup);
           if (byGroup != 0) return byGroup;
           return b.sizeBytes.compareTo(a.sizeBytes);
@@ -295,14 +306,34 @@ class MagnetSourceResolver {
       final lengthAttr = enclosure?.getAttribute('length');
       int sizeBytes = int.tryParse(lengthAttr ?? '') ?? 0;
 
+      // 兼容 Mikan <torrent><contentLength> 与 Nyaa <nyaa:size> / <nyaa:seeders> / <nyaa:infoHash>
       if (sizeBytes <= 0) {
         final contentLenEl = item.findAllElements('contentLength').firstOrNull;
         sizeBytes = int.tryParse(contentLenEl?.innerText.trim() ?? '') ?? 0;
       }
+      if (sizeBytes <= 0) {
+        final nyaaSizeText =
+            _findElementTextByLocalName(item, 'size') ?? '';
+        sizeBytes = _parseHumanFileSize(nyaaSizeText);
+      }
+
+      final seeders = int.tryParse(
+        _findElementTextByLocalName(item, 'seeders') ?? '',
+      );
+      final leechers = int.tryParse(
+        _findElementTextByLocalName(item, 'leechers') ?? '',
+      );
+      final infoHash =
+          (_findElementTextByLocalName(item, 'infoHash') ?? '').trim();
 
       final fallbackLink = item.getElement('link')?.innerText.trim();
       if (link == null || link.isEmpty) {
-        link = fallbackLink;
+        if (infoHash.isNotEmpty) {
+          link =
+              'magnet:?xt=urn:btih:$infoHash&dn=${Uri.encodeQueryComponent(rawTitle)}';
+        } else {
+          link = fallbackLink;
+        }
       }
       if (link == null || link.isEmpty) continue;
 
@@ -313,12 +344,36 @@ class MagnetSourceResolver {
           sizeBytes: sizeBytes,
           sourceSlotName: sourceSlotName,
           targetEpisode: targetEpisode,
+          seeders: seeders,
+          leechers: leechers,
         ),
       );
     }
 
-    results.sort((a, b) => b.priorityScore.compareTo(a.priorityScore));
+    results.sort((a, b) {
+      final byScore = b.priorityScore.compareTo(a.priorityScore);
+      if (byScore != 0) return byScore;
+      return (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+    });
     return results;
+  }
+
+  /// V3.2 优选顶级字幕组关键词（置顶权重拉满）
+  static const _priorityFansubTokens = [
+    '喵萌奶茶屋',
+    '喵萌production',
+    'nekomoe',
+    'vcb-studio',
+    'vcb-s',
+    'lolihouse',
+    '樱都字幕组',
+    '桜都字幕组',
+    'sakurato',
+  ];
+
+  static bool isPriorityFansubName(String subGroup, String fullTitle) {
+    final hay = '$subGroup $fullTitle'.toLowerCase();
+    return _priorityFansubTokens.any(hay.contains);
   }
 
   static TorrentSourceCandidate analyzeCandidate({
@@ -327,6 +382,8 @@ class MagnetSourceResolver {
     required int sizeBytes,
     required String sourceSlotName,
     int? targetEpisode,
+    int? seeders,
+    int? leechers,
   }) {
     final upper = title.toUpperCase();
 
@@ -335,6 +392,7 @@ class MagnetSourceResolver {
     final subGroup = groupMatch?.group(1)?.trim() ?? '通用发布组';
 
     final releaseType = MediaFilenameParser.inferReleaseType(title);
+    final isPriorityGroup = isPriorityFansubName(subGroup, title);
 
     final resolution = (upper.contains('2160P') || upper.contains('4K'))
         ? '2160p'
@@ -366,6 +424,14 @@ class MagnetSourceResolver {
         upper.contains('JPTC') ||
         upper.contains('JPN');
 
+    final isSoftSubMkv = upper.contains('MKV') ||
+        title.contains('内封') ||
+        title.contains('內封') ||
+        title.contains('软字幕') ||
+        ((releaseType == 'BD 原画' || isPriorityGroup) &&
+            !upper.contains('MP4') &&
+            !title.contains('内嵌'));
+
     String subtitleTag = '外挂/未知';
     if (hasChs && hasJp) {
       subtitleTag = '简日双语';
@@ -379,27 +445,37 @@ class MagnetSourceResolver {
 
     final ep = _extractOptionalEpisode(title);
 
-    // 综合排序评分：简中/繁中优先 + BD/1080p 高码率优先 + 精确集数匹配优先
+    // V3.2 排序权重：
+    // 1. 优选字幕组置顶（喵萌奶茶屋 / 喵萌Production / VCB-Studio / LoliHouse / 樱都字幕组）
+    // 2. 简中软字幕 MKV > 繁中软字幕 MKV > 1080p/BD > 活跃做种数 + 精确集数匹配
     int score = 0;
-    if (hasChs) {
-      score += 48;
+    if (isPriorityGroup) score += 120;
+
+    if (hasChs && isSoftSubMkv) {
+      score += 80;
+    } else if (hasChs) {
+      score += 62;
+    } else if (hasCht && isSoftSubMkv) {
+      score += 58;
     } else if (hasCht) {
-      score += 36;
+      score += 42;
+    } else if (isSoftSubMkv) {
+      score += 18;
     }
-    if (hasJp) score += 4;
+    if (hasJp) score += 6;
 
     if (releaseType == 'BD 原画') {
-      score += 32;
+      score += 34;
     } else if (releaseType == 'WEB-DL') {
-      score += 20;
+      score += 22;
     } else {
       score += 10;
     }
 
     if (resolution == '2160p') {
-      score += 14;
+      score += 16;
     } else if (resolution == '1080p') {
-      score += 12;
+      score += 14;
     } else {
       score += 4;
     }
@@ -408,8 +484,12 @@ class MagnetSourceResolver {
       score += 8;
     }
 
+    if (seeders != null && seeders > 0) {
+      score += (seeders.clamp(0, 200) ~/ 4);
+    }
+
     if (targetEpisode != null && ep == targetEpisode) {
-      score += 28;
+      score += 36;
     }
 
     return TorrentSourceCandidate(
@@ -426,7 +506,53 @@ class MagnetSourceResolver {
       sizeBytes: sizeBytes,
       sourceSlotName: sourceSlotName,
       priorityScore: score,
+      seeders: seeders,
+      leechers: leechers,
+      isPriorityFansub: isPriorityGroup,
+      isSoftSubMkv: isSoftSubMkv,
     );
+  }
+
+  static String _dedupeKeyForCandidate(TorrentSourceCandidate item) {
+    final btih = RegExp(r'btih:([a-fA-F0-9]{32,40})', caseSensitive: false)
+        .firstMatch(item.link)
+        ?.group(1)
+        ?.toLowerCase();
+    if (btih != null && btih.isNotEmpty) return 'btih:$btih';
+    final normalizedTitle = item.title
+        .toLowerCase()
+        .replaceAll(RegExp(r'\s+'), '')
+        .trim();
+    return 't:$normalizedTitle|${item.link}';
+  }
+
+  static String? _findElementTextByLocalName(
+    XmlElement parent,
+    String localName,
+  ) {
+    final target = localName.toLowerCase();
+    for (final el in parent.descendants.whereType<XmlElement>()) {
+      if (el.name.local.toLowerCase() == target) {
+        final txt = el.innerText.trim();
+        if (txt.isNotEmpty) return txt;
+      }
+    }
+    return null;
+  }
+
+  static int _parseHumanFileSize(String text) {
+    final m = RegExp(
+      r'([\d.]+)\s*(KiB|KB|MiB|MB|GiB|GB|TiB|TB)',
+      caseSensitive: false,
+    ).firstMatch(text);
+    if (m == null) return 0;
+    final val = double.tryParse(m.group(1) ?? '') ?? 0;
+    final unit = (m.group(2) ?? '').toUpperCase();
+    if (unit.startsWith('T')) return (val * 1024 * 1024 * 1024 * 1024).round();
+    if (unit.startsWith('G')) return (val * 1024 * 1024 * 1024).round();
+    if (unit.startsWith('M')) return (val * 1024 * 1024).round();
+    if (unit.startsWith('K')) return (val * 1024).round();
+    return 0;
   }
 
   static int? _extractOptionalEpisode(String title) {

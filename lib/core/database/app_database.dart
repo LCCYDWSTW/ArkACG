@@ -47,7 +47,7 @@ class AppDatabase {
     final db = await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 4,
+        version: 5,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
@@ -69,6 +69,9 @@ class AppDatabase {
           }
           if (oldVersion < 4) {
             await _createKazumiRulesTable(db);
+          }
+          if (oldVersion < 5) {
+            await _seedDefaultPluginSlots(db);
           }
         },
       ),
@@ -289,7 +292,7 @@ class AppDatabase {
       },
       {
         'id': 'preset_generic_bt_rss',
-        'name': '动漫花园 DMHY RSS 模板（可改域名）',
+        'name': '动漫花园 DMHY RSS（可改域名）',
         'kind': 'source',
         'slot_type': 'rss_magnet',
         'enabled': 1,
@@ -297,6 +300,17 @@ class AppDatabase {
           'url': 'https://share.dmhy.org/topics/rss/rss.xml?keyword={query}',
         }),
         'created_at': now + 4,
+      },
+      {
+        'id': 'preset_nyaa_rss',
+        'name': 'Nyaa 动漫 RSS（含做种数，可改域名）',
+        'kind': 'source',
+        'slot_type': 'rss_magnet',
+        'enabled': 1,
+        'config_json': jsonEncode({
+          'url': 'https://nyaa.si/?page=rss&q={query}&c=1_0&f=0',
+        }),
+        'created_at': now + 5,
       },
     ];
 

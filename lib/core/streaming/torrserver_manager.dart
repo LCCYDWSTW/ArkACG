@@ -73,6 +73,58 @@ class TorrServerManager {
 
   final TempCacheManager cacheManager;
 
+  /// 内置轻量高速公开 BT Tracker 列表（大幅加速找到做种节点）
+  static const List<String> defaultPublicTrackers = [
+    'udp://tracker.opentrackr.org:1337/announce',
+    'udp://open.stealth.si:80/announce',
+    'udp://tracker.torrent.eu.org:451/announce',
+    'udp://exodus.desync.com:6969/announce',
+    'udp://open.demonii.com:1337/announce',
+    'udp://tracker.moeking.me:6969/announce',
+    'udp://explodie.org:6969/announce',
+    'http://t.nyaatracker.com:80/announce',
+    'http://tracker.mywaifu.best:6969/announce',
+    'https://tracker.tamersunion.org:443/announce',
+    'http://open.acgtracker.com:1096/announce',
+    'udp://tracker.dler.org:6969/announce',
+  ];
+
+  /// 解析用户自定义 Tracker 文本（留空则回退内置高速公开列表）
+  static List<String> parseTrackers(String raw) {
+    final parsed = raw
+        .split(RegExp(r'[\r\n,]+'))
+        .map((s) => s.trim())
+        .where((s) =>
+            s.startsWith('udp://') ||
+            s.startsWith('http://') ||
+            s.startsWith('https://'))
+        .toSet()
+        .toList();
+    return parsed.isNotEmpty ? parsed : defaultPublicTrackers;
+  }
+
+  /// 向磁力链自动追加高速公开 Tracker（自动去重，不破坏已有参数）
+  static String enrichMagnetWithTrackers(
+    String rawLink, {
+    List<String>? trackers,
+  }) {
+    final trimmed = rawLink.trim();
+    if (!trimmed.toLowerCase().startsWith('magnet:?')) return trimmed;
+    final list = (trackers != null && trackers.isNotEmpty)
+        ? trackers
+        : defaultPublicTrackers;
+    final lower = trimmed.toLowerCase();
+    final buffer = StringBuffer(trimmed);
+    for (final tr in list) {
+      final enc = Uri.encodeQueryComponent(tr);
+      if (!lower.contains(tr.toLowerCase()) &&
+          !lower.contains(enc.toLowerCase())) {
+        buffer.write('&tr=$enc');
+      }
+    }
+    return buffer.toString();
+  }
+
   Process? _process;
   int? _boundPort;
   String? _resolvedBinaryPath;
@@ -245,7 +297,7 @@ class TorrServerManager {
     await File(p.join(cfgDir.path, 'settings.json'))
         .writeAsString(jsonEncode(settingsJson), flush: true);
 
-    onStatus?.call('正在启动 127.0.0.1:$port 本机流式引擎...');
+    onStatus?.call('正在启动 127.0.0.1:$port 本机流式引擎（P2P 强制直连）...');
     final args = <String>[
       '--ip',
       '127.0.0.1',
@@ -258,13 +310,28 @@ class TorrServerManager {
       clampedBytes.toString(),
     ];
 
-    // 若用户配置了外网代理，同步提供给 TorrServer 用于拉取 HTTP tracker
-    final extProxy = ProxyHttpClient.effectiveExternalProxyUrl;
-    if (extProxy != null) {
-      args.addAll(['--proxyurl', extProxy, '--proxymode', 'tracker']);
+    // 严守 V3.2 网络分流红线：TorrServer 的 P2P 拉流与 127.0.0.1 通信强制直连，
+    // 显式清空子进程的 HTTP_PROXY / HTTPS_PROXY / ALL_PROXY，避免代理软件阻断 BT 流量导致 0 KB/s！
+    final directEnv = Map<String, String>.from(Platform.environment);
+    for (final key in const [
+      'HTTP_PROXY',
+      'HTTPS_PROXY',
+      'ALL_PROXY',
+      'http_proxy',
+      'https_proxy',
+      'all_proxy',
+    ]) {
+      directEnv.remove(key);
     }
+    directEnv['NO_PROXY'] = '*';
 
-    final proc = await Process.start(bin, args, runInShell: false);
+    final proc = await Process.start(
+      bin,
+      args,
+      runInShell: false,
+      includeParentEnvironment: false,
+      environment: directEnv,
+    );
     _process = proc;
     _boundPort = port;
 
@@ -291,12 +358,17 @@ class TorrServerManager {
     required double cacheLimitGb,
     String? title,
     int? targetEpisode,
+    List<String>? extraTrackers,
     void Function(String status)? onStatus,
   }) async {
     final port = await ensureStarted(
       cacheLimitGb: cacheLimitGb,
       onStatus: onStatus,
     );
+
+    final trackers = (extraTrackers != null && extraTrackers.isNotEmpty)
+        ? extraTrackers
+        : defaultPublicTrackers;
 
     final client = ProxyHttpClient.createClient(
       connectionTimeout: const Duration(seconds: 12),
@@ -310,11 +382,16 @@ class TorrServerManager {
       if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
         onStatus?.call('正在下载种子元数据并导入 127.0.0.1:$port...');
         hash = await _tryUploadTorrentUrl(client, port, trimmed, title: title);
+        // 若成功拿到 hash，再额外追加一份带高速公开 Tracker 的磁力信息以加速发现节点
+        if (hash.isNotEmpty) {
+          unawaited(_boostTorrentWithTrackers(client, port, hash, trackers, title: title));
+        }
       }
 
-      // 若为 magnet: 链接，或直传失败，则回退至标准 POST /torrents (action: add)
+      // 若为 magnet: 链接，或直传失败，则注入高速公开 Tracker 后 POST /torrents (action: add)
       if (hash.isEmpty) {
-        onStatus?.call('正在向 127.0.0.1:$port 添加磁力任务...');
+        final enriched = enrichMagnetWithTrackers(trimmed, trackers: trackers);
+        onStatus?.call('正在注入 ${trackers.length} 条高速 Tracker 并添加磁力任务...');
         final addUri = Uri.parse('http://127.0.0.1:$port/torrents');
         TempCacheManager.assertSafeLoopbackEndpoint(addUri);
         final resp = await client
@@ -323,7 +400,7 @@ class TorrServerManager {
               headers: const {'Content-Type': 'application/json'},
               body: jsonEncode({
                 'action': 'add',
-                'link': trimmed,
+                'link': enriched,
                 'title': title ?? 'Anime Stream',
                 'save_to_db': false,
               }),
@@ -438,6 +515,36 @@ class TorrServerManager {
       fileName: p.basename(chosen['path'] as String? ?? 'episode.mkv'),
       length: (chosen['length'] as num?)?.toInt() ?? 0,
     );
+  }
+
+  /// 向已添加的种子补充注入公开高速 Tracker，加快 P2P 发现速度
+  Future<void> _boostTorrentWithTrackers(
+    http.Client client,
+    int port,
+    String hash,
+    List<String> trackers, {
+    String? title,
+  }) async {
+    try {
+      final magnet = enrichMagnetWithTrackers(
+        'magnet:?xt=urn:btih:$hash',
+        trackers: trackers,
+      );
+      final addUri = Uri.parse('http://127.0.0.1:$port/torrents');
+      TempCacheManager.assertSafeLoopbackEndpoint(addUri);
+      await client
+          .post(
+            addUri,
+            headers: const {'Content-Type': 'application/json'},
+            body: jsonEncode({
+              'action': 'add',
+              'link': magnet,
+              'title': title ?? 'Anime Stream',
+              'save_to_db': false,
+            }),
+          )
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
   }
 
   Future<String> _tryUploadTorrentUrl(

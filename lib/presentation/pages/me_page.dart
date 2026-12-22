@@ -9,6 +9,7 @@ import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/cached_image_provider.dart';
 import '../../core/network/proxy_http_client.dart';
+import '../../core/streaming/torrserver_manager.dart';
 import '../../domain/models/anime_models.dart';
 import '../../domain/slots/provider_slots.dart';
 import '../widgets/kazumi_rule_manager_dialog.dart';
@@ -92,6 +93,81 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
     if (dirPath == null) return;
     final count = await widget.controller.scanLocalDirectory(dirPath);
     widget.onShowToast('已扫描导入 $count 个本地视频');
+  }
+
+  Future<void> _showTrackerEditorDialog() async {
+    final ctrl = widget.controller;
+    final currentText = ctrl.settings.customTrackers.trim().isNotEmpty
+        ? ctrl.settings.customTrackers
+        : TorrServerManager.defaultPublicTrackers.join('\n');
+    final textCtrl = TextEditingController(text: currentText);
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFFF4F7FA),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          'BT 高速公开 Tracker 列表',
+          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+        content: SizedBox(
+          width: 460,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '每行一条 udp:// 或 http(s):// Tracker；添加磁力时自动注入加速找节点。P2P 始终强制直连不走代理。',
+                style: TextStyle(fontSize: 11.5, color: RhodesPalette.textMuted),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: textCtrl,
+                maxLines: 9,
+                style: RhodesPalette.mono(
+                  fontSize: 11,
+                  color: RhodesPalette.textMain,
+                ),
+                decoration: const InputDecoration(
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () {
+              textCtrl.text = TorrServerManager.defaultPublicTrackers.join('\n');
+            },
+            child: const Text('恢复默认高速列表'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: RhodesPalette.accentCyan,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('保存 Tracker'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true) {
+      final list = TorrServerManager.parseTrackers(textCtrl.text);
+      await ctrl.updateSettings(
+        ctrl.settings.copyWith(customTrackers: list.join('\n')),
+      );
+      widget.onShowToast('已更新 ${list.length} 条 BT 高速 Tracker');
+    }
+    textCtrl.dispose();
   }
 
   Future<void> _pickTorrServerExe() async {
@@ -989,6 +1065,10 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   _TinyChip(
                                     label: '指定 exe',
                                     onTap: _pickTorrServerExe,
+                                  ),
+                                  _TinyChip(
+                                    label: 'BT Tracker 加速',
+                                    onTap: _showTrackerEditorDialog,
                                   ),
                                 ],
                               ),

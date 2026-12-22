@@ -305,3 +305,45 @@ class KazumiConnectivityReport {
     required this.message,
   });
 }
+
+/// 标准 Kazumi 规则仓库 index.json 索引条目
+class KazumiRepoIndexEntry {
+  final String name;
+  final String version;
+  final bool useNativePlayer;
+  final String author;
+  final String ruleUrl;
+  final KazumiRule? inlineRule;
+
+  const KazumiRepoIndexEntry({
+    required this.name,
+    required this.version,
+    required this.useNativePlayer,
+    required this.author,
+    required this.ruleUrl,
+    this.inlineRule,
+  });
+}
+
+/// 规则端到端「连通与嗅探」实测诊断报告
+class KazumiDiagnosticReport {
+  final bool success;
+  final String failedStage; // '' | '搜索' | '选集解析' | 'WebView2嗅探'
+  final int searchHits;
+  final int episodeCount;
+  final int sniffElapsedMs;
+  final String streamType; // 'm3u8' | 'mp4' | 'flv' | ''
+  final String streamUrl;
+  final String summary;
+
+  const KazumiDiagnosticReport({
+    required this.success,
+    this.failedStage = '',
+    this.searchHits = 0,
+    this.episodeCount = 0,
+    this.sniffElapsedMs = 0,
+    this.streamType = '',
+    this.streamUrl = '',
+    required this.summary,
+  });
+}

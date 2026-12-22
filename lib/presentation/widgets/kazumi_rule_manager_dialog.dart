@@ -27,7 +27,8 @@ class KazumiRuleManagerDialog extends StatefulWidget {
 }
 
 class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
-  final Map<String, KazumiConnectivityReport> _testReports = {};
+  final Map<String, KazumiDiagnosticReport> _diagReports = {};
+  final Map<String, String> _diagLiveStep = {};
   final Set<String> _testingIds = {};
   bool _importingRepo = false;
 
@@ -186,9 +187,24 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
     if (ok == true && urlCtrl.text.trim().isNotEmpty) {
       setState(() => _importingRepo = true);
       try {
-        final count = await widget.controller
-            .importKazumiRulesFromRepoUrl(urlCtrl.text.trim());
-        widget.onShowToast('已从仓库同步 $count 条 Kazumi 规则');
+        final entries = await widget.controller
+            .fetchKazumiRepoEntries(urlCtrl.text.trim());
+        if (!mounted) return;
+        setState(() => _importingRepo = false);
+
+        if (entries.length == 1) {
+          final count = await widget.controller
+              .importSelectedKazumiRepoEntries(entries);
+          widget.onShowToast('已导入 $count 条 Kazumi 规则');
+        } else {
+          final selected = await _showRepoBatchPickerDialog(entries);
+          if (selected != null && selected.isNotEmpty) {
+            setState(() => _importingRepo = true);
+            final count = await widget.controller
+                .importSelectedKazumiRepoEntries(selected);
+            widget.onShowToast('已批量同步并启用 $count 条 Kazumi 规则');
+          }
+        }
       } catch (e) {
         widget.onShowToast('订阅拉取失败：$e');
       } finally {
@@ -196,6 +212,107 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
       }
     }
     urlCtrl.dispose();
+  }
+
+  Future<List<KazumiRepoIndexEntry>?> _showRepoBatchPickerDialog(
+    List<KazumiRepoIndexEntry> entries,
+  ) async {
+    final checked = <int>{
+      for (int i = 0; i < entries.length; i++)
+        if (entries[i].useNativePlayer) i,
+    };
+    if (checked.isEmpty) {
+      checked.addAll(List.generate(entries.length, (i) => i));
+    }
+
+    return showDialog<List<KazumiRepoIndexEntry>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: const Color(0xFFF4F7FA),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  '勾选要批量导入的规则',
+                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                ),
+              ),
+              TextButton(
+                onPressed: () => setLocal(() {
+                  if (checked.length == entries.length) {
+                    checked.clear();
+                  } else {
+                    checked.addAll(List.generate(entries.length, (i) => i));
+                  }
+                }),
+                child: Text(
+                  checked.length == entries.length ? '全不选' : '全选',
+                  style: const TextStyle(fontSize: 12),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 480,
+            height: 360,
+            child: ListView.separated(
+              itemCount: entries.length,
+              separatorBuilder: (_, _) =>
+                  const Divider(height: 1, color: RhodesPalette.hairline),
+              itemBuilder: (_, idx) {
+                final e = entries[idx];
+                final isSel = checked.contains(idx);
+                return CheckboxListTile(
+                  dense: true,
+                  value: isSel,
+                  activeColor: RhodesPalette.accentCyan,
+                  title: Text(
+                    e.name,
+                    style: const TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  subtitle: Text(
+                    'v${e.version}${e.author.isNotEmpty ? ' · ${e.author}' : ''}${e.useNativePlayer ? ' · 支持原生MPV' : ''}',
+                    style: RhodesPalette.mono(fontSize: 10.5),
+                  ),
+                  onChanged: (v) => setLocal(() {
+                    if (v == true) {
+                      checked.add(idx);
+                    } else {
+                      checked.remove(idx);
+                    }
+                  }),
+                );
+              },
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('取消'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: RhodesPalette.accentCyan,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: checked.isEmpty
+                  ? null
+                  : () => Navigator.pop(
+                        ctx,
+                        checked.map((i) => entries[i]).toList(),
+                      ),
+              child: Text('批量导入所选 (${checked.length})'),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _showEditDomainDialog(KazumiRule rule) async {
@@ -302,12 +419,23 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
   }
 
   Future<void> _testSingleRule(KazumiRule rule) async {
-    setState(() => _testingIds.add(rule.id));
-    final report = await widget.controller.testKazumiRule(rule);
+    setState(() {
+      _testingIds.add(rule.id);
+      _diagLiveStep[rule.id] = '准备用《葬送的芙莉莲》实测连通与嗅探...';
+    });
+    final report = await widget.controller.diagnoseKazumiRule(
+      rule,
+      onStep: (step) {
+        if (mounted) {
+          setState(() => _diagLiveStep[rule.id] = step);
+        }
+      },
+    );
     if (!mounted) return;
     setState(() {
       _testingIds.remove(rule.id);
-      _testReports[rule.id] = report;
+      _diagLiveStep.remove(rule.id);
+      _diagReports[rule.id] = report;
     });
   }
 
@@ -462,7 +590,8 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                         separatorBuilder: (_, _) => const SizedBox(height: 8),
                         itemBuilder: (_, idx) {
                           final r = rules[idx];
-                          final report = _testReports[r.id];
+                          final report = _diagReports[r.id];
+                          final liveStep = _diagLiveStep[r.id];
                           final testing = _testingIds.contains(r.id);
 
                           return Container(
@@ -556,18 +685,6 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                               ),
                                             ),
                                           ),
-                                          if (report != null) ...[
-                                            const SizedBox(width: 8),
-                                            Text(
-                                              report.message,
-                                              style: RhodesPalette.mono(
-                                                fontSize: 10,
-                                                color: report.reachable
-                                                    ? const Color(0xFF059669)
-                                                    : const Color(0xFFDC2626),
-                                              ),
-                                            ),
-                                          ],
                                         ],
                                       ),
                                       const SizedBox(height: 3),
@@ -577,6 +694,31 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                         overflow: TextOverflow.ellipsis,
                                         style: RhodesPalette.mono(fontSize: 11),
                                       ),
+                                      if (liveStep != null) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          liveStep,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: RhodesPalette.mono(
+                                            fontSize: 10.5,
+                                            color: RhodesPalette.accentCyanDark,
+                                          ),
+                                        ),
+                                      ] else if (report != null) ...[
+                                        const SizedBox(height: 3),
+                                        Text(
+                                          report.summary,
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: RhodesPalette.mono(
+                                            fontSize: 10.5,
+                                            color: report.success
+                                                ? const Color(0xFF059669)
+                                                : const Color(0xFFDC2626),
+                                          ),
+                                        ),
+                                      ],
                                     ],
                                   ),
                                 ),
@@ -587,9 +729,10 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                       ? null
                                       : () => _testSingleRule(r),
                                   child: Text(
-                                    testing ? '测速中...' : '测连通',
+                                    testing ? '实测中...' : '测试连通与嗅探',
                                     style: const TextStyle(
                                       fontSize: 11.5,
+                                      fontWeight: FontWeight.w600,
                                       color: RhodesPalette.accentCyanDark,
                                     ),
                                   ),

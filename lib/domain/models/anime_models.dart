@@ -372,6 +372,7 @@ class AppSettings {
   final String bangumiBaseUrl; // default 'https://api.bgm.tv'
   final String anilistEndpoint; // default 'https://graphql.anilist.co'
   final String torrServerCustomPath;
+  final String customTrackers; // 换行分隔的自定义 BT Tracker，留空使用内置高速公开列表
 
   const AppSettings({
     this.cacheLimitGb = 4.0,
@@ -384,6 +385,7 @@ class AppSettings {
     this.bangumiBaseUrl = 'https://api.bgm.tv',
     this.anilistEndpoint = 'https://graphql.anilist.co',
     this.torrServerCustomPath = '',
+    this.customTrackers = '',
   });
 
   AppSettings copyWith({
@@ -397,6 +399,7 @@ class AppSettings {
     String? bangumiBaseUrl,
     String? anilistEndpoint,
     String? torrServerCustomPath,
+    String? customTrackers,
   }) {
     return AppSettings(
       cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
@@ -409,6 +412,7 @@ class AppSettings {
       bangumiBaseUrl: bangumiBaseUrl ?? this.bangumiBaseUrl,
       anilistEndpoint: anilistEndpoint ?? this.anilistEndpoint,
       torrServerCustomPath: torrServerCustomPath ?? this.torrServerCustomPath,
+      customTrackers: customTrackers ?? this.customTrackers,
     );
   }
 
@@ -423,6 +427,7 @@ class AppSettings {
         'bangumiBaseUrl': bangumiBaseUrl,
         'anilistEndpoint': anilistEndpoint,
         'torrServerCustomPath': torrServerCustomPath,
+        'customTrackers': customTrackers,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -440,5 +445,6 @@ class AppSettings {
         anilistEndpoint:
             json['anilistEndpoint'] as String? ?? 'https://graphql.anilist.co',
         torrServerCustomPath: json['torrServerCustomPath'] as String? ?? '',
+        customTrackers: json['customTrackers'] as String? ?? '',
       );
 }

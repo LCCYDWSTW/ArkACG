@@ -6,6 +6,7 @@ import 'package:xpath_selector_html_parser/xpath_selector_html_parser.dart';
 
 import '../network/proxy_http_client.dart';
 import 'kazumi_rule.dart';
+import 'webview_sniffer.dart';
 
 /// Kazumi 兼容规则解析与请求引擎：
 /// - 完整支持 XPath / 常见相对 XPath 与 CSS 选择器回退
@@ -90,27 +91,207 @@ class KazumiRuleEngine {
     }
   }
 
-  /// 4. 从用户自定义的规则仓库 URL 订阅拉取 Kazumi JSON 规则
+  /// 4. 从用户自定义的规则仓库 URL 订阅拉取 Kazumi JSON 规则（兼容单条、数组与标准 index.json 索引格式）
   static Future<List<KazumiRule>> fetchRulesFromRepositoryUrl(
     String repoUrl,
   ) async {
+    final entries = await fetchRepoIndexEntries(repoUrl);
+    return downloadSelectedRepoEntries(entries);
+  }
+
+  /// 解析标准 Kazumi 仓库 index.json 或直接规则列表，供 UI 勾选批量导入
+  static Future<List<KazumiRepoIndexEntry>> fetchRepoIndexEntries(
+    String repoUrl,
+  ) async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final trimmedUrl = repoUrl.trim();
     final client = ProxyHttpClient.createClient(
       connectionTimeout: const Duration(seconds: 12),
     );
     try {
       final resp = await client.get(
-        Uri.parse(repoUrl.trim()),
+        Uri.parse(trimmedUrl),
         headers: const {'User-Agent': defaultUserAgent},
       ).timeout(const Duration(seconds: 15));
       if (resp.statusCode != 200) {
-        throw Exception('拉取规则仓库失败: HTTP ${resp.statusCode}');
+        throw Exception('拉取规则地址失败: HTTP ${resp.statusCode}');
       }
       final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
-      return KazumiRule.parseRulesPayload(body);
+      return parseRepoIndexPayload(body, sourceUrl: trimmedUrl);
     } finally {
       client.close();
     }
+  }
+
+  /// 纯解析方法（可单元测试）：同时兼容标准 Kazumi index.json 索引、单条规则与规则数组
+  static List<KazumiRepoIndexEntry> parseRepoIndexPayload(
+    String rawJson, {
+    required String sourceUrl,
+  }) {
+    final decoded = jsonDecode(rawJson);
+    final entries = <KazumiRepoIndexEntry>[];
+
+    // 1. 先尝试直接解析完整内联规则
+    try {
+      final directRules = KazumiRule.parseRulesPayload(rawJson);
+      if (directRules.isNotEmpty) {
+        return directRules
+            .map(
+              (r) => KazumiRepoIndexEntry(
+                name: r.name,
+                version: r.version,
+                useNativePlayer: r.useNativePlayer,
+                author: '',
+                ruleUrl: sourceUrl,
+                inlineRule: r,
+              ),
+            )
+            .toList();
+      }
+    } catch (_) {}
+
+    // 2. 标准 Kazumi index.json 索引清单（数组元素含 name / version / useNativePlayer，规则文件位于同目录 <name>.json）
+    List<dynamic> rawItems = const [];
+    if (decoded is List) {
+      rawItems = decoded;
+    } else if (decoded is Map<String, dynamic>) {
+      if (decoded['rules'] is List) {
+        rawItems = decoded['rules'] as List;
+      } else if (decoded['plugins'] is List) {
+        rawItems = decoded['plugins'] as List;
+      } else if (decoded['index'] is List) {
+        rawItems = decoded['index'] as List;
+      }
+    }
+
+    final baseDir = _parentDirectoryUrl(sourceUrl);
+    for (final item in rawItems) {
+      if (item is! Map<String, dynamic>) continue;
+      final name = (item['name'] as String? ?? '').trim();
+      if (name.isEmpty) continue;
+      final customUrl =
+          (item['url'] as String? ?? item['file'] as String? ?? '').trim();
+      final ruleUrl = customUrl.isNotEmpty
+          ? resolveUrl(baseDir, customUrl)
+          : '$baseDir${Uri.encodeComponent(name)}.json';
+      entries.add(
+        KazumiRepoIndexEntry(
+          name: name,
+          version: (item['version'] ?? '1.0').toString(),
+          useNativePlayer: item['useNativePlayer'] != false,
+          author: (item['author'] as String? ?? '').trim(),
+          ruleUrl: ruleUrl,
+        ),
+      );
+    }
+
+    if (entries.isEmpty) {
+      throw const FormatException('未能识别任何 Kazumi 规则或 index.json 条目');
+    }
+    return entries;
+  }
+
+  /// 并发拉取用户在 index.json 中勾选的规则文件
+  static Future<List<KazumiRule>> downloadSelectedRepoEntries(
+    List<KazumiRepoIndexEntry> selected,
+  ) async {
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final results = <KazumiRule>[];
+    final client = ProxyHttpClient.createClient(
+      connectionTimeout: const Duration(seconds: 10),
+    );
+    try {
+      for (final entry in selected) {
+        if (entry.inlineRule != null) {
+          results.add(entry.inlineRule!);
+          continue;
+        }
+        try {
+          final resp = await client.get(
+            Uri.parse(entry.ruleUrl),
+            headers: const {'User-Agent': defaultUserAgent},
+          ).timeout(const Duration(seconds: 12));
+          if (resp.statusCode == 200) {
+            final body = utf8.decode(resp.bodyBytes, allowMalformed: true);
+            results.addAll(KazumiRule.parseRulesPayload(body));
+          }
+        } catch (_) {}
+      }
+    } finally {
+      client.close();
+    }
+    return results;
+  }
+
+  /// 5. 端到端「测试连通与嗅探」诊断（搜索 → 选集解析 → 后台隐藏 WebView2 嗅探）
+  static Future<KazumiDiagnosticReport> runFullDiagnostic(
+    KazumiRule rule, {
+    String keyword = '葬送的芙莉莲',
+    void Function(String step)? onStep,
+  }) async {
+    try {
+      onStep?.call('1/3 正在搜索「$keyword」...');
+      final hits = await search(rule, keyword);
+      if (hits.isEmpty) {
+        return KazumiDiagnosticReport(
+          success: false,
+          failedStage: '搜索',
+          summary: '失败[搜索]：搜索「$keyword」返回 0 条（请检查域名或 searchList XPath）',
+        );
+      }
+
+      onStep?.call('2/3 搜索命中 ${hits.length} 条，正在解析选集...');
+      final roads = await fetchChapterRoads(rule, hits.first.detailUrl);
+      final totalEps =
+          roads.fold<int>(0, (sum, r) => sum + r.chapters.length);
+      if (roads.isEmpty || totalEps == 0) {
+        return KazumiDiagnosticReport(
+          success: false,
+          failedStage: '选集解析',
+          searchHits: hits.length,
+          summary:
+              '失败[选集解析]：搜索命中 ${hits.length} 条，但详情页解析出 0 集（检查 chapterRoads XPath）',
+        );
+      }
+
+      final firstChapter = roads.first.chapters.first;
+      onStep?.call(
+        '3/3 已解析 $totalEps 集，正在后台 WebView2 嗅探第 1 集...',
+      );
+      final sniffed = await HiddenWebViewSniffer.sniff(
+        playPageUrl: firstChapter.playPageUrl,
+        rule: rule,
+        timeout: const Duration(seconds: 15),
+        onStatus: onStep,
+      );
+      final streamType = VideoStreamFilter.detectStreamType(sniffed.streamUrl);
+      final secStr = (sniffed.elapsedMs / 1000.0).toStringAsFixed(1);
+      return KazumiDiagnosticReport(
+        success: true,
+        searchHits: hits.length,
+        episodeCount: totalEps,
+        sniffElapsedMs: sniffed.elapsedMs,
+        streamType: streamType,
+        streamUrl: sniffed.streamUrl,
+        summary:
+            '搜索命中 ${hits.length} 条 → 选集 $totalEps 集 → 嗅探 ${secStr}s → 捕获 $streamType',
+      );
+    } catch (e) {
+      return KazumiDiagnosticReport(
+        success: false,
+        failedStage: 'WebView2嗅探',
+        summary: '失败[嗅探/连接]：$e',
+      );
+    }
+  }
+
+  static String _parentDirectoryUrl(String url) {
+    final uri = Uri.tryParse(url);
+    if (uri == null) return url;
+    final path = uri.path;
+    final lastSlash = path.lastIndexOf('/');
+    final dirPath = lastSlash >= 0 ? path.substring(0, lastSlash + 1) : '/';
+    return '${uri.scheme}://${uri.authority}$dirPath';
   }
 
   // ==================== Pure Parsing Helpers (Unit-Testable) ====================

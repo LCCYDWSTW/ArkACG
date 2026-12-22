@@ -154,6 +154,18 @@ class VideoStreamFilter {
     return false;
   }
 
+  /// 识别流类型标签 (m3u8 / mp4 / flv / mkv / webm / stream)
+  static String detectStreamType(String rawUrl, {String? mimeType}) {
+    final lower = rawUrl.toLowerCase();
+    final m = (mimeType ?? '').toLowerCase();
+    if (lower.contains('.m3u8') || m.contains('mpegurl')) return 'm3u8';
+    if (lower.contains('.mp4') || m.contains('video/mp4')) return 'mp4';
+    if (lower.contains('.flv') || m.contains('video/x-flv')) return 'flv';
+    if (lower.contains('.mkv') || m.contains('matroska')) return 'mkv';
+    if (lower.contains('.webm') || m.contains('video/webm')) return 'webm';
+    return 'stream';
+  }
+
   /// 提取传给 MPV 的干净 HTTP 请求头（Referer / User-Agent / Origin / Cookie）
   static Map<String, String> buildPlaybackHeaders({
     required String fallbackReferer,
@@ -223,7 +235,7 @@ class SnifferSessionController {
       if (!_completer.isCompleted) {
         _completer.completeError(
           TimeoutException(
-            '后台嗅探超过 ${timeout.inSeconds} 秒未捕获到纯净视频流，已自动销毁实例',
+            '该线路嗅探超时（${timeout.inSeconds}秒），已自动销毁后台实例，请切换下一条线路',
             timeout,
           ),
         );
@@ -450,13 +462,46 @@ class HiddenWebViewSniffer {
     }
   } catch (_) {}
 
-  // 3. Hook XMLHttpRequest.open
+  // 3. Hook XMLHttpRequest.open & send (同步监听响应 Content-Type，捕获无扩展名的 m3u8/mp4)
   try {
     var origOpen = XMLHttpRequest.prototype.open;
+    var origSend = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.open = function(method, url) {
-      try { if (url) postCandidate(url, ''); } catch (_) {}
+      try {
+        this.__rhodesUrl = url;
+        if (url) postCandidate(url, '');
+      } catch (_) {}
       return origOpen.apply(this, arguments);
     };
+    XMLHttpRequest.prototype.send = function() {
+      try {
+        var self = this;
+        self.addEventListener('readystatechange', function() {
+          try {
+            if (self.readyState >= 2) {
+              var ct = self.getResponseHeader('content-type') || '';
+              var target = self.responseURL || self.__rhodesUrl || '';
+              if (target) postCandidate(target, ct);
+            }
+          } catch (_) {}
+        });
+      } catch (_) {}
+      return origSend.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  // 3b. Hook HTMLMediaElement.src setter 实时捕获 <video> 赋值
+  try {
+    var mediaDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
+    if (mediaDesc && mediaDesc.set) {
+      Object.defineProperty(HTMLMediaElement.prototype, 'src', {
+        get: mediaDesc.get,
+        set: function(v) {
+          try { if (v) postCandidate(v, ''); } catch (_) {}
+          return mediaDesc.set.call(this, v);
+        }
+      });
+    }
   } catch (_) {}
 
   // 4. PerformanceObserver 捕获全量网络资源

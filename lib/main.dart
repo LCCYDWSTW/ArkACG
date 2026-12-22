@@ -7,16 +7,25 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app/app_controller.dart';
 import 'app/rhodes_theme.dart';
+import 'core/diagnostics/v32_e2e_runner.dart';
 import 'presentation/shell/main_shell.dart';
 
-void main() {
+void main(List<String> args) {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
-  runApp(const _BootstrapApp());
+
+  String? e2eLogPath;
+  final idx = args.indexOf('--self-test-e2e');
+  if (idx >= 0 && idx + 1 < args.length) {
+    e2eLogPath = args[idx + 1];
+  }
+  runApp(_BootstrapApp(e2eLogPath: e2eLogPath));
 }
 
 class _BootstrapApp extends StatefulWidget {
-  const _BootstrapApp();
+  const _BootstrapApp({this.e2eLogPath});
+
+  final String? e2eLogPath;
 
   @override
   State<_BootstrapApp> createState() => _BootstrapAppState();
@@ -121,7 +130,12 @@ class _BootstrapAppState extends State<_BootstrapApp> {
                     ),
                   ),
                 )
-              : MainShell(controller: _controller!),
+              : widget.e2eLogPath != null
+                  ? V32LiveE2eScreen(
+                      controller: _controller!,
+                      logFilePath: widget.e2eLogPath!,
+                    )
+                  : MainShell(controller: _controller!),
     );
   }
 }

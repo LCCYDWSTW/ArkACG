@@ -487,11 +487,13 @@ class AppController extends ChangeNotifier {
     int? targetEpisode,
     void Function(String status)? onStatus,
   }) async {
+    final trackers = TorrServerManager.parseTrackers(_settings.customTrackers);
     final info = await torrServer.resolvePlayableStream(
       magnetOrTorrentLink: candidate.link,
       cacheLimitGb: _settings.cacheLimitGb,
       title: candidate.title,
       targetEpisode: targetEpisode,
+      extraTrackers: trackers,
       onStatus: onStatus,
     );
     await refreshCacheStats();
@@ -530,8 +532,16 @@ class AppController extends ChangeNotifier {
     return indexed.length;
   }
 
-  Future<int> importKazumiRulesFromRepoUrl(String repoUrl) async {
-    final fetched = await KazumiRuleEngine.fetchRulesFromRepositoryUrl(repoUrl);
+  Future<List<KazumiRepoIndexEntry>> fetchKazumiRepoEntries(String repoUrl) {
+    return KazumiRuleEngine.fetchRepoIndexEntries(repoUrl);
+  }
+
+  Future<int> importSelectedKazumiRepoEntries(
+    List<KazumiRepoIndexEntry> selected,
+  ) async {
+    final fetched =
+        await KazumiRuleEngine.downloadSelectedRepoEntries(selected);
+    if (fetched.isEmpty) return 0;
     final baseOrder = _kazumiRules.length;
     final indexed = List.generate(
       fetched.length,
@@ -544,6 +554,11 @@ class AppController extends ChangeNotifier {
     _kazumiRules = await db.loadKazumiRules();
     notifyListeners();
     return indexed.length;
+  }
+
+  Future<int> importKazumiRulesFromRepoUrl(String repoUrl) async {
+    final entries = await fetchKazumiRepoEntries(repoUrl);
+    return importSelectedKazumiRepoEntries(entries);
   }
 
   Future<void> updateKazumiRule(KazumiRule rule) async {
@@ -582,6 +597,18 @@ class AppController extends ChangeNotifier {
 
   Future<KazumiConnectivityReport> testKazumiRule(KazumiRule rule) {
     return KazumiRuleEngine.testConnectivity(rule);
+  }
+
+  Future<KazumiDiagnosticReport> diagnoseKazumiRule(
+    KazumiRule rule, {
+    String keyword = '葬送的芙莉莲',
+    void Function(String step)? onStep,
+  }) {
+    return KazumiRuleEngine.runFullDiagnostic(
+      rule,
+      keyword: keyword,
+      onStep: onStep,
+    );
   }
 
   /// 使用清洗后的简中番名（无结果自动用原名回退）在指定 Kazumi 规则中搜索匹配条目

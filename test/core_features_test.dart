@@ -618,5 +618,99 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         if (dir.existsSync()) await dir.delete(recursive: true);
       }
     });
+
+    test('V3.2 parses Kazumi index.json repo format into selectable entries',
+        () {
+      const indexJson = '''
+[
+  {"name": "示例纯净站A", "version": "1.5", "useNativePlayer": true, "author": "dev"},
+  {"name": "示例纯净站B", "version": "2.0", "useNativePlayer": false, "file": "custom/site_b.json"}
+]
+''';
+      final entries = KazumiRuleEngine.parseRepoIndexPayload(
+        indexJson,
+        sourceUrl: 'https://repo.example.com/rules/index.json',
+      );
+      expect(entries.length, 2);
+      expect(entries[0].name, '示例纯净站A');
+      expect(entries[0].useNativePlayer, isTrue);
+      expect(
+        entries[0].ruleUrl,
+        'https://repo.example.com/rules/${Uri.encodeComponent("示例纯净站A")}.json',
+      );
+      expect(entries[1].ruleUrl, 'https://repo.example.com/rules/custom/site_b.json');
+      expect(
+        VideoStreamFilter.detectStreamType('https://cdn.example.net/live/index.m3u8?k=1'),
+        'm3u8',
+      );
+      expect(
+        VideoStreamFilter.detectStreamType('https://cdn.example.net/v/1080p.mp4'),
+        'mp4',
+      );
+    });
+
+    test(
+        'V3.2 parses Nyaa RSS seeders/size/infoHash & pins priority fansubs on top',
+        () {
+      const nyaaXml = '''
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:nyaa="https://nyaa.si/xmlns/nyaa">
+  <channel>
+    <item>
+      <title>[GenericSub] 葬送的芙莉莲 - 01 [1080p][MP4][简中]</title>
+      <nyaa:seeders>85</nyaa:seeders>
+      <nyaa:leechers>12</nyaa:leechers>
+      <nyaa:infoHash>1111111111111111111111111111111111111111</nyaa:infoHash>
+      <nyaa:size>420.5 MiB</nyaa:size>
+    </item>
+    <item>
+      <title>[喵萌奶茶屋] 葬送的芙莉莲 - 01 [1080p][简日双语][招募翻译].mkv</title>
+      <nyaa:seeders>64</nyaa:seeders>
+      <nyaa:leechers>8</nyaa:leechers>
+      <nyaa:infoHash>2222222222222222222222222222222222222222</nyaa:infoHash>
+      <nyaa:size>680.0 MiB</nyaa:size>
+    </item>
+    <item>
+      <title>[樱都字幕组] 葬送的芙莉莲 - 01 [1080p][繁中内封].mkv</title>
+      <nyaa:seeders>50</nyaa:seeders>
+      <nyaa:leechers>5</nyaa:leechers>
+      <nyaa:infoHash>3333333333333333333333333333333333333333</nyaa:infoHash>
+      <nyaa:size>690.0 MiB</nyaa:size>
+    </item>
+  </channel>
+</rss>
+''';
+      final parsed = MagnetSourceResolver.parseRssXml(
+        nyaaXml,
+        sourceSlotName: 'Nyaa RSS',
+        targetEpisode: 1,
+      );
+      expect(parsed.length, 3);
+      // 喵萌奶茶屋 简中软字幕 MKV 必须排第一
+      expect(parsed.first.subGroup, '喵萌奶茶屋');
+      expect(parsed.first.isPriorityFansub, isTrue);
+      expect(parsed.first.isSoftSubMkv, isTrue);
+      expect(parsed.first.seeders, 64);
+      expect(parsed.first.sizeBytes, greaterThan(600 * 1024 * 1024));
+      expect(parsed.first.link, startsWith('magnet:?xt=urn:btih:222222222222'));
+      // 樱都字幕组 繁中软字幕 MKV 排第二，高于普通组 MP4
+      expect(parsed[1].subGroup, '樱都字幕组');
+      expect(parsed[1].isPriorityFansub, isTrue);
+      expect(parsed.last.subGroup, 'GenericSub');
+    });
+
+    test('V3.2 enriches magnet links with public trackers without duplicates',
+        () {
+      const baseMagnet =
+          'magnet:?xt=urn:btih:abcdef1234567890abcdef1234567890abcdef12&dn=Test&tr=udp%3A%2F%2Ftracker.opentrackr.org%3A1337%2Fannounce';
+      final enriched = TorrServerManager.enrichMagnetWithTrackers(baseMagnet);
+      expect(enriched, contains('open.stealth.si'));
+      // 已存在的 opentrackr 不应重复追加
+      final occurrences =
+          RegExp(r'tracker\.opentrackr\.org', caseSensitive: false)
+              .allMatches(enriched)
+              .length;
+      expect(occurrences, 1);
+    });
   });
 }

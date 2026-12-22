@@ -84,6 +84,8 @@ class MpvPlayerService {
   String? _activeExternalSubPath;
   bool _t2sActive = false;
   double _subDelaySeconds = 0.0;
+  bool _hwdecFallbackTriggered = false;
+  StreamSubscription<String>? _hwdecErrorWatchSub;
 
   MpvRuntimeTelemetry _telemetry = const MpvRuntimeTelemetry(
     activeRendererGpu: 'RTX 4060',
@@ -156,39 +158,55 @@ class MpvPlayerService {
     _activeExternalSubPath = null;
     _t2sActive = false;
     _subDelaySeconds = 0.0;
+    _hwdecFallbackTriggered = false;
 
     await configureHardwareAndAss();
 
-    // 若为带防盗链请求头的在线纯净流，显式写入 MPV 底层属性，确保 HLS/MP4 分片也携带完整 Headers
+    // 注入防盗链请求头：
+    // - Referer / User-Agent 走 MPV 原生 referrer / user-agent 属性
+    // - Origin / Cookie 等其余头仅通过 Media(httpHeaders: extraOnly) 走 MPV_FORMAT_NODE_ARRAY 注入，
+    //   避免同时写入 http-header-fields 与 referrer/user-agent 导致发出重复请求头而被 CDN 400/403 拒收！
     final platform = player.platform;
+    final extraHeadersOnly = <String, String>{};
+    if (httpHeaders != null && httpHeaders.isNotEmpty) {
+      httpHeaders.forEach((k, v) {
+        final lk = k.toLowerCase();
+        if (lk != 'referer' && lk != 'user-agent' && v.trim().isNotEmpty) {
+          extraHeadersOnly[k] = v.trim();
+        }
+      });
+    }
+
     if (platform is NativePlayer) {
       try {
-        final ref = httpHeaders?['Referer'] ?? '';
-        final ua = httpHeaders?['User-Agent'] ?? '';
+        await platform.setProperty('network-timeout', '20');
+        final ref = httpHeaders?['Referer'] ?? httpHeaders?['referer'] ?? '';
+        final ua =
+            httpHeaders?['User-Agent'] ?? httpHeaders?['user-agent'] ?? '';
         await platform.setProperty('referrer', ref);
         if (ua.isNotEmpty) {
           await platform.setProperty('user-agent', ua);
         }
-        final extraFields = <String>[];
-        if (httpHeaders != null) {
-          httpHeaders.forEach((k, v) {
-            final lk = k.toLowerCase();
-            if (lk != 'referer' && lk != 'user-agent' && v.trim().isNotEmpty) {
-              extraFields.add('$k: ${v.trim()}');
-            }
-          });
-        }
-        await platform.setProperty(
-          'http-header-fields',
-          extraFields.join(','),
-        );
       } catch (_) {}
     }
+
+    // 监听 D3D11VA 硬解异常，自动安全回退软解并在 HUD 标明，绝不静默黑屏
+    await _hwdecErrorWatchSub?.cancel();
+    _hwdecErrorWatchSub = player.stream.error.listen((err) {
+      final low = err.toLowerCase();
+      if (!_hwdecFallbackTriggered &&
+          (low.contains('d3d11') ||
+              low.contains('hwdec') ||
+              low.contains('hardware decoding') ||
+              low.contains('dxva'))) {
+        unawaited(_triggerSafeSoftwareFallback());
+      }
+    });
 
     await player.open(
       Media(
         pathOrUri,
-        httpHeaders: httpHeaders,
+        httpHeaders: extraHeadersOnly.isNotEmpty ? extraHeadersOnly : null,
         start: startPositionSeconds > 0
             ? Duration(seconds: startPositionSeconds)
             : null,
@@ -204,6 +222,19 @@ class MpvPlayerService {
     );
 
     Future.delayed(const Duration(milliseconds: 1100), refreshRuntimeTelemetry);
+  }
+
+  /// D3D11VA 硬解异常时自动切回软解，避免黑屏并在 HUD 明确标注
+  Future<void> _triggerSafeSoftwareFallback() async {
+    if (_hwdecFallbackTriggered) return;
+    _hwdecFallbackTriggered = true;
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      try {
+        await platform.setProperty('hwdec', 'no');
+      } catch (_) {}
+    }
+    _telemetry = _telemetry.copyWith(hwdecCurrent: '软解回退 (兼容模式)');
   }
 
   Future<void> stopRealMedia() async {
@@ -263,10 +294,12 @@ class MpvPlayerService {
       final audioStr = aCodec.isNotEmpty ? aCodec.toUpperCase() : '原声';
 
       final String hwdecLabel;
-      if (hwdec.isNotEmpty && hwdec != 'no') {
+      if (_hwdecFallbackTriggered) {
+        hwdecLabel = '软解回退 (兼容模式)';
+      } else if (hwdec.isNotEmpty && hwdec != 'no') {
         hwdecLabel = '$hwdec 硬解';
       } else if (vCodec.isNotEmpty) {
-        hwdecLabel = '软件解码';
+        hwdecLabel = '软解回退 (兼容模式)';
       } else {
         hwdecLabel = '待命';
       }
@@ -416,6 +449,7 @@ class MpvPlayerService {
   }
 
   Future<void> dispose() async {
+    await _hwdecErrorWatchSub?.cancel();
     await player.dispose();
   }
 }

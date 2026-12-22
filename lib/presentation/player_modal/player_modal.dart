@@ -2138,7 +2138,7 @@ class PlayerPageState extends State<PlayerPage> {
                                 borderRadius: BorderRadius.circular(5),
                               ),
                               child: Text(
-                                c.subGroup,
+                                '${c.isPriorityFansub ? '★ ' : ''}${c.subGroup}',
                                 style: const TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
@@ -2155,6 +2155,27 @@ class PlayerPageState extends State<PlayerPage> {
                               _TagChip(c.codec),
                             ],
                             const Spacer(),
+                            if (c.seeders != null) ...[
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x16059669),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  '▲ ${c.seeders} 做种',
+                                  style: RhodesPalette.mono(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                    color: const Color(0xFF059669),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                            ],
                             Text(
                               c.formattedSize,
                               style: RhodesPalette.mono(
