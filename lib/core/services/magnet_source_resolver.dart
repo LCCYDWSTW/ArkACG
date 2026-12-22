@@ -101,6 +101,31 @@ class MagnetSearchResult {
   });
 }
 
+/// 按字幕组聚合后的固定片源摘要（用于「固定片源」选择与覆盖集数显示）
+class BtSourceGroupSummary {
+  final String subGroup;
+  final bool isPriorityFansub;
+  final int itemCount;
+  final Set<int> coveredEpisodes;
+  final bool hasBatchPack;
+  final int topPriorityScore;
+  final String sampleSubtitleTag;
+
+  const BtSourceGroupSummary({
+    required this.subGroup,
+    required this.isPriorityFansub,
+    required this.itemCount,
+    required this.coveredEpisodes,
+    required this.hasBatchPack,
+    required this.topPriorityScore,
+    required this.sampleSubtitleTag,
+  });
+
+  bool coversEpisode(int ep) => hasBatchPack && coveredEpisodes.isEmpty
+      ? true
+      : coveredEpisodes.contains(ep);
+}
+
 /// 可配置 RSS / 磁力片源检索与智能排序器（V2.1）：
 /// - 优先用简体中文番名搜索（自动剔除“第X季/Season/剧场版/副标题”等干扰后缀，无结果时自动缩短词或回退日文原名）
 /// - 支持 Mikan 多镜像自动故障切换 (`mikanani.me` <-> `mikanime.tv`) 与 acg.rip / dmhy 并发聚合
@@ -627,6 +652,131 @@ class MagnetSourceResolver {
     }
 
     return (isBatch: false, start: null, end: null);
+  }
+
+  /// 汇总所有字幕组及其覆盖集数（用于 UI 展示「固定片源」切换胶囊）
+  static List<BtSourceGroupSummary> summarizeSourceGroups(
+    List<TorrentSourceCandidate> candidates,
+  ) {
+    if (candidates.isEmpty) return const [];
+
+    final grouped = <String, List<TorrentSourceCandidate>>{};
+    final displayNames = <String, String>{};
+    for (final c in candidates) {
+      final key = c.subGroup.trim().toLowerCase();
+      grouped.putIfAbsent(key, () => []).add(c);
+      displayNames.putIfAbsent(key, () => c.subGroup);
+    }
+
+    final summaries = <BtSourceGroupSummary>[];
+    grouped.forEach((key, list) {
+      final covered = <int>{};
+      bool hasBatch = false;
+      bool isPriority = false;
+      int topScore = -1;
+      String sampleSubTag = '';
+
+      for (final c in list) {
+        if (c.isPriorityFansub) isPriority = true;
+        if (c.priorityScore > topScore) {
+          topScore = c.priorityScore;
+          sampleSubTag = c.subtitleTag;
+        }
+        if (c.isBatchPack) {
+          hasBatch = true;
+          if (c.episodeRangeStart != null && c.episodeRangeEnd != null) {
+            final start = c.episodeRangeStart!.clamp(1, 200);
+            final end = c.episodeRangeEnd!.clamp(1, 200);
+            for (int ep = start; ep <= end; ep++) {
+              covered.add(ep);
+            }
+          }
+        } else if (c.episodeNumber != null &&
+            c.episodeNumber! >= 1 &&
+            c.episodeNumber! <= 200) {
+          covered.add(c.episodeNumber!);
+        }
+      }
+
+      summaries.add(
+        BtSourceGroupSummary(
+          subGroup: displayNames[key] ?? key,
+          isPriorityFansub: isPriority,
+          itemCount: list.length,
+          coveredEpisodes: covered,
+          hasBatchPack: hasBatch,
+          topPriorityScore: topScore,
+          sampleSubtitleTag: sampleSubTag,
+        ),
+      );
+    });
+
+    summaries.sort((a, b) {
+      if (a.isPriorityFansub != b.isPriorityFansub) {
+        return a.isPriorityFansub ? -1 : 1;
+      }
+      final byScore = b.topPriorityScore.compareTo(a.topPriorityScore);
+      if (byScore != 0) return byScore;
+      final byCov = b.coveredEpisodes.length.compareTo(a.coveredEpisodes.length);
+      if (byCov != 0) return byCov;
+      return b.itemCount.compareTo(a.itemCount);
+    });
+    return summaries;
+  }
+
+  /// 在已锁定的固定字幕组内严格匹配目标集数；若该组未收录此集则返回 null（绝不静默跳组）
+  static TorrentSourceCandidate? pickBestFromLockedGroup(
+    List<TorrentSourceCandidate> candidates, {
+    required String lockedSubGroup,
+    required int episode,
+    String? preferredSubtitleTag,
+    String? preferredReleaseType,
+    String? preferredResolution,
+  }) {
+    final targetKey = lockedSubGroup.trim().toLowerCase();
+    final matches = candidates
+        .where(
+          (c) =>
+              c.subGroup.trim().toLowerCase() == targetKey &&
+              c.matchesEpisode(episode),
+        )
+        .toList();
+    if (matches.isEmpty) return null;
+
+    int score(TorrentSourceCandidate c) {
+      int s = c.priorityScore;
+      if (!c.isBatchPack && c.episodeNumber == episode) {
+        s += 300;
+      } else if (c.isBatchPack) {
+        s += 220;
+      }
+      if (preferredSubtitleTag != null &&
+          preferredSubtitleTag.isNotEmpty &&
+          c.subtitleTag == preferredSubtitleTag) {
+        s += 120;
+      }
+      if (preferredReleaseType != null &&
+          preferredReleaseType.isNotEmpty &&
+          c.releaseType == preferredReleaseType) {
+        s += 80;
+      }
+      if (preferredResolution != null &&
+          preferredResolution.isNotEmpty &&
+          c.resolution == preferredResolution) {
+        s += 40;
+      }
+      if (c.seeders != null && c.seeders! > 0) {
+        s += c.seeders!.clamp(0, 120) ~/ 3;
+      }
+      return s;
+    }
+
+    matches.sort((a, b) {
+      final byScore = score(b).compareTo(score(a));
+      if (byScore != 0) return byScore;
+      return b.sizeBytes.compareTo(a.sizeBytes);
+    });
+    return matches.first;
   }
 
   static String _dedupeKeyForCandidate(TorrentSourceCandidate item) {

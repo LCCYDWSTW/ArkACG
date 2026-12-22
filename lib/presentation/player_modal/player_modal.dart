@@ -94,6 +94,10 @@ class PlayerPageState extends State<PlayerPage> {
   String? _activeTorrHash;
   TorrServerStreamInfo? _activeTorrStreamInfo;
   TorrentSourceCandidate? _activeBtCandidate;
+  String? _lockedBtSubGroup;
+  String? _lockedBtSubtitleTag;
+  String? _lockedBtReleaseType;
+  String? _lockedBtResolution;
   bool _btOnlyCurrentEp = true;
   int _btChunkIndex = 0;
   TorrServerLiveStats? _liveStats;
@@ -456,6 +460,54 @@ class PlayerPageState extends State<PlayerPage> {
     return maxEp.clamp(1, 200);
   }
 
+  Future<void> _selectFixedBtGroup(String? subGroup) async {
+    if (subGroup == null || subGroup.trim().isEmpty) {
+      setState(() {
+        _lockedBtSubGroup = null;
+        _lockedBtSubtitleTag = null;
+        _lockedBtReleaseType = null;
+        _lockedBtResolution = null;
+        _pipelineStatus = '已取消固定片源，恢复全部字幕组优选';
+      });
+      widget.onShowToast('已取消固定片源');
+      return;
+    }
+
+    final key = subGroup.trim().toLowerCase();
+    final groupItems = _btCandidates
+        .where((c) => c.subGroup.trim().toLowerCase() == key)
+        .toList();
+    final pickedForCurrent = MagnetSourceResolver.pickBestFromLockedGroup(
+      _btCandidates,
+      lockedSubGroup: subGroup,
+      episode: _activeEp,
+    );
+    final seed = pickedForCurrent ??
+        (groupItems.isNotEmpty
+            ? (List<TorrentSourceCandidate>.from(groupItems)
+                  ..sort((a, b) => b.priorityScore.compareTo(a.priorityScore)))
+                .first
+            : null);
+
+    setState(() {
+      _lockedBtSubGroup = subGroup;
+      _lockedBtSubtitleTag = seed?.subtitleTag;
+      _lockedBtReleaseType = seed?.releaseType;
+      _lockedBtResolution = seed?.resolution;
+      _btOnlyCurrentEp = true;
+      _pipelineStatus = '已锁定固定片源：$subGroup（切集始终保持此字幕组）';
+    });
+    widget.onShowToast('已锁定固定片源：$subGroup');
+
+    if (pickedForCurrent != null &&
+        _activeBtCandidate?.subGroup.trim().toLowerCase() != key) {
+      await _playBtCandidate(
+        pickedForCurrent,
+        targetEpisodeOverride: _activeEp,
+      );
+    }
+  }
+
   Future<void> _switchBtEpisode(int ep, {bool autoPlay = true}) async {
     await _persistCurrentProgress();
     if (!mounted) return;
@@ -493,12 +545,47 @@ class PlayerPageState extends State<PlayerPage> {
       }
     }
 
-    // 2. 常规路径：若尚未拉取列表先检索；再按目标集数重排匹配并直接起播
+    // 2. 确保候选列表已拉取
     if (_btCandidates.isEmpty) {
       await _searchBtSources();
       if (!mounted) return;
     }
 
+    // 3. 固定片源锁定路径：仅在锁定的字幕组内切集，未收录时明确提示、绝不静默跳组
+    final lockedGroup = _lockedBtSubGroup;
+    if (lockedGroup != null && lockedGroup.isNotEmpty) {
+      final lockedPick = MagnetSourceResolver.pickBestFromLockedGroup(
+        _btCandidates,
+        lockedSubGroup: lockedGroup,
+        episode: ep,
+        preferredSubtitleTag: _lockedBtSubtitleTag,
+        preferredReleaseType: _lockedBtReleaseType,
+        preferredResolution: _lockedBtResolution,
+      );
+      if (lockedPick != null) {
+        if (autoPlay) {
+          await _playBtCandidate(lockedPick, targetEpisodeOverride: ep);
+        } else {
+          setState(() {
+            _btOnlyCurrentEp = true;
+            _pipelineStatus =
+                '固定片源「$lockedGroup」已定位 EP.${ep.toString().padLeft(2, '0')}';
+          });
+        }
+        return;
+      }
+
+      setState(() {
+        _pipelineStatus =
+            '固定片源「$lockedGroup」暂未收录 EP.${ep.toString().padLeft(2, '0')}（可点击「解锁」或切换其他字幕组）';
+      });
+      widget.onShowToast(
+        '「$lockedGroup」暂无 EP.${ep.toString().padLeft(2, '0')}',
+      );
+      return;
+    }
+
+    // 4. 未锁定时的默认优选路径：按目标集数重排匹配并直接起播
     final baseList = _releaseFilter == '全部'
         ? _btCandidates
         : _btCandidates.where((c) => c.releaseType == _releaseFilter).toList();
@@ -605,6 +692,11 @@ class PlayerPageState extends State<PlayerPage> {
           _activeTorrHash = streamInfo.hash;
           _activeTorrStreamInfo = streamInfo;
           _activeBtCandidate = c;
+          // 播放某条 BT 片源时自动锁定该字幕组及语言/画质偏好，后续切集始终沿用此固定片源
+          _lockedBtSubGroup = c.subGroup;
+          _lockedBtSubtitleTag = c.subtitleTag;
+          _lockedBtReleaseType = c.releaseType;
+          _lockedBtResolution = c.resolution;
           _isRealMedia = true;
           _pipelineStatus =
               'TorrServer 起流中 (${streamInfo.formattedSize})...';
@@ -817,6 +909,10 @@ class PlayerPageState extends State<PlayerPage> {
       _activeTorrHash = null;
       _activeTorrStreamInfo = null;
       _activeBtCandidate = null;
+      _lockedBtSubGroup = null;
+      _lockedBtSubtitleTag = null;
+      _lockedBtReleaseType = null;
+      _lockedBtResolution = null;
     }
     widget.onBack();
   }
@@ -2201,20 +2297,95 @@ class PlayerPageState extends State<PlayerPage> {
     final editionFiltered = _releaseFilter == '全部'
         ? _btCandidates
         : _btCandidates.where((c) => c.releaseType == _releaseFilter).toList();
+    final sourceGroups =
+        MagnetSourceResolver.summarizeSourceGroups(editionFiltered);
+    final lockedKey = _lockedBtSubGroup?.trim().toLowerCase();
+    final lockedSummary = lockedKey == null
+        ? null
+        : sourceGroups
+            .where((g) => g.subGroup.trim().toLowerCase() == lockedKey)
+            .firstOrNull;
+    final poolForDisplay = lockedKey != null
+        ? editionFiltered
+            .where((c) => c.subGroup.trim().toLowerCase() == lockedKey)
+            .toList()
+        : editionFiltered;
     final matchedCount =
-        editionFiltered.where((c) => c.matchesEpisode(_activeEp)).length;
-    final displayed = MagnetSourceResolver.rankAndFilterForEpisode(
-      editionFiltered,
-      episode: _activeEp,
-      preferredSubGroup: _activeBtCandidate?.subGroup,
-      onlyMatching: _btOnlyCurrentEp,
-    );
+        poolForDisplay.where((c) => c.matchesEpisode(_activeEp)).length;
+    final displayed = (lockedKey != null && _btOnlyCurrentEp && matchedCount == 0)
+        ? const <TorrentSourceCandidate>[]
+        : MagnetSourceResolver.rankAndFilterForEpisode(
+            poolForDisplay,
+            episode: _activeEp,
+            preferredSubGroup: _lockedBtSubGroup ?? _activeBtCandidate?.subGroup,
+            onlyMatching: _btOnlyCurrentEp,
+          );
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 1. 选集切换网格（置顶显眼，点击自动合集内秒切或按集起播）
-        Row(
+        // 0. 固定片源（字幕组线路锁）：选中后切集始终保持此固定片源，不跳组
+        if (sourceGroups.isNotEmpty) ...[
+          Row(
+            children: [
+              const Text(
+                '固定片源',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.textMain,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text(
+                _lockedBtSubGroup != null
+                    ? '已锁定，切集保持同一字幕组'
+                    : '选择字幕组后切集固定走此片源',
+                style: const TextStyle(
+                  fontSize: 11,
+                  color: RhodesPalette.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              _SmallPill(
+                label: '全部片源',
+                active: _lockedBtSubGroup == null,
+                onTap: () => _selectFixedBtGroup(null),
+              ),
+              ...sourceGroups.take(12).map((g) {
+                final isSelected =
+                    lockedKey != null &&
+                    g.subGroup.trim().toLowerCase() == lockedKey;
+                final covLabel = g.hasBatchPack
+                    ? '含合集'
+                    : '${g.coveredEpisodes.length}集';
+                return _SmallPill(
+                  label:
+                      '${g.isPriorityFansub ? '★ ' : ''}${g.subGroup} ($covLabel)',
+                  active: isSelected,
+                  onTap: () => _selectFixedBtGroup(
+                    isSelected ? null : g.subGroup,
+                  ),
+                );
+              }),
+            ],
+          ),
+          const SizedBox(height: 12),
+          const Divider(height: 1, color: RhodesPalette.hairline),
+          const SizedBox(height: 12),
+        ],
+
+        // 1. 选集切换网格（置顶显眼，点击自动合集内秒切或按固定片源起播）
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             Text(
               '选集切换 · 当前 EP.${_activeEp.toString().padLeft(2, '0')}',
@@ -2225,8 +2396,7 @@ class PlayerPageState extends State<PlayerPage> {
               ),
             ),
             if (_activeTorrStreamInfo != null &&
-                _activeTorrStreamInfo!.videoFiles.length > 1) ...[
-              const SizedBox(width: 8),
+                _activeTorrStreamInfo!.videoFiles.length > 1)
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
                 decoration: BoxDecoration(
@@ -2239,6 +2409,40 @@ class PlayerPageState extends State<PlayerPage> {
                     fontSize: 10,
                     fontWeight: FontWeight.w700,
                     color: RhodesPalette.accentCyanDark,
+                  ),
+                ),
+              ),
+            if (_lockedBtSubGroup != null) ...[
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                decoration: BoxDecoration(
+                  color: RhodesPalette.accentCyan.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: RhodesPalette.accentCyan.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Text(
+                  '已锁定：$_lockedBtSubGroup',
+                  style: const TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: RhodesPalette.accentCyanDark,
+                  ),
+                ),
+              ),
+              InkWell(
+                borderRadius: BorderRadius.circular(999),
+                onTap: () => _selectFixedBtGroup(null),
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  child: Text(
+                    '解锁',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: RhodesPalette.accentCyanDark,
+                    ),
                   ),
                 ),
               ),
@@ -2269,37 +2473,52 @@ class PlayerPageState extends State<PlayerPage> {
           children: List.generate(epEnd - epStart + 1, (i) {
             final ep = epStart + i;
             final active = ep == _activeEp;
-            return MouseRegion(
+            final coveredByActiveBatch = _activeTorrStreamInfo != null &&
+                _activeTorrStreamInfo!.videoFiles.any((f) => f.episodeNumber == ep);
+            final coveredByLocked = lockedSummary == null ||
+                coveredByActiveBatch ||
+                lockedSummary.coversEpisode(ep);
+            final btn = MouseRegion(
               cursor: SystemMouseCursors.click,
               child: GestureDetector(
                 onTap: () => _switchBtEpisode(ep, autoPlay: true),
-                child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 140),
-                  width: 48,
-                  height: 33,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    color: active
-                        ? RhodesPalette.accentCyan
-                        : const Color(0xFFF6F8FA),
-                    borderRadius: BorderRadius.circular(9),
-                    border: Border.all(
+                child: Opacity(
+                  opacity: coveredByLocked ? 1.0 : 0.45,
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 140),
+                    width: 48,
+                    height: 33,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
                       color: active
                           ? RhodesPalette.accentCyan
-                          : const Color(0xFFE2E8F0),
+                          : const Color(0xFFF6F8FA),
+                      borderRadius: BorderRadius.circular(9),
+                      border: Border.all(
+                        color: active
+                            ? RhodesPalette.accentCyan
+                            : const Color(0xFFE2E8F0),
+                      ),
                     ),
-                  ),
-                  child: Text(
-                    ep.toString().padLeft(2, '0'),
-                    style: RhodesPalette.mono(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: active ? Colors.white : RhodesPalette.textSecondary,
+                    child: Text(
+                      ep.toString().padLeft(2, '0'),
+                      style: RhodesPalette.mono(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color:
+                            active ? Colors.white : RhodesPalette.textSecondary,
+                      ),
                     ),
                   ),
                 ),
               ),
             );
+            return coveredByLocked
+                ? btn
+                : Tooltip(
+                    message: '「$_lockedBtSubGroup」暂未收录第 ${ep.toString().padLeft(2, '0')} 集',
+                    child: btn,
+                  );
           }),
         ),
 
@@ -2312,9 +2531,13 @@ class PlayerPageState extends State<PlayerPage> {
           Row(
             children: [
               Text(
-                _btOnlyCurrentEp && matchedCount > 0
-                    ? 'EP.${_activeEp.toString().padLeft(2, '0')} 匹配 $matchedCount 条（含合集）'
-                    : '全部 BT 候选 ${editionFiltered.length} 条（已按当前集置顶）',
+                _lockedBtSubGroup != null
+                    ? (_btOnlyCurrentEp
+                        ? '「$_lockedBtSubGroup」· EP.${_activeEp.toString().padLeft(2, '0')} 匹配 $matchedCount 条'
+                        : '「$_lockedBtSubGroup」共 ${poolForDisplay.length} 条')
+                    : (_btOnlyCurrentEp && matchedCount > 0
+                        ? 'EP.${_activeEp.toString().padLeft(2, '0')} 匹配 $matchedCount 条（含合集）'
+                        : '全部 BT 候选 ${editionFiltered.length} 条（已按当前集置顶）'),
                 style: const TextStyle(
                   fontSize: 11.5,
                   color: RhodesPalette.textMuted,
@@ -2350,17 +2573,40 @@ class PlayerPageState extends State<PlayerPage> {
             child: Column(
               children: [
                 Text(
-                  _isBusy
-                      ? '正在并发检索 Mikan / ACG.RIP / DMHY / Nyaa...'
-                      : (_btUsedQuery.isNotEmpty
-                          ? '关键词「$_btUsedQuery」暂未找到匹配的 BT 源'
-                          : '点击右上角「重新检索」拉取当集简中高清 BT 片源'),
+                  _lockedBtSubGroup != null && editionFiltered.isNotEmpty
+                      ? '固定片源「$_lockedBtSubGroup」暂未收录 EP.${_activeEp.toString().padLeft(2, '0')}'
+                      : (_isBusy
+                          ? '正在并发检索 Mikan / ACG.RIP / DMHY / Nyaa...'
+                          : (_btUsedQuery.isNotEmpty
+                              ? '关键词「$_btUsedQuery」暂未找到匹配的 BT 源'
+                              : '点击右上角「重新检索」拉取当集简中高清 BT 片源')),
                   textAlign: TextAlign.center,
                   style: const TextStyle(
                     fontSize: 12.5,
                     color: RhodesPalette.textMuted,
                   ),
                 ),
+                if (_lockedBtSubGroup != null && editionFiltered.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  OutlinedButton(
+                    style: OutlinedButton.styleFrom(
+                      backgroundColor: Colors.white,
+                      foregroundColor: RhodesPalette.accentCyanDark,
+                      side: BorderSide(
+                        color: RhodesPalette.accentCyan.withValues(alpha: 0.45),
+                      ),
+                      shape: const StadiumBorder(),
+                    ),
+                    onPressed: () => _selectFixedBtGroup(null),
+                    child: Text(
+                      '解锁并查看其他字幕组的 EP.${_activeEp.toString().padLeft(2, '0')}',
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           )

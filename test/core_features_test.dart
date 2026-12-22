@@ -909,5 +909,65 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(switched.streamUrl, contains('index=4&play'));
       expect(switched.videoFiles.length, 3);
     });
+
+    test('summarizes fixed fansub source groups and stays strictly locked across episode switches', () {
+      final neko1 = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 测试番 - 01 [1080p][简日双语].mkv',
+        link: 'magnet:?xt=urn:btih:neko1',
+        sizeBytes: 600 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 50,
+      );
+      final neko2Chs = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 测试番 - 02 [WEB-DL 1080p][简日双语].mkv',
+        link: 'magnet:?xt=urn:btih:neko2chs',
+        sizeBytes: 610 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 30,
+      );
+      final neko2Cht = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 测试番 - 02 [WEB-DL 1080p][繁日双语].mkv',
+        link: 'magnet:?xt=urn:btih:neko2cht',
+        sizeBytes: 610 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 80,
+      );
+      final other3 = MagnetSourceResolver.analyzeCandidate(
+        title: '[OtherSub] 测试番 - 03 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:other3',
+        sizeBytes: 550 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 120,
+      );
+      final list = [other3, neko2Cht, neko1, neko2Chs];
+
+      final groups = MagnetSourceResolver.summarizeSourceGroups(list);
+      expect(groups.length, 2);
+      expect(groups.first.subGroup, '喵萌奶茶屋');
+      expect(groups.first.isPriorityFansub, isTrue);
+      expect(groups.first.coveredEpisodes, {1, 2});
+      expect(groups.first.coversEpisode(2), isTrue);
+      expect(groups.first.coversEpisode(3), isFalse);
+
+      // 在已锁定「喵萌奶茶屋」且偏好「简日双语 + WEB-DL」时切到 EP.02，必须命中 neko2Chs（即使 neko2Cht 做种更高）
+      final pickedEp2 = MagnetSourceResolver.pickBestFromLockedGroup(
+        list,
+        lockedSubGroup: '喵萌奶茶屋',
+        episode: 2,
+        preferredSubtitleTag: '简日双语',
+        preferredReleaseType: 'WEB-DL',
+        preferredResolution: '1080p',
+      );
+      expect(pickedEp2, isNotNull);
+      expect(pickedEp2!.link, neko2Chs.link);
+
+      // 切到该固定字幕组未收录的 EP.03 时必须返回 null，绝不静默跳到 OtherSub
+      final pickedEp3 = MagnetSourceResolver.pickBestFromLockedGroup(
+        list,
+        lockedSubGroup: '喵萌奶茶屋',
+        episode: 3,
+      );
+      expect(pickedEp3, isNull);
+    });
   });
 }
