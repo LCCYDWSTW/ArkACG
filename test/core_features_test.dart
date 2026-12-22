@@ -1457,6 +1457,22 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         expect(loaded.heroAmbientBlurSigma, 18.5);
         expect(loaded.heroAmbientOpacity, 0.75);
         expect(loaded.favoriteWorkIds, ['bgm_42']);
+
+        // V3.6.2 更新表列数与实验性羽化融合卡片持久化及边界保护
+        final v362 = loaded.copyWith(
+          scheduleColumns: 9, // clamped to 8
+          seamlessFadeCardEnabled: true,
+          seamlessFadeHeightRatio: 0.50, // clamped to 0.35
+        );
+        expect(v362.scheduleColumns, 8);
+        expect(v362.seamlessFadeCardEnabled, isTrue);
+        expect(v362.seamlessFadeHeightRatio, closeTo(0.35, 0.001));
+
+        await db.saveSettings(v362);
+        final loadedV362 = await db.loadSettings();
+        expect(loadedV362.scheduleColumns, 8);
+        expect(loadedV362.seamlessFadeCardEnabled, isTrue);
+        expect(loadedV362.seamlessFadeHeightRatio, closeTo(0.35, 0.001));
       } finally {
         await db.close();
         if (dir.existsSync()) await dir.delete(recursive: true);

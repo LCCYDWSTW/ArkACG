@@ -865,6 +865,24 @@ class AppController extends ChangeNotifier {
     }
   }
 
+  /// 轻量实时更新更新表排版密度与实验性羽化融合卡片参数（拖动滑块零 IO 60fps 刷新，松手落库）
+  Future<void> updateScheduleAndCardLabSettings({
+    int? scheduleColumns,
+    bool? seamlessFadeCardEnabled,
+    double? seamlessFadeHeightRatio,
+    bool persist = true,
+  }) async {
+    _settings = _settings.copyWith(
+      scheduleColumns: scheduleColumns,
+      seamlessFadeCardEnabled: seamlessFadeCardEnabled,
+      seamlessFadeHeightRatio: seamlessFadeHeightRatio,
+    );
+    notifyListeners();
+    if (persist) {
+      await db.saveSettings(_settings);
+    }
+  }
+
   bool isWorkFavorited(String workId) =>
       _settings.favoriteWorkIds.contains(workId);
 

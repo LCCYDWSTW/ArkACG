@@ -377,6 +377,10 @@ class AppSettings {
   final bool heroAmbientBlurEnabled;
   final double heroAmbientBlurSigma; // 0.0 ~ 60.0, default 30.0
   final double heroAmbientOpacity; // 0.0 ~ 1.0, default 0.62 (背景通透度)
+  // V3.6.2 更新表列数偏好与实验性羽化融合卡片
+  final int scheduleColumns; // 5 | 6 | 7 | 8, default 6
+  final bool seamlessFadeCardEnabled;
+  final double seamlessFadeHeightRatio; // 0.10 ~ 0.35, default 0.22
   final List<String> favoriteWorkIds;
 
   const AppSettings({
@@ -394,6 +398,9 @@ class AppSettings {
     this.heroAmbientBlurEnabled = true,
     this.heroAmbientBlurSigma = 30.0,
     this.heroAmbientOpacity = 0.62,
+    this.scheduleColumns = 6,
+    this.seamlessFadeCardEnabled = false,
+    this.seamlessFadeHeightRatio = 0.22,
     this.favoriteWorkIds = const [],
   });
 
@@ -412,6 +419,9 @@ class AppSettings {
     bool? heroAmbientBlurEnabled,
     double? heroAmbientBlurSigma,
     double? heroAmbientOpacity,
+    int? scheduleColumns,
+    bool? seamlessFadeCardEnabled,
+    double? seamlessFadeHeightRatio,
     List<String>? favoriteWorkIds,
   }) {
     return AppSettings(
@@ -432,6 +442,13 @@ class AppSettings {
           (heroAmbientBlurSigma ?? this.heroAmbientBlurSigma).clamp(0.0, 60.0),
       heroAmbientOpacity:
           (heroAmbientOpacity ?? this.heroAmbientOpacity).clamp(0.0, 1.0),
+      scheduleColumns:
+          (scheduleColumns ?? this.scheduleColumns).clamp(5, 8).toInt(),
+      seamlessFadeCardEnabled:
+          seamlessFadeCardEnabled ?? this.seamlessFadeCardEnabled,
+      seamlessFadeHeightRatio:
+          (seamlessFadeHeightRatio ?? this.seamlessFadeHeightRatio)
+              .clamp(0.10, 0.35),
       favoriteWorkIds: favoriteWorkIds ?? this.favoriteWorkIds,
     );
   }
@@ -451,6 +468,9 @@ class AppSettings {
         'heroAmbientBlurEnabled': heroAmbientBlurEnabled,
         'heroAmbientBlurSigma': heroAmbientBlurSigma,
         'heroAmbientOpacity': heroAmbientOpacity,
+        'scheduleColumns': scheduleColumns,
+        'seamlessFadeCardEnabled': seamlessFadeCardEnabled,
+        'seamlessFadeHeightRatio': seamlessFadeHeightRatio,
         'favoriteWorkIds': favoriteWorkIds,
       };
 
@@ -478,6 +498,13 @@ class AppSettings {
         heroAmbientOpacity:
             ((json['heroAmbientOpacity'] as num?)?.toDouble() ?? 0.62)
                 .clamp(0.0, 1.0),
+        scheduleColumns:
+            ((json['scheduleColumns'] as num?)?.toInt() ?? 6).clamp(5, 8),
+        seamlessFadeCardEnabled:
+            json['seamlessFadeCardEnabled'] as bool? ?? false,
+        seamlessFadeHeightRatio:
+            ((json['seamlessFadeHeightRatio'] as num?)?.toDouble() ?? 0.22)
+                .clamp(0.10, 0.35),
         favoriteWorkIds: (json['favoriteWorkIds'] as List?)
                 ?.map((e) => e.toString())
                 .toList() ??

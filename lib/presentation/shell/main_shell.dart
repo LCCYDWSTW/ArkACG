@@ -332,12 +332,23 @@ class _MainShellState extends State<MainShell> {
                         ),
                       ),
 
-                      // SECTION 2: 更新表（季度下拉 + 周一～周日 + 5 列 3:4 竖版海报网格）
+                      // SECTION 2: V3.6.2 更新表（季度下拉 + 周一～周日 + 5/6/7/8 列密度切换 + 羽化融合卡片）
                       KeyedSubtree(
                         key: _scheduleKey,
                         child: ScheduleSection(
                           calendarItems: ctrl.calendarItems,
                           cacheManager: ctrl.cacheManager,
+                          preferredColumns: ctrl.settings.scheduleColumns,
+                          seamlessFadeCardEnabled:
+                              ctrl.settings.seamlessFadeCardEnabled,
+                          seamlessFadeHeightRatio:
+                              ctrl.settings.seamlessFadeHeightRatio,
+                          onChangeColumns: (cols) => unawaited(
+                            ctrl.updateScheduleAndCardLabSettings(
+                              scheduleColumns: cols,
+                              persist: true,
+                            ),
+                          ),
                           onLoadSeason: (season) =>
                               ctrl.loadSeasonSchedule(season),
                           onOpenPlayer: (item) => _openPlayerModal(item),
@@ -548,7 +559,9 @@ class _MainShellState extends State<MainShell> {
                                             ? Colors.white
                                             : RhodesPalette.textMain,
                                       ),
-                                      if (ctrl.settings.heroAmbientBlurEnabled &&
+                                      if ((ctrl.settings.heroAmbientBlurEnabled ||
+                                              ctrl.settings
+                                                  .seamlessFadeCardEnabled) &&
                                           !_showLabsPanel)
                                         Positioned(
                                           top: 6,
@@ -1190,6 +1203,155 @@ class _MainShellState extends State<MainShell> {
                                       ),
                                       child: Text(
                                         '重置默认参数',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w600,
+                                          color: RhodesPalette.accentCyanDark,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+
+                        // 实验项 #2：羽化融合番剧卡片（Seamless Fade Card）
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withValues(alpha: 0.90),
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: s.seamlessFadeCardEnabled
+                                  ? RhodesPalette.accentCyan
+                                      .withValues(alpha: 0.35)
+                                  : const Color(0xFFE5EAF0),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          '开启羽化融合番剧卡片',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w700,
+                                            color: RhodesPalette.textMain,
+                                          ),
+                                        ),
+                                        SizedBox(height: 2),
+                                        Text(
+                                          '更新表海报底部水彩渐变自然消融进纯白文字区',
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            color: RhodesPalette.textMuted,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  Transform.scale(
+                                    scale: 0.86,
+                                    child: Switch(
+                                      value: s.seamlessFadeCardEnabled,
+                                      activeThumbColor: Colors.white,
+                                      activeTrackColor:
+                                          RhodesPalette.accentCyan,
+                                      onChanged: (v) => ctrl
+                                          .updateScheduleAndCardLabSettings(
+                                        seamlessFadeCardEnabled: v,
+                                        persist: true,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (s.seamlessFadeCardEnabled) ...[
+                                const Padding(
+                                  padding: EdgeInsets.symmetric(vertical: 8),
+                                  child: Divider(
+                                    height: 1,
+                                    color: RhodesPalette.hairline,
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    const Text(
+                                      '羽化过渡高度',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: RhodesPalette.textSecondary,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '${(s.seamlessFadeHeightRatio * 100).round()}%',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3.2,
+                                    thumbShape: const RoundSliderThumbShape(
+                                      enabledThumbRadius: 6,
+                                    ),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                      overlayRadius: 12,
+                                    ),
+                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    inactiveTrackColor: const Color(0xFFD9E2EC),
+                                    thumbColor: RhodesPalette.accentCyan,
+                                  ),
+                                  child: Slider(
+                                    min: 0.10,
+                                    max: 0.35,
+                                    value: s.seamlessFadeHeightRatio
+                                        .clamp(0.10, 0.35),
+                                    onChanged: (v) =>
+                                        ctrl.updateScheduleAndCardLabSettings(
+                                      seamlessFadeHeightRatio: v,
+                                      persist: false,
+                                    ),
+                                    onChangeEnd: (v) =>
+                                        ctrl.updateScheduleAndCardLabSettings(
+                                      seamlessFadeHeightRatio: v,
+                                      persist: true,
+                                    ),
+                                  ),
+                                ),
+                                Align(
+                                  alignment: Alignment.centerRight,
+                                  child: InkWell(
+                                    borderRadius: BorderRadius.circular(999),
+                                    onTap: () =>
+                                        ctrl.updateScheduleAndCardLabSettings(
+                                      seamlessFadeCardEnabled: true,
+                                      seamlessFadeHeightRatio: 0.22,
+                                      persist: true,
+                                    ),
+                                    child: const Padding(
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: 8,
+                                        vertical: 3,
+                                      ),
+                                      child: Text(
+                                        '重置默认羽化',
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,

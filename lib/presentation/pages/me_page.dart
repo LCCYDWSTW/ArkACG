@@ -1260,6 +1260,77 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   ),
                                 ),
                               ],
+                              const Padding(
+                                padding: EdgeInsets.symmetric(vertical: 8),
+                                child: Divider(
+                                  height: 1,
+                                  color: RhodesPalette.hairline,
+                                ),
+                              ),
+                              Row(
+                                children: [
+                                  const Expanded(
+                                    child: Text(
+                                      '开启羽化融合番剧卡片',
+                                      style: TextStyle(
+                                        fontSize: 12.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                  Switch(
+                                    value:
+                                        ctrl.settings.seamlessFadeCardEnabled,
+                                    activeThumbColor: Colors.white,
+                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    onChanged: (v) =>
+                                        ctrl.updateScheduleAndCardLabSettings(
+                                      seamlessFadeCardEnabled: v,
+                                      persist: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (ctrl.settings.seamlessFadeCardEnabled) ...[
+                                Row(
+                                  children: [
+                                    const Text(
+                                      '羽化过渡高度',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: RhodesPalette.textSecondary,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '${(ctrl.settings.seamlessFadeHeightRatio * 100).round()}%',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Slider(
+                                  min: 0.10,
+                                  max: 0.35,
+                                  activeColor: RhodesPalette.accentCyan,
+                                  value: ctrl.settings.seamlessFadeHeightRatio
+                                      .clamp(0.10, 0.35),
+                                  onChanged: (v) =>
+                                      ctrl.updateScheduleAndCardLabSettings(
+                                    seamlessFadeHeightRatio: v,
+                                    persist: false,
+                                  ),
+                                  onChangeEnd: (v) =>
+                                      ctrl.updateScheduleAndCardLabSettings(
+                                    seamlessFadeHeightRatio: v,
+                                    persist: true,
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
                         ),
