@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:ui';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
@@ -19,14 +21,13 @@ import '../../domain/models/anime_models.dart';
 
 enum PlayerSourceMode { online, bt, local }
 
-/// V3 全窗铺满「上视频、下信息控制」独立播放页：
-/// - 取消居中圆角小弹窗与灰色遮罩，直接铺满整个应用窗口（零外边距）
-/// - 顶部 48px 一体化无边框顶栏：罗德岛风「← 返回」胶囊 + 简中标题 + 真实显卡/硬解状态（未播放显示 RTX 4060 · 待命）+ 窗口按钮
-/// - 上方：宽幅 16:9 影院主播放区（含音量、倍速、上/下一集、真全屏纯黑影院模式 ESC 退出）
-/// - 下方（平滑纵向滚动）：
-///   1. 标题 + 三大片源模式切换（在线纯净源[默认] | 高清 BT(TorrServer) | 本地直读）+ 加载本地视频
-///   2. 宽幅选集网格（每行 10–14 集，超长自动区间折叠）+ Kazumi 规则/线路选择 或 BT 字幕组列表
-///   3. 字幕工具栏（外挂 ASS/SRT + OpenCC 一键繁转简 + sub-delay 微调 + 多音轨）与实时状态日志条
+/// V3.1 精修独立播放页（16:9 圆角视频卡片 + 上下同宽模块化双栏布局）：
+/// - 52px 罗德岛磨砂顶栏：左「← 返回 + 标题 + 硬件徽章」| 中 Expanded 拖动区 | 右严格贴边的 `- □ ×`
+/// - 全页延续罗德岛浅灰画布（零全宽纯黑侧边），统一居中 `stageWidth` 保证上下左右 100% 笔直对齐
+/// - 上方：严格 16:9 圆角悬浮视频卡片 + 自动淡出深色毛玻璃底栏 HUD + 纯黑真全屏影院模式（ESC 优先退出）
+/// - 下方：
+///   1. 紧凑抬头条（标题/评分/元信息 + 分段控制器 `在线纯净源 | 高清 BT | 本地直读`）
+///   2. 65% / 35% 响应式双栏卡片（左：片源与选集主卡；右：字幕与播控四段工具卡；< 840px 自动竖排）
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
@@ -64,12 +65,15 @@ class PlayerPageState extends State<PlayerPage> {
   bool _cinemaMode = false;
   bool _isRealMedia = false;
 
-  // Player controls state
+  // Player controls & auto-fade HUD state
   double _volume = 100.0;
   bool _muted = false;
   double _playbackRate = 1.0;
+  bool _hudVisible = true;
+  Timer? _hudHideTimer;
+  bool _isDropHovering = false;
 
-  // Pipeline status & error (never silent!)
+  // Pipeline status & error (never silent)
   String _pipelineStatus = '准备就绪';
   String? _pipelineError;
   bool _isBusy = false;
@@ -130,7 +134,6 @@ class PlayerPageState extends State<PlayerPage> {
     _activeEp = widget.item.lastEpisodeNumber;
     _t2sEnabled = widget.controller.settings.defaultT2sEnabled;
 
-    // 默认首选「在线纯净源」；若用户从本地直读进入则切至「本地直读」
     _sourceMode = widget.initialVideoPath != null
         ? PlayerSourceMode.local
         : PlayerSourceMode.online;
@@ -163,6 +166,20 @@ class PlayerPageState extends State<PlayerPage> {
     if (mounted) setState(() {});
   }
 
+  void _bumpHudVisibility() {
+    if (!_hudVisible) {
+      setState(() => _hudVisible = true);
+    }
+    _hudHideTimer?.cancel();
+    if (_isRealMedia && _realPlaying) {
+      _hudHideTimer = Timer(const Duration(seconds: 3), () {
+        if (mounted && _isRealMedia && _realPlaying) {
+          setState(() => _hudVisible = false);
+        }
+      });
+    }
+  }
+
   void _bindMpvStreams() {
     final player = widget.controller.mpvService.player;
     _playingSub = player.stream.playing.listen((v) {
@@ -171,6 +188,12 @@ class PlayerPageState extends State<PlayerPage> {
           _realPlaying = v;
           if (v) _pipelineError = null;
         });
+        if (v) {
+          _bumpHudVisibility();
+        } else {
+          _hudHideTimer?.cancel();
+          if (!_hudVisible) setState(() => _hudVisible = true);
+        }
       }
     });
     _bufferingSub = player.stream.buffering.listen((b) {
@@ -202,15 +225,13 @@ class PlayerPageState extends State<PlayerPage> {
       return;
     }
 
-    // 1. 若已有本地绑定文件且处于本地模式，直接播放；否则默认优先在线纯净源
     if (_sourceMode == PlayerSourceMode.online) {
       final rules = widget.controller.enabledKazumiRules;
       if (rules.isNotEmpty) {
         await _loadOnlineRuleAt(0);
       } else {
         setState(() {
-          _pipelineStatus =
-              '尚未导入 Kazumi 在线规则：可点击下方「导入在线规则」，或切换至「高清 BT / 本地直读」';
+          _pipelineStatus = '等待导入 Kazumi 规则，或切换至高清 BT / 本地直读';
         });
       }
     }
@@ -245,7 +266,7 @@ class PlayerPageState extends State<PlayerPage> {
       _selectedChunkIndex = 0;
       _isBusy = true;
       _pipelineError = null;
-      _pipelineStatus = '正在在线规则「${rule.name}」中搜索「${widget.item.work.title}」...';
+      _pipelineStatus = '正在规则「${rule.name}」中检索...';
     });
 
     try {
@@ -261,7 +282,7 @@ class PlayerPageState extends State<PlayerPage> {
       if (hits.isEmpty) {
         setState(() {
           _isBusy = false;
-          _pipelineStatus = '规则「${rule.name}」未搜到该番剧，可切换其他规则或高清 BT 源';
+          _pipelineStatus = '规则「${rule.name}」未搜到该番剧，可换规则或切高清 BT';
         });
         return;
       }
@@ -269,8 +290,7 @@ class PlayerPageState extends State<PlayerPage> {
       setState(() {
         _onlineHits = hits;
         _selectedHitIndex = 0;
-        _pipelineStatus =
-            '已命中「${hits.first.title}」（共 ${hits.length} 项），正在拉取线路与选集...';
+        _pipelineStatus = '已命中「${hits.first.title}」，正在解析线路与选集...';
       });
 
       await _loadRoadsForHit(rule, hits.first);
@@ -279,7 +299,7 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {
           _isBusy = false;
           _pipelineError = '规则「${rule.name}」搜索失败：$e';
-          _pipelineStatus = '在线规则检索失败，可点击切换下一条规则';
+          _pipelineStatus = '在线检索失败，可切换其他规则';
         });
       }
     }
@@ -289,7 +309,7 @@ class PlayerPageState extends State<PlayerPage> {
     setState(() {
       _isBusy = true;
       _pipelineError = null;
-      _pipelineStatus = '正在解析「${hit.title}」的播放线路与选集...';
+      _pipelineStatus = '正在解析「${hit.title}」的线路与选集...';
     });
     try {
       final roads = await widget.controller.fetchOnlineRoads(
@@ -303,15 +323,15 @@ class PlayerPageState extends State<PlayerPage> {
         _selectedChunkIndex = 0;
         _isBusy = false;
         _pipelineStatus = roads.isEmpty
-            ? '未从该详情页解析出选集（可在规则管理中检查 chapterRoads XPath）'
-            : '已解析 ${roads.length} 条线路，共 ${roads.first.chapters.length} 集，点击任意集数即可后台嗅探起播';
+            ? '未解析出选集，请检查规则 chapterRoads XPath'
+            : '已就绪 · ${roads.length} 条线路，共 ${roads.first.chapters.length} 集';
       });
     } catch (e) {
       if (mounted) {
         setState(() {
           _isBusy = false;
           _pipelineError = '拉取选集失败：$e';
-          _pipelineStatus = '拉取详情页失败';
+          _pipelineStatus = '详情页解析失败';
         });
       }
     }
@@ -329,7 +349,7 @@ class PlayerPageState extends State<PlayerPage> {
       _isBusy = true;
       _pipelineError = null;
       _pipelineStatus =
-          '正在准备第 ${chapter.index.toString().padLeft(2, '0')} 集「${chapter.title}」...';
+          '正在后台嗅探第 ${chapter.index.toString().padLeft(2, '0')} 集...';
     });
 
     try {
@@ -355,7 +375,7 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {
           _isRealMedia = true;
           _pipelineStatus =
-              '已捕获纯净视频流 (${sniffed.elapsedMs}ms)，MPV (RTX 4060) 正在起播...';
+              '已捕获纯净流 (${sniffed.elapsedMs}ms)，MPV 正在起播...';
         });
       }
 
@@ -370,8 +390,7 @@ class PlayerPageState extends State<PlayerPage> {
       if (mounted) {
         setState(() {
           _isBusy = false;
-          _pipelineStatus =
-              '在线纯净源播放中 · ${rule.name} · ${chapter.title}（已销毁后台嗅探器释放内存）';
+          _pipelineStatus = '在线纯净源 · ${rule.name} · ${chapter.title}';
         });
       }
     } catch (e) {
@@ -379,14 +398,13 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {
           _isBusy = false;
           _pipelineError = '第 ${chapter.index} 集嗅探/起播失败：$e';
-          _pipelineStatus = '当前线路未能捕获纯净视频流，可点击「切下一线路/规则」重试';
+          _pipelineStatus = '嗅探失败，可点击切换下一线路/规则';
         });
       }
     }
   }
 
   Future<void> _switchToNextOnlineRoute() async {
-    // 优先切换同一规则下的下一条线路
     if (_onlineRoads.length > 1 &&
         _selectedRoadIndex + 1 < _onlineRoads.length) {
       setState(() {
@@ -397,14 +415,13 @@ class PlayerPageState extends State<PlayerPage> {
       });
       return;
     }
-    // 否则切换下一条启用的 Kazumi 规则
     final rules = widget.controller.enabledKazumiRules;
     if (rules.length > 1) {
       final nextIdx = (_selectedRuleIndex + 1) % rules.length;
       await _loadOnlineRuleAt(nextIdx);
       return;
     }
-    widget.onShowToast('暂无更多可用线路，可切换至高清 BT 源或导入更多规则');
+    widget.onShowToast('暂无更多可用线路，可切换高清 BT 或导入更多规则');
   }
 
   // ==================== MODE 2: BT TORRSERVER ====================
@@ -414,7 +431,7 @@ class PlayerPageState extends State<PlayerPage> {
     setState(() {
       _isBusy = true;
       _pipelineError = null;
-      _pipelineStatus = '正在跨 Mikan / ACG.RIP / DMHY 检索高清简中 BT 片源...';
+      _pipelineStatus = '正在检索高清简中 BT 磁力源...';
     });
     try {
       final res = await widget.controller.searchTorrentSources(
@@ -430,8 +447,8 @@ class PlayerPageState extends State<PlayerPage> {
           _btUsedQuery = res.usedQuery;
           _isBusy = false;
           _pipelineStatus = res.candidates.isEmpty
-              ? '关键词「${res.usedQuery}」未找到 BT 源（可在「我」检查代理）'
-              : '已找到 ${res.candidates.length} 条高清 BT 源（关键词「${res.usedQuery}」），点击即播';
+              ? '关键词「${res.usedQuery}」未找到 BT 源'
+              : '已找到 ${res.candidates.length} 条 BT 源（${res.usedQuery}）';
         });
       }
     } catch (e) {
@@ -449,7 +466,7 @@ class PlayerPageState extends State<PlayerPage> {
     setState(() {
       _isBusy = true;
       _pipelineError = null;
-      _pipelineStatus = '正在连接本机 127.0.0.1 TorrServer...';
+      _pipelineStatus = '正在连接 127.0.0.1 TorrServer...';
     });
     try {
       if (_activeTorrHash != null) {
@@ -471,7 +488,7 @@ class PlayerPageState extends State<PlayerPage> {
           _activeTorrHash = streamInfo.hash;
           _isRealMedia = true;
           _pipelineStatus =
-              'TorrServer 127.0.0.1:${streamInfo.boundPort} 起流中 (${streamInfo.formattedSize})...';
+              'TorrServer 起流中 (${streamInfo.formattedSize})...';
         });
       }
 
@@ -485,7 +502,7 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {
           _isBusy = false;
           _pipelineStatus =
-              'BT 流式播放中 · ${c.subGroup} [${c.subtitleTag}] (${streamInfo.formattedSize})';
+              'BT 流式播放 · ${c.subGroup} [${c.subtitleTag}]';
         });
       }
     } catch (e) {
@@ -493,7 +510,7 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {
           _isBusy = false;
           _pipelineError = 'TorrServer 起流失败：$e';
-          _pipelineStatus = 'BT 流式播放失败，可尝试切换其他发布组或在线纯净源';
+          _pipelineStatus = 'BT 起流失败，可切换其他字幕组';
         });
       }
     }
@@ -509,7 +526,7 @@ class PlayerPageState extends State<PlayerPage> {
     setState(() {
       _sourceMode = PlayerSourceMode.local;
       _pipelineError = null;
-      _pipelineStatus = '正在本地原画直出：${p.basename(filePath)}';
+      _pipelineStatus = '本地原画直出：${p.basename(filePath)}';
     });
 
     await widget.controller.mpvService.openMedia(
@@ -532,8 +549,32 @@ class PlayerPageState extends State<PlayerPage> {
     if (mounted) {
       setState(() {
         _isRealMedia = true;
-        _pipelineStatus = '本地原画直出中 · ${p.basename(filePath)}';
+        _pipelineStatus = '本地直读 · ${p.basename(filePath)}';
       });
+    }
+  }
+
+  Future<void> _handleDroppedLocalFiles(List<XFile> files) async {
+    for (final f in files) {
+      final ext = p.extension(f.path).toLowerCase();
+      if (['.ass', '.ssa', '.srt', '.vtt'].contains(ext)) {
+        widget.controller.setAttachedLocalSubtitle(f.path);
+        if (_isRealMedia) {
+          await widget.controller.mpvService.loadExternalSubtitle(
+            f.path,
+            applyT2s: _t2sEnabled,
+          );
+          setState(() => _selectedSubKey = 'ext:${f.path}');
+          await widget.controller.refreshCacheStats();
+        }
+        widget.onShowToast('已挂载拖入字幕：${p.basename(f.path)}');
+      } else if (['.mkv', '.mp4', '.webm', '.m4v', '.mov', '.ts', '.m2ts']
+          .contains(ext)) {
+        await widget.controller.ingestLocalVideoFile(f.path);
+        await _loadSavedSubtitlesAndLocalStreams();
+        await _openLocalMedia(f.path);
+        widget.onShowToast('已加载本地原画：${p.basename(f.path)}');
+      }
     }
   }
 
@@ -631,6 +672,7 @@ class PlayerPageState extends State<PlayerPage> {
   Future<void> _toggleCinemaMode([bool? force]) async {
     final next = force ?? !_cinemaMode;
     setState(() => _cinemaMode = next);
+    _bumpHudVisibility();
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       try {
         final win = WindowManager.instance.getCurrent();
@@ -654,6 +696,18 @@ class PlayerPageState extends State<PlayerPage> {
     widget.onBack();
   }
 
+  void _switchSourceMode(PlayerSourceMode mode) {
+    if (_sourceMode == mode) return;
+    setState(() => _sourceMode = mode);
+    if (mode == PlayerSourceMode.online &&
+        _onlineRoads.isEmpty &&
+        widget.controller.enabledKazumiRules.isNotEmpty) {
+      _loadOnlineRuleAt(_selectedRuleIndex);
+    } else if (mode == PlayerSourceMode.bt && _btCandidates.isEmpty) {
+      _searchBtSources();
+    }
+  }
+
   String _fmt(int sec) {
     final s = sec < 0 ? 0 : sec;
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
@@ -665,9 +719,28 @@ class PlayerPageState extends State<PlayerPage> {
     return raw.isNotEmpty ? raw : 'GPU';
   }
 
+  String _currentSubtitleLabel() {
+    if (_selectedSubKey == 'off') return '已关闭字幕';
+    if (_selectedSubKey != null && _selectedSubKey!.startsWith('ext:')) {
+      return p.basename(_selectedSubKey!.substring(4));
+    }
+    if (widget.controller.attachedLocalSubPath != null) {
+      return p.basename(widget.controller.attachedLocalSubPath!);
+    }
+    if (_selectedSubKey != null && _selectedSubKey!.startsWith('emb:')) {
+      final id = _selectedSubKey!.substring(4);
+      final found = _tracks.subtitle.where((e) => e.id == id).firstOrNull;
+      if (found != null) {
+        return '内封 · ${found.title ?? found.language ?? found.id}';
+      }
+    }
+    return '自动匹配内封字幕';
+  }
+
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerUpdated);
+    _hudHideTimer?.cancel();
     _persistTimer?.cancel();
     _statsTimer?.cancel();
     _playingSub?.cancel();
@@ -687,13 +760,11 @@ class PlayerPageState extends State<PlayerPage> {
           ? telemetry.activeRendererGpu
           : widget.controller.gpuInfo.preferredAdapter,
     );
-    // 严格修正显卡状态：未开播显示“RTX 4060 · 待命”，开播后显示真实 hwdec
     final gpuStatusBadge = '$gpuShort · ${telemetry.hwdecCurrent}';
-
     final curSec = _realPos.inSeconds;
     final durSec = _realDur.inSeconds.clamp(1, 360000);
 
-    // 1. 真全屏纯黑影院模式（零浅色边栏，ESC 退出）
+    // 1. 真全屏纯黑影院模式（ESC 优先退出）
     if (_cinemaMode) {
       return Material(
         color: RhodesPalette.cinemaBackdrop,
@@ -706,7 +777,7 @@ class PlayerPageState extends State<PlayerPage> {
                 child: _buildVideoViewport(
                   curSec: curSec,
                   durSec: durSec,
-                  gpuStatusBadge: gpuStatusBadge,
+                  inCinemaMode: true,
                 ),
               ),
             ),
@@ -714,47 +785,58 @@ class PlayerPageState extends State<PlayerPage> {
               top: 16,
               left: 20,
               right: 20,
-              child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 6,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.14),
+              child: AnimatedOpacity(
+                opacity: (!_isRealMedia || !_realPlaying || _hudVisible)
+                    ? 1.0
+                    : 0.0,
+                duration: const Duration(milliseconds: 220),
+                child: IgnorePointer(
+                  ignoring: _isRealMedia && _realPlaying && !_hudVisible,
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: Text(
+                          '${widget.item.work.title} · EP.${_activeEp.toString().padLeft(2, '0')} · $gpuStatusBadge',
+                          style: RhodesPalette.mono(
+                            fontSize: 12,
+                            color: Colors.white.withValues(alpha: 0.92),
+                          ),
+                        ),
                       ),
-                    ),
-                    child: Text(
-                      '${widget.item.work.title} · EP.${_activeEp.toString().padLeft(2, '0')} · $gpuStatusBadge',
-                      style: RhodesPalette.mono(
-                        fontSize: 12,
-                        color: Colors.white.withValues(alpha: 0.92),
+                      OutlinedButton.icon(
+                        style: OutlinedButton.styleFrom(
+                          backgroundColor:
+                              RhodesPalette.accentCyan.withValues(alpha: 0.18),
+                          foregroundColor: RhodesPalette.accentCyan,
+                          side: BorderSide(
+                            color:
+                                RhodesPalette.accentCyan.withValues(alpha: 0.5),
+                          ),
+                          shape: const StadiumBorder(),
+                        ),
+                        onPressed: () => _toggleCinemaMode(false),
+                        icon:
+                            const Icon(Icons.fullscreen_exit_rounded, size: 16),
+                        label: const Text(
+                          '退出纯黑影院 (ESC)',
+                          style: TextStyle(fontSize: 12),
+                        ),
                       ),
-                    ),
+                    ],
                   ),
-                  OutlinedButton.icon(
-                    style: OutlinedButton.styleFrom(
-                      backgroundColor:
-                          RhodesPalette.accentCyan.withValues(alpha: 0.18),
-                      foregroundColor: RhodesPalette.accentCyan,
-                      side: BorderSide(
-                        color: RhodesPalette.accentCyan.withValues(alpha: 0.5),
-                      ),
-                      shape: const StadiumBorder(),
-                    ),
-                    onPressed: () => _toggleCinemaMode(false),
-                    icon: const Icon(Icons.fullscreen_exit_rounded, size: 16),
-                    label: const Text(
-                      '退出全屏暗黑影院 (ESC)',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ],
+                ),
               ),
             ),
           ],
@@ -762,198 +844,692 @@ class PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    final screenH = MediaQuery.sizeOf(context).height;
-    // 上方宽幅 16:9 播放区高度：保证视觉绝对主角，同时首屏露出下方标题/模式条边缘
-    final stageHeight = math.max(380.0, math.min(screenH - 175.0, 680.0));
-
+    // 2. 常规播放页：全页统一罗德岛冷浅灰画布 + 严格对齐的 16:9 卡片与下方双栏
     return Material(
       color: RhodesPalette.bgCanvas,
       child: RhodesGlobalCanvas(
         child: Column(
           children: [
-            // ==================== 顶部 48px 一体化无边框播放顶栏 ====================
-            FrostedGlassBox(
-              blur: 22,
-              borderRadius: BorderRadius.zero,
-              showHorizontalBorder: false,
-              color: const Color(0xD4F8FAFC),
-              borderColor: const Color(0xEBFFFFFF),
-              boxShadow: const [
-                BoxShadow(
-                  color: Color(0x0D1C242B),
-                  blurRadius: 16,
-                  offset: Offset(0, 2),
+            // ==================== 52px 罗德岛磨砂顶栏（窗口钮严格贴右） ====================
+            _buildTopBar(gpuStatusBadge),
+
+            // ==================== 居中同宽主内容流（上下 100% 笔直对齐） ====================
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final viewportW = constraints.maxWidth;
+                  final viewportH = constraints.maxHeight;
+                  final maxVideoH = (viewportH * 0.64).clamp(360.0, 680.0);
+                  final availableW = math.max(320.0, viewportW - 64.0);
+                  final stageWidth = math.min(
+                    availableW,
+                    math.min(1220.0, maxVideoH * 16.0 / 9.0),
+                  );
+                  final isCompact = stageWidth < 840;
+
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(0, 18, 0, 44),
+                    child: Center(
+                      child: SizedBox(
+                        width: stageWidth,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            // 1. 严格 16:9 圆角悬浮视频卡片（零外部黑边）
+                            _buildRoundedVideoCard(
+                              curSec: curSec,
+                              durSec: durSec,
+                            ),
+                            const SizedBox(height: 16),
+
+                            // 2. 第一行：紧凑番剧抬头条 + 分段片源控制器
+                            _buildCompactHeaderCard(isCompact: isCompact),
+                            const SizedBox(height: 16),
+
+                            // 3. 第二行：左 65% 片源与选集 / 右 35% 字幕与播控（< 840px 自动堆叠）
+                            if (isCompact) ...[
+                              _buildLeftSourceAndEpisodesCard(),
+                              const SizedBox(height: 16),
+                              _buildRightSubtitleAndControlCard(
+                                telemetrySpec: telemetry.videoSpecSummary,
+                                gpuStatusBadge: gpuStatusBadge,
+                              ),
+                            ] else
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Expanded(
+                                    flex: 65,
+                                    child: _buildLeftSourceAndEpisodesCard(),
+                                  ),
+                                  const SizedBox(width: 16),
+                                  Expanded(
+                                    flex: 35,
+                                    child: _buildRightSubtitleAndControlCard(
+                                      telemetrySpec: telemetry.videoSpecSummary,
+                                      gpuStatusBadge: gpuStatusBadge,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==================== 1. 52PX TOP BAR (STRICT RIGHT WINDOW CONTROLS) ====================
+
+  Widget _buildTopBar(String gpuStatusBadge) {
+    return FrostedGlassBox(
+      blur: 22,
+      borderRadius: BorderRadius.zero,
+      showHorizontalBorder: false,
+      color: const Color(0xD8F8FAFC),
+      borderColor: const Color(0xEBFFFFFF),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x0D1C242B),
+          blurRadius: 14,
+          offset: Offset(0, 2),
+        ),
+      ],
+      child: SizedBox(
+        height: 52,
+        child: Padding(
+          padding: const EdgeInsets.only(left: 18, right: 12),
+          child: Row(
+            children: [
+              // 左侧：← 返回 胶囊
+              MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: _handleBack,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 6,
+                    ),
+                    decoration: BoxDecoration(
+                      color: RhodesPalette.accentCyan,
+                      borderRadius: BorderRadius.circular(999),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x2818C8C4),
+                          blurRadius: 8,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          Icons.arrow_back_rounded,
+                          size: 15,
+                          color: Colors.white,
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          '返回',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 14),
+
+              // 标题 · EP.XX（使用非 Flex 的 ConstrainedBox，绝不抢占中间 Expanded 拖动区）
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 360),
+                child: Text(
+                  '${widget.item.work.title}  ·  EP.${_activeEp.toString().padLeft(2, '0')}',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
+                    color: RhodesPalette.textMain,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 10),
+
+              // 硬件状态小徽章
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                decoration: BoxDecoration(
+                  color: RhodesPalette.accentCyan.withValues(alpha: 0.13),
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: RhodesPalette.accentCyan.withValues(alpha: 0.28),
+                  ),
+                ),
+                child: Text(
+                  gpuStatusBadge,
+                  style: RhodesPalette.mono(
+                    fontSize: 10.5,
+                    fontWeight: FontWeight.w700,
+                    color: RhodesPalette.accentCyanDark,
+                  ),
+                ),
+              ),
+
+              // 中间：唯一 Expanded 吃满全部剩余空白用于拖动窗口，保证右侧按钮严格贴边
+              const Expanded(
+                child: DragToMoveArea(
+                  child: SizedBox.expand(),
+                ),
+              ),
+
+              // 最右侧：最小化 / 最大化 / 关闭严格靠右边缘对齐
+              if (Platform.isWindows ||
+                  Platform.isLinux ||
+                  Platform.isMacOS) ...[
+                _TopBarWinBtn(
+                  icon: Icons.remove_rounded,
+                  tooltip: '最小化',
+                  onTap: widget.onMinimizeWindow,
+                ),
+                const SizedBox(width: 3),
+                _TopBarWinBtn(
+                  icon: widget.isWindowMaximized
+                      ? Icons.filter_none_rounded
+                      : Icons.crop_square_rounded,
+                  iconSize: widget.isWindowMaximized ? 13 : 14,
+                  tooltip: widget.isWindowMaximized ? '还原' : '最大化',
+                  onTap: widget.onToggleMaximizeWindow,
+                ),
+                const SizedBox(width: 3),
+                _TopBarWinBtn(
+                  icon: Icons.close_rounded,
+                  tooltip: '关闭并自动清理缓存',
+                  isClose: true,
+                  onTap: widget.onCloseApp,
                 ),
               ],
-              child: SizedBox(
-                height: 48,
-                child: Padding(
-                  padding: const EdgeInsets.only(left: 16, right: 12),
-                  child: Row(
-                    children: [
-                      // 罗德岛风「← 返回」胶囊
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: _handleBack,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 14,
-                              vertical: 6,
-                            ),
-                            decoration: BoxDecoration(
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  // ==================== 2. STRICT 16:9 ROUNDED VIDEO CARD ====================
+
+  Widget _buildRoundedVideoCard({
+    required int curSec,
+    required int durSec,
+  }) {
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.78),
+          width: 1,
+        ),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x221C242B),
+            blurRadius: 28,
+            offset: Offset(0, 12),
+          ),
+          BoxShadow(
+            color: Color(0x0D1C242B),
+            blurRadius: 8,
+            offset: Offset(0, 2),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(17),
+        child: AspectRatio(
+          aspectRatio: 16 / 9,
+          child: _buildVideoViewport(
+            curSec: curSec,
+            durSec: durSec,
+            inCinemaMode: false,
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildVideoViewport({
+    required int curSec,
+    required int durSec,
+    required bool inCinemaMode,
+  }) {
+    final work = widget.item.work;
+    final showHud = !_isRealMedia || !_realPlaying || _hudVisible;
+
+    return MouseRegion(
+      onEnter: (_) => _bumpHudVisibility(),
+      onHover: (_) => _bumpHudVisibility(),
+      child: Container(
+        color: const Color(0xFF0A0E16),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 视频层 / 待播高清封面铺满
+            if (_isRealMedia)
+              GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () {
+                  widget.controller.mpvService.player.playOrPause();
+                  _bumpHudVisibility();
+                },
+                onDoubleTap: () => _toggleCinemaMode(!_cinemaMode),
+                child: Video(
+                  controller: widget.controller.mpvService.videoController,
+                  controls: NoVideoControls,
+                  fill: Colors.black,
+                ),
+              )
+            else ...[
+              if (work.hasLandscapeBanner || work.hasPoster)
+                Positioned.fill(
+                  child: RhodesCachedImage(
+                    url: work.hasLandscapeBanner
+                        ? work.bannerUrl
+                        : work.posterUrl,
+                    cacheManager: widget.controller.cacheManager,
+                    fit: BoxFit.cover,
+                    alignment: const Alignment(0, -0.2),
+                  ),
+                ),
+              // 克制深色渐变遮罩，让居中极简待播信息清晰高级
+              Positioned.fill(
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topCenter,
+                      end: Alignment.bottomCenter,
+                      colors: [
+                        const Color(0xFF0A0F18).withValues(alpha: 0.45),
+                        const Color(0xFF0A0F18).withValues(alpha: 0.58),
+                        const Color(0xFF0A0F18).withValues(alpha: 0.72),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+              // 极简居中待播遮罩（不堆砌文字）
+              Center(
+                child: _isBusy
+                    ? Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(
+                            width: 34,
+                            height: 34,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.8,
                               color: RhodesPalette.accentCyan,
-                              borderRadius: BorderRadius.circular(999),
-                              boxShadow: const [
-                                BoxShadow(
-                                  color: Color(0x2818C8C4),
-                                  blurRadius: 8,
-                                  offset: Offset(0, 2),
-                                ),
-                              ],
                             ),
-                            child: const Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  Icons.arrow_back_rounded,
-                                  size: 15,
-                                  color: Colors.white,
+                          ),
+                          const SizedBox(height: 14),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 32),
+                            child: Text(
+                              _pipelineStatus,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w500,
+                              ),
+                            ),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: _handleCenterIdleAction,
+                              child: Container(
+                                width: 64,
+                                height: 64,
+                                decoration: BoxDecoration(
+                                  color: RhodesPalette.accentCyan
+                                      .withValues(alpha: 0.92),
+                                  shape: BoxShape.circle,
+                                  boxShadow: [
+                                    BoxShadow(
+                                      color: RhodesPalette.accentCyan
+                                          .withValues(alpha: 0.42),
+                                      blurRadius: 24,
+                                      offset: const Offset(0, 6),
+                                    ),
+                                  ],
                                 ),
-                                SizedBox(width: 5),
+                                child: const Icon(
+                                  Icons.play_arrow_rounded,
+                                  color: Colors.white,
+                                  size: 36,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 14),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 36),
+                            child: Text(
+                              work.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: 0.3,
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 40),
+                            child: Text(
+                              _pipelineStatus,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: Colors.white.withValues(alpha: 0.78),
+                                fontSize: 12.5,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ],
+
+            // 贴合卡片底部的半透明深色毛玻璃悬浮播控条（播放时鼠标静置 3 秒自动淡出）
+            Positioned(
+              left: inCinemaMode ? 24 : 14,
+              right: inCinemaMode ? 24 : 14,
+              bottom: inCinemaMode ? 20 : 12,
+              child: AnimatedOpacity(
+                opacity: showHud ? 1.0 : 0.0,
+                duration: const Duration(milliseconds: 220),
+                child: IgnorePointer(
+                  ignoring: !showHud,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(14),
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                        decoration: BoxDecoration(
+                          color: const Color(0xB80E1520),
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                        ),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            // 进度条行
+                            Row(
+                              children: [
                                 Text(
-                                  '返回',
-                                  style: TextStyle(
-                                    fontSize: 12.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
+                                  _fmt(curSec),
+                                  style: RhodesPalette.mono(
+                                    fontSize: 11,
+                                    color: Colors.white.withValues(alpha: 0.9),
+                                  ),
+                                ),
+                                Expanded(
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      trackHeight: 3.5,
+                                      thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 5.5,
+                                      ),
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                        overlayRadius: 11,
+                                      ),
+                                      activeTrackColor:
+                                          RhodesPalette.accentCyan,
+                                      inactiveTrackColor:
+                                          Colors.white.withValues(alpha: 0.24),
+                                      thumbColor: RhodesPalette.accentCyan,
+                                    ),
+                                    child: Slider(
+                                      min: 0,
+                                      max: durSec.toDouble(),
+                                      value: curSec.clamp(0, durSec).toDouble(),
+                                      onChanged: (v) {
+                                        _bumpHudVisibility();
+                                        if (_isRealMedia) {
+                                          widget.controller.mpvService.player
+                                              .seek(
+                                            Duration(seconds: v.round()),
+                                          );
+                                        }
+                                      },
+                                      onChangeEnd: (_) =>
+                                          _persistCurrentProgress(),
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  _fmt(durSec),
+                                  style: RhodesPalette.mono(
+                                    fontSize: 11,
+                                    color: Colors.white.withValues(alpha: 0.9),
                                   ),
                                 ),
                               ],
                             ),
-                          ),
+
+                            // 播控按钮行
+                            Row(
+                              children: [
+                                _HudIconBtn(
+                                  icon: Icons.skip_previous_rounded,
+                                  tooltip: '上一集',
+                                  onTap: () => _stepEpisode(-1),
+                                ),
+                                const SizedBox(width: 6),
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      _bumpHudVisibility();
+                                      if (_isRealMedia) {
+                                        widget.controller.mpvService.player
+                                            .playOrPause();
+                                      } else {
+                                        _handleCenterIdleAction();
+                                      }
+                                    },
+                                    child: Container(
+                                      width: 30,
+                                      height: 30,
+                                      decoration: const BoxDecoration(
+                                        color: RhodesPalette.accentCyan,
+                                        shape: BoxShape.circle,
+                                      ),
+                                      child: Icon(
+                                        _realPlaying
+                                            ? Icons.pause_rounded
+                                            : Icons.play_arrow_rounded,
+                                        color: Colors.white,
+                                        size: 19,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                                _HudIconBtn(
+                                  icon: Icons.skip_next_rounded,
+                                  tooltip: '下一集',
+                                  onTap: () => _stepEpisode(1),
+                                ),
+                                const SizedBox(width: 12),
+
+                                // 音量
+                                _HudIconBtn(
+                                  icon: _muted || _volume == 0
+                                      ? Icons.volume_off_rounded
+                                      : Icons.volume_up_rounded,
+                                  tooltip: '静音切换',
+                                  onTap: () {
+                                    setState(() => _muted = !_muted);
+                                    widget.controller.mpvService
+                                        .setVolume(_muted ? 0 : _volume);
+                                  },
+                                ),
+                                SizedBox(
+                                  width: 82,
+                                  child: SliderTheme(
+                                    data: SliderTheme.of(context).copyWith(
+                                      trackHeight: 2.5,
+                                      thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 4.5,
+                                      ),
+                                      overlayShape:
+                                          const RoundSliderOverlayShape(
+                                        overlayRadius: 9,
+                                      ),
+                                      activeTrackColor:
+                                          RhodesPalette.accentCyan,
+                                      inactiveTrackColor:
+                                          Colors.white.withValues(alpha: 0.24),
+                                      thumbColor: Colors.white,
+                                    ),
+                                    child: Slider(
+                                      min: 0,
+                                      max: 100,
+                                      value: _muted ? 0 : _volume,
+                                      onChanged: (v) {
+                                        _bumpHudVisibility();
+                                        setState(() {
+                                          _volume = v;
+                                          _muted = v == 0;
+                                        });
+                                        widget.controller.mpvService
+                                            .setVolume(v);
+                                      },
+                                    ),
+                                  ),
+                                ),
+                                const Spacer(),
+
+                                // 倍速
+                                PopupMenuButton<double>(
+                                  tooltip: '播放倍速',
+                                  onSelected: (rate) {
+                                    setState(() => _playbackRate = rate);
+                                    widget.controller.mpvService.setRate(rate);
+                                  },
+                                  itemBuilder: (_) =>
+                                      const [0.75, 1.0, 1.25, 1.5, 2.0]
+                                          .map(
+                                            (r) => PopupMenuItem<double>(
+                                              value: r,
+                                              child: Text('${r}x'),
+                                            ),
+                                          )
+                                          .toList(),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.14),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      '${_playbackRate}x',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+
+                                // 纯黑全屏影院模式按钮
+                                MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    onTap: () =>
+                                        _toggleCinemaMode(!_cinemaMode),
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 11,
+                                        vertical: 4.5,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: RhodesPalette.accentCyan
+                                            .withValues(alpha: 0.22),
+                                        borderRadius:
+                                            BorderRadius.circular(999),
+                                        border: Border.all(
+                                          color: RhodesPalette.accentCyan
+                                              .withValues(alpha: 0.52),
+                                        ),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(
+                                            _cinemaMode
+                                                ? Icons.fullscreen_exit_rounded
+                                                : Icons.fullscreen_rounded,
+                                            size: 15,
+                                            color: RhodesPalette.accentCyan,
+                                          ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            _cinemaMode ? '退出影院' : '纯黑全屏',
+                                            style: const TextStyle(
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w600,
+                                              color: Colors.white,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ],
                         ),
                       ),
-                      const SizedBox(width: 14),
-
-                      // 番剧简中标题 + 集数
-                      Flexible(
-                        child: Text(
-                          '${widget.item.work.title}  ·  EP.${_activeEp.toString().padLeft(2, '0')}',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-
-                      // 显卡与硬解状态徽标（未播放：RTX 4060 · 待命）
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 10,
-                          vertical: 3,
-                        ),
-                        decoration: BoxDecoration(
-                          color:
-                              RhodesPalette.accentCyan.withValues(alpha: 0.14),
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Text(
-                          gpuStatusBadge,
-                          style: RhodesPalette.mono(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: RhodesPalette.accentCyanDark,
-                          ),
-                        ),
-                      ),
-
-                      // 中间可拖动区域
-                      const Expanded(
-                        child: DragToMoveArea(child: SizedBox(height: 48)),
-                      ),
-
-                      // 窗口控制按钮
-                      if (Platform.isWindows ||
-                          Platform.isLinux ||
-                          Platform.isMacOS) ...[
-                        _TopBarWinBtn(
-                          icon: Icons.remove_rounded,
-                          tooltip: '最小化',
-                          onTap: widget.onMinimizeWindow,
-                        ),
-                        const SizedBox(width: 3),
-                        _TopBarWinBtn(
-                          icon: widget.isWindowMaximized
-                              ? Icons.filter_none_rounded
-                              : Icons.crop_square_rounded,
-                          iconSize: widget.isWindowMaximized ? 13 : 14,
-                          tooltip: widget.isWindowMaximized ? '还原' : '最大化',
-                          onTap: widget.onToggleMaximizeWindow,
-                        ),
-                        const SizedBox(width: 3),
-                        _TopBarWinBtn(
-                          icon: Icons.close_rounded,
-                          tooltip: '关闭并自动清理缓存',
-                          isClose: true,
-                          onTap: widget.onCloseApp,
-                        ),
-                      ],
-                    ],
+                    ),
                   ),
-                ),
-              ),
-            ),
-
-            // ==================== 主体：上宽幅 16:9 播放区 + 下可滚动信息控制区 ====================
-            Expanded(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.only(bottom: 48),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 1. 上方：全宽影院级 16:9 主播放区（视觉绝对主角）
-                    Container(
-                      height: stageHeight,
-                      color: const Color(0xFF06090F),
-                      alignment: Alignment.center,
-                      child: AspectRatio(
-                        aspectRatio: 16 / 9,
-                        child: _buildVideoViewport(
-                          curSec: curSec,
-                          durSec: durSec,
-                          gpuStatusBadge: gpuStatusBadge,
-                        ),
-                      ),
-                    ),
-
-                    // 2. 下方：横向罗德岛毛玻璃信息与控制卡片区
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(28, 20, 28, 0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // (1) 标题与三大片源模式切换条
-                          _buildHeaderAndModeCard(),
-                          const SizedBox(height: 16),
-
-                          // (2) 选集网格与片源/线路选择区
-                          _buildSourceAndEpisodesCard(),
-                          const SizedBox(height: 16),
-
-                          // (3) 字幕工具栏与实时状态日志条
-                          _buildSubtitleAndTelemetryCard(
-                            telemetrySpec: telemetry.videoSpecSummary,
-                            gpuStatusBadge: gpuStatusBadge,
-                          ),
-                        ],
-                      ),
-                    ),
-                  ],
                 ),
               ),
             ),
@@ -963,576 +1539,335 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  // ==================== VIDEO VIEWPORT + COMPLETE HUD ====================
+  /// 点击居中大播放钮的智能行为
+  void _handleCenterIdleAction() {
+    if (_sourceMode == PlayerSourceMode.online) {
+      if (widget.controller.enabledKazumiRules.isEmpty) {
+        widget.onOpenRuleManager();
+        return;
+      }
+      if (_onlineRoads.isNotEmpty) {
+        final chapters = _onlineRoads[_selectedRoadIndex].chapters;
+        if (chapters.isNotEmpty) {
+          final target =
+              chapters.where((c) => c.index == _activeEp).firstOrNull ??
+                  chapters.first;
+          _playOnlineChapter(target);
+          return;
+        }
+      }
+      _loadOnlineRuleAt(_selectedRuleIndex);
+    } else if (_sourceMode == PlayerSourceMode.bt) {
+      if (_btCandidates.isNotEmpty) {
+        _playBtCandidate(_btCandidates.first);
+      } else {
+        _searchBtSources();
+      }
+    } else {
+      if (_localStreams.isNotEmpty) {
+        _openLocalMedia(_localStreams.first.uri);
+      } else {
+        _pickLocalVideo();
+      }
+    }
+  }
 
-  Widget _buildVideoViewport({
-    required int curSec,
-    required int durSec,
-    required String gpuStatusBadge,
-  }) {
+  // ==================== 3. ROW 1: COMPACT HEADER & SEGMENTED CONTROL ====================
+
+  Widget _buildCompactHeaderCard({required bool isCompact}) {
     final work = widget.item.work;
-    return Container(
-      color: const Color(0xFF06090F),
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          if (_isRealMedia)
-            Video(
-              controller: widget.controller.mpvService.videoController,
-              controls: NoVideoControls,
-              fill: Colors.black,
-            )
-          else ...[
-            if (work.hasPoster || work.hasLandscapeBanner)
-              Opacity(
-                opacity: 0.28,
-                child: RhodesCachedImage(
-                  url: work.hasLandscapeBanner ? work.bannerUrl : work.posterUrl,
-                  cacheManager: widget.controller.cacheManager,
-                  fit: BoxFit.cover,
+
+    final infoCol = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Flexible(
+              child: Text(
+                work.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 20,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.textMain,
+                  height: 1.2,
                 ),
               ),
-            Center(
-              child: _isBusy
-                  ? Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        const CircularProgressIndicator(
-                          color: RhodesPalette.accentCyan,
-                        ),
-                        const SizedBox(height: 14),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 28),
-                          child: Text(
-                            _pipelineStatus,
-                            textAlign: TextAlign.center,
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 13.5,
-                            ),
-                          ),
-                        ),
-                      ],
-                    )
-                  : Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Text(
-                          work.title,
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 22,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 32),
-                          child: Text(
-                            _pipelineStatus,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              color: Colors.white.withValues(alpha: 0.82),
-                              fontSize: 12.5,
-                            ),
-                          ),
-                        ),
-                        const SizedBox(height: 18),
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 8,
-                          alignment: WrapAlignment.center,
-                          children: [
-                            if (_sourceMode == PlayerSourceMode.online &&
-                                widget.controller.enabledKazumiRules.isEmpty)
-                              ElevatedButton.icon(
-                                style: ElevatedButton.styleFrom(
-                                  backgroundColor: RhodesPalette.accentCyan,
-                                  foregroundColor: Colors.white,
-                                  shape: const StadiumBorder(),
-                                ),
-                                onPressed: widget.onOpenRuleManager,
-                                icon: const Icon(
-                                  Icons.extension_outlined,
-                                  size: 16,
-                                ),
-                                label: const Text('导入 Kazumi 在线规则'),
-                              ),
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.white,
-                                side: BorderSide(
-                                  color: Colors.white.withValues(alpha: 0.42),
-                                ),
-                                shape: const StadiumBorder(),
-                              ),
-                              onPressed: () {
-                                setState(
-                                  () => _sourceMode = PlayerSourceMode.bt,
-                                );
-                                _searchBtSources();
-                              },
-                              icon: const Icon(Icons.bolt_rounded, size: 16),
-                              label: const Text('检索高清 BT 源'),
-                            ),
-                            OutlinedButton.icon(
-                              style: OutlinedButton.styleFrom(
-                                foregroundColor: Colors.white,
-                                side: BorderSide(
-                                  color: Colors.white.withValues(alpha: 0.42),
-                                ),
-                                shape: const StadiumBorder(),
-                              ),
-                              onPressed: _pickLocalVideo,
-                              icon: const Icon(
-                                Icons.folder_open_rounded,
-                                size: 16,
-                              ),
-                              label: const Text('加载本地视频'),
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+            ),
+            const SizedBox(width: 10),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
+              decoration: BoxDecoration(
+                color: RhodesPalette.accentGold.withValues(alpha: 0.16),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                '★ ${work.score}',
+                style: RhodesPalette.mono(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.accentAmber,
+                ),
+              ),
             ),
           ],
-
-          // Bottom Playback HUD Bar
-          Positioned(
-            left: 0,
-            right: 0,
-            bottom: 0,
-            child: Container(
-              padding: const EdgeInsets.fromLTRB(16, 26, 16, 10),
-              decoration: const BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.bottomCenter,
-                  end: Alignment.topCenter,
-                  colors: [
-                    Color(0xE0000000),
-                    Color(0x73000000),
-                    Colors.transparent,
-                  ],
-                ),
-              ),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  // Progress slider row
-                  Row(
-                    children: [
-                      Text(
-                        _fmt(curSec),
-                        style: RhodesPalette.mono(
-                          fontSize: 11,
-                          color: Colors.white.withValues(alpha: 0.9),
-                        ),
-                      ),
-                      Expanded(
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 4,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 6,
-                            ),
-                            overlayShape: const RoundSliderOverlayShape(
-                              overlayRadius: 12,
-                            ),
-                            activeTrackColor: RhodesPalette.accentCyan,
-                            inactiveTrackColor:
-                                Colors.white.withValues(alpha: 0.28),
-                            thumbColor: RhodesPalette.accentCyan,
-                          ),
-                          child: Slider(
-                            min: 0,
-                            max: durSec.toDouble(),
-                            value: curSec.clamp(0, durSec).toDouble(),
-                            onChanged: (v) {
-                              if (_isRealMedia) {
-                                widget.controller.mpvService.player
-                                    .seek(Duration(seconds: v.round()));
-                              }
-                            },
-                            onChangeEnd: (_) => _persistCurrentProgress(),
-                          ),
-                        ),
-                      ),
-                      Text(
-                        _fmt(durSec),
-                        style: RhodesPalette.mono(
-                          fontSize: 11,
-                          color: Colors.white.withValues(alpha: 0.9),
-                        ),
-                      ),
-                    ],
-                  ),
-
-                  // Bottom buttons row: Play/Pause, Prev/Next, Volume, Speed, Fullscreen Cinema
-                  Row(
-                    children: [
-                      _HudIconBtn(
-                        icon: Icons.skip_previous_rounded,
-                        tooltip: '上一集',
-                        onTap: () => _stepEpisode(-1),
-                      ),
-                      const SizedBox(width: 6),
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: () {
-                            if (_isRealMedia) {
-                              widget.controller.mpvService.player.playOrPause();
-                            }
-                          },
-                          child: Container(
-                            width: 32,
-                            height: 32,
-                            decoration: const BoxDecoration(
-                              color: RhodesPalette.accentCyan,
-                              shape: BoxShape.circle,
-                            ),
-                            child: Icon(
-                              _realPlaying
-                                  ? Icons.pause_rounded
-                                  : Icons.play_arrow_rounded,
-                              color: Colors.white,
-                              size: 20,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      _HudIconBtn(
-                        icon: Icons.skip_next_rounded,
-                        tooltip: '下一集',
-                        onTap: () => _stepEpisode(1),
-                      ),
-                      const SizedBox(width: 14),
-
-                      // Volume mute + slider
-                      _HudIconBtn(
-                        icon: _muted || _volume == 0
-                            ? Icons.volume_off_rounded
-                            : Icons.volume_up_rounded,
-                        tooltip: '静音切换',
-                        onTap: () {
-                          setState(() => _muted = !_muted);
-                          widget.controller.mpvService
-                              .setVolume(_muted ? 0 : _volume);
-                        },
-                      ),
-                      SizedBox(
-                        width: 86,
-                        child: SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 3,
-                            thumbShape: const RoundSliderThumbShape(
-                              enabledThumbRadius: 5,
-                            ),
-                            activeTrackColor: RhodesPalette.accentCyan,
-                            inactiveTrackColor:
-                                Colors.white.withValues(alpha: 0.25),
-                            thumbColor: Colors.white,
-                          ),
-                          child: Slider(
-                            min: 0,
-                            max: 100,
-                            value: _muted ? 0 : _volume,
-                            onChanged: (v) {
-                              setState(() {
-                                _volume = v;
-                                _muted = v == 0;
-                              });
-                              widget.controller.mpvService.setVolume(v);
-                            },
-                          ),
-                        ),
-                      ),
-                      const Spacer(),
-
-                      // Playback Speed selector
-                      PopupMenuButton<double>(
-                        tooltip: '播放倍速',
-                        onSelected: (rate) {
-                          setState(() => _playbackRate = rate);
-                          widget.controller.mpvService.setRate(rate);
-                        },
-                        itemBuilder: (_) => const [0.75, 1.0, 1.25, 1.5, 2.0]
-                            .map(
-                              (r) => PopupMenuItem<double>(
-                                value: r,
-                                child: Text('${r}x'),
-                              ),
-                            )
-                            .toList(),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '${_playbackRate}x',
-                            style: RhodesPalette.mono(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-
-                      // Fullscreen Dark Cinema button
-                      MouseRegion(
-                        cursor: SystemMouseCursors.click,
-                        child: GestureDetector(
-                          onTap: () => _toggleCinemaMode(!_cinemaMode),
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 12,
-                              vertical: 5,
-                            ),
-                            decoration: BoxDecoration(
-                              color: RhodesPalette.accentCyan
-                                  .withValues(alpha: 0.22),
-                              borderRadius: BorderRadius.circular(999),
-                              border: Border.all(
-                                color: RhodesPalette.accentCyan
-                                    .withValues(alpha: 0.55),
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Icon(
-                                  _cinemaMode
-                                      ? Icons.fullscreen_exit_rounded
-                                      : Icons.fullscreen_rounded,
-                                  size: 16,
-                                  color: RhodesPalette.accentCyan,
-                                ),
-                                const SizedBox(width: 4),
-                                Text(
-                                  _cinemaMode ? '退出影院' : '纯黑全屏',
-                                  style: const TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          [
+            if (work.originalTitle.isNotEmpty) work.originalTitle,
+            if (work.year > 0) '${work.year}年',
+            '全${work.totalEpisodes}集',
+          ].join(' · '),
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            fontSize: 12,
+            color: RhodesPalette.textMuted,
           ),
-        ],
-      ),
+        ),
+      ],
+    );
+
+    final segmented = _SourceSegmentedControl(
+      activeMode: _sourceMode,
+      onChanged: _switchSourceMode,
+    );
+
+    return _PlayerSurfaceCard(
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+      child: isCompact
+          ? Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                infoCol,
+                const SizedBox(height: 12),
+                segmented,
+              ],
+            )
+          : Row(
+              children: [
+                Expanded(child: infoCol),
+                const SizedBox(width: 18),
+                segmented,
+              ],
+            ),
     );
   }
 
-  // ==================== BELOW VIDEO CARD 1: TITLE & 3-MODE SWITCHER ====================
+  // ==================== 4. ROW 2 LEFT (65%): SOURCE & EPISODES CARD ====================
 
-  Widget _buildHeaderAndModeCard() {
-    final work = widget.item.work;
-    return FrostedGlassBox(
-      blur: 22,
-      borderRadius: BorderRadius.circular(18),
-      color: const Color(0xCCFFFFFF),
-      padding: const EdgeInsets.symmetric(horizontal: 22, vertical: 16),
-      child: Wrap(
-        alignment: WrapAlignment.spaceBetween,
-        crossAxisAlignment: WrapCrossAlignment.center,
-        runSpacing: 12,
-        spacing: 16,
+  Widget _buildLeftSourceAndEpisodesCard() {
+    final modeTitle = switch (_sourceMode) {
+      PlayerSourceMode.online => '选集与线路',
+      PlayerSourceMode.bt => '高清 BT 片源',
+      PlayerSourceMode.local => '本地直读',
+    };
+
+    return _PlayerSurfaceCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Left: Title & original title
-          ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: 520),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Flexible(
-                      child: Text(
-                        work.title,
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: FontWeight.w700,
-                          color: RhodesPalette.textMain,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 10),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 2,
-                      ),
-                      decoration: BoxDecoration(
-                        color: RhodesPalette.accentGold.withValues(alpha: 0.16),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        '★ ${work.score}',
-                        style: RhodesPalette.mono(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                          color: RhodesPalette.accentAmber,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                if (work.originalTitle.isNotEmpty) ...[
-                  const SizedBox(height: 3),
-                  Text(
-                    '${work.originalTitle} · ${work.year}年 · 全${work.totalEpisodes}集',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: RhodesPalette.textMuted,
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-
-          // Right: 3-Mode Source Switcher Pills + Quick Local File Button
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          // 顶部标题栏 + 右侧模式专属操作区
+          Row(
             children: [
-              _ModePill(
-                label: '在线纯净源（默认）',
-                active: _sourceMode == PlayerSourceMode.online,
-                onTap: () {
-                  setState(() => _sourceMode = PlayerSourceMode.online);
-                  if (_onlineRoads.isEmpty &&
-                      widget.controller.enabledKazumiRules.isNotEmpty) {
-                    _loadOnlineRuleAt(_selectedRuleIndex);
-                  }
-                },
-              ),
-              _ModePill(
-                label: '高清 BT（TorrServer）',
-                active: _sourceMode == PlayerSourceMode.bt,
-                onTap: () {
-                  setState(() => _sourceMode = PlayerSourceMode.bt);
-                  if (_btCandidates.isEmpty) {
-                    _searchBtSources();
-                  }
-                },
-              ),
-              _ModePill(
-                label: '本地直读',
-                active: _sourceMode == PlayerSourceMode.local,
-                onTap: () =>
-                    setState(() => _sourceMode = PlayerSourceMode.local),
-              ),
-              const SizedBox(width: 4),
-              OutlinedButton.icon(
-                style: OutlinedButton.styleFrom(
-                  backgroundColor: Colors.white,
-                  foregroundColor: RhodesPalette.textMain,
-                  shape: const StadiumBorder(),
-                  side: BorderSide(color: Colors.black.withValues(alpha: 0.10)),
-                ),
-                onPressed: _pickLocalVideo,
-                icon: const Icon(
-                  Icons.upload_file_rounded,
-                  size: 15,
+              Container(
+                width: 4,
+                height: 16,
+                decoration: BoxDecoration(
                   color: RhodesPalette.accentCyan,
+                  borderRadius: BorderRadius.circular(2),
                 ),
-                label: const Text(
-                  '加载本地视频',
-                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(width: 9),
+              Text(
+                modeTitle,
+                style: const TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.textMain,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: _buildLeftCardHeaderActions(),
                 ),
               ),
             ],
           ),
+          const SizedBox(height: 14),
+          const Divider(height: 1, color: RhodesPalette.hairline),
+          const SizedBox(height: 16),
+
+          // 模式内容体
+          switch (_sourceMode) {
+            PlayerSourceMode.online => _buildOnlineModeBody(),
+            PlayerSourceMode.bt => _buildBtModeBody(),
+            PlayerSourceMode.local => _buildLocalModeBody(),
+          },
         ],
       ),
     );
   }
 
-  // ==================== BELOW VIDEO CARD 2: EPISODES & ROUTES ====================
-
-  Widget _buildSourceAndEpisodesCard() {
-    return FrostedGlassBox(
-      blur: 22,
-      borderRadius: BorderRadius.circular(18),
-      color: const Color(0xC7FFFFFF),
-      padding: const EdgeInsets.all(20),
-      child: switch (_sourceMode) {
-        PlayerSourceMode.online => _buildOnlineRulesAndEpisodes(),
-        PlayerSourceMode.bt => _buildBtSourcesAndEpisodes(),
-        PlayerSourceMode.local => _buildLocalFilesPane(),
-      },
-    );
+  Widget _buildLeftCardHeaderActions() {
+    switch (_sourceMode) {
+      case PlayerSourceMode.online:
+        return Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          children: [
+            if (widget.controller.enabledKazumiRules.isNotEmpty)
+              _CompactActionBtn(
+                label: '切下一线路',
+                icon: Icons.swap_horiz_rounded,
+                onTap: _switchToNextOnlineRoute,
+              ),
+            _CompactActionBtn(
+              label: '管理 / 导入规则',
+              icon: Icons.tune_rounded,
+              highlight: widget.controller.enabledKazumiRules.isEmpty,
+              onTap: widget.onOpenRuleManager,
+            ),
+          ],
+        );
+      case PlayerSourceMode.bt:
+        return Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            ...['全部', 'BD 原画', 'WEB-DL'].map(
+              (ed) => _SmallPill(
+                label: ed,
+                active: ed == _releaseFilter,
+                onTap: () => setState(() => _releaseFilter = ed),
+              ),
+            ),
+            _CompactActionBtn(
+              label: _isBusy ? '检索中...' : '重新检索',
+              icon: Icons.refresh_rounded,
+              onTap: _searchBtSources,
+            ),
+          ],
+        );
+      case PlayerSourceMode.local:
+        return Text(
+          'MKV / MP4 / WebM 原画直出',
+          style: RhodesPalette.mono(
+            fontSize: 11,
+            color: RhodesPalette.textMuted,
+          ),
+        );
+    }
   }
 
-  Widget _buildOnlineRulesAndEpisodes() {
+  Widget _buildOnlineModeBody() {
     final rules = widget.controller.enabledKazumiRules;
+
+    // 精致居中空状态引导（不拉成长条）
     if (rules.isEmpty) {
-      return Row(
-        children: [
-          const Icon(
-            Icons.extension_outlined,
-            size: 28,
-            color: RhodesPalette.accentCyan,
-          ),
-          const SizedBox(width: 14),
-          const Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
+      return Container(
+        padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 34),
+        decoration: BoxDecoration(
+          color: const Color(0xFFF6F8FA),
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: const Color(0xFFE5EAF0)),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 52,
+              height: 52,
+              decoration: BoxDecoration(
+                color: RhodesPalette.accentCyan.withValues(alpha: 0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                Icons.extension_outlined,
+                size: 26,
+                color: RhodesPalette.accentCyanDark,
+              ),
+            ),
+            const SizedBox(height: 14),
+            const Text(
+              '尚未导入在线纯净源规则（Kazumi JSON）',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w700,
+                color: RhodesPalette.textMain,
+              ),
+            ),
+            const SizedBox(height: 6),
+            const Text(
+              '导入你的 Kazumi JSON 规则后，点选任意集数即可后台隐藏 WebView2 无感嗅探纯净直链并直出 RTX 4060 MPV 播放。',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12,
+                color: RhodesPalette.textMuted,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 18),
+            Wrap(
+              spacing: 10,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
               children: [
-                Text(
-                  '尚未导入在线纯净源规则（Kazumi JSON）',
-                  style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w700,
-                    color: RhodesPalette.textMain,
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: RhodesPalette.accentCyan,
+                    foregroundColor: Colors.white,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 18,
+                      vertical: 11,
+                    ),
+                    shape: const StadiumBorder(),
+                  ),
+                  onPressed: widget.onOpenRuleManager,
+                  icon: const Icon(Icons.add_circle_outline_rounded, size: 16),
+                  label: const Text(
+                    '导入 Kazumi 规则',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                   ),
                 ),
-                SizedBox(height: 3),
-                Text(
-                  '导入你自己的 Kazumi JSON 规则后，点选任意集数将通过后台隐藏 WebView2 无感嗅探纯净视频流并移交 RTX 4060 MPV 播放。',
-                  style: TextStyle(
-                    fontSize: 12,
-                    color: RhodesPalette.textMuted,
+                OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    backgroundColor: Colors.white,
+                    foregroundColor: RhodesPalette.textMain,
+                    side: const BorderSide(color: Color(0xFFD6DEE7)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 11,
+                    ),
+                    shape: const StadiumBorder(),
+                  ),
+                  onPressed: () => _switchSourceMode(PlayerSourceMode.bt),
+                  icon: const Icon(
+                    Icons.bolt_rounded,
+                    size: 16,
+                    color: RhodesPalette.accentCyanDark,
+                  ),
+                  label: const Text(
+                    '先试高清 BT',
+                    style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
                   ),
                 ),
               ],
             ),
-          ),
-          const SizedBox(width: 14),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: RhodesPalette.accentCyan,
-              foregroundColor: Colors.white,
-              elevation: 0,
-              shape: const StadiumBorder(),
-            ),
-            onPressed: widget.onOpenRuleManager,
-            icon: const Icon(Icons.add_circle_outline_rounded, size: 16),
-            label: const Text('管理 / 导入规则'),
-          ),
-        ],
+          ],
+        ),
       );
     }
 
@@ -1542,7 +1877,6 @@ class PlayerPageState extends State<PlayerPage> {
             .chapters
         : const <KazumiChapter>[];
 
-    // 每 24 集分段折叠
     const chunkSize = 24;
     final chunkCount =
         activeChapters.isEmpty ? 0 : (activeChapters.length / chunkSize).ceil();
@@ -1558,42 +1892,30 @@ class PlayerPageState extends State<PlayerPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 规则站点切换行 + 切下一线路 + 管理规则入口
+        // 规则站点胶囊行
         Wrap(
-          spacing: 8,
-          runSpacing: 8,
+          spacing: 6,
+          runSpacing: 6,
           crossAxisAlignment: WrapCrossAlignment.center,
           children: [
             const Text(
-              '规则站点：',
+              '站点',
               style: TextStyle(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w700,
                 color: RhodesPalette.textMuted,
               ),
             ),
             ...List.generate(rules.length, (i) {
-              final r = rules[i];
-              final active = i == safeRuleIdx;
               return _SmallPill(
-                label: r.name,
-                active: active,
+                label: rules[i].name,
+                active: i == safeRuleIdx,
                 onTap: () => _loadOnlineRuleAt(i),
               );
             }),
-            const SizedBox(width: 8),
-            _SmallPill(
-              label: '切下一线路/规则',
-              onTap: _switchToNextOnlineRoute,
-            ),
-            _SmallPill(
-              label: '规则管理',
-              onTap: widget.onOpenRuleManager,
-            ),
           ],
         ),
 
-        // 命中多条搜索结果时允许切换条目
         if (_onlineHits.length > 1) ...[
           const SizedBox(height: 10),
           Wrap(
@@ -1602,9 +1924,10 @@ class PlayerPageState extends State<PlayerPage> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text(
-                '匹配条目：',
+                '匹配',
                 style: TextStyle(
                   fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
                   color: RhodesPalette.textMuted,
                 ),
               ),
@@ -1623,7 +1946,6 @@ class PlayerPageState extends State<PlayerPage> {
           ),
         ],
 
-        // 线路切换行
         if (_onlineRoads.isNotEmpty) ...[
           const SizedBox(height: 10),
           Wrap(
@@ -1632,10 +1954,10 @@ class PlayerPageState extends State<PlayerPage> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               const Text(
-                '播放线路：',
+                '线路',
                 style: TextStyle(
                   fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
+                  fontWeight: FontWeight.w700,
                   color: RhodesPalette.textMuted,
                 ),
               ),
@@ -1653,11 +1975,11 @@ class PlayerPageState extends State<PlayerPage> {
           ),
         ],
 
-        const SizedBox(height: 14),
-        // 区间折叠页签（超过 24 集自动出现）
         if (chunkCount > 1) ...[
+          const SizedBox(height: 10),
           Wrap(
             spacing: 6,
+            runSpacing: 6,
             children: List.generate(chunkCount, (c) {
               final start = c * chunkSize + 1;
               final end = math.min((c + 1) * chunkSize, activeChapters.length);
@@ -1669,15 +1991,22 @@ class PlayerPageState extends State<PlayerPage> {
               );
             }),
           ),
-          const SizedBox(height: 10),
         ],
 
-        // 宽幅选集网格（每行 10–14 集）
+        const SizedBox(height: 14),
         if (chunkChapters.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 12),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF6F8FA),
+              borderRadius: BorderRadius.circular(12),
+            ),
             child: Text(
-              _isBusy ? '正在加载在线选集...' : '当前规则未返回选集，请切换上方其他规则站点或切至「高清 BT」',
+              _isBusy
+                  ? '正在从规则站点拉取选集...'
+                  : '当前规则暂未返回选集，可切换上方其他站点或点击右上角切换至「高清 BT」。',
+              textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 12,
                 color: RhodesPalette.textMuted,
@@ -1695,8 +2024,11 @@ class PlayerPageState extends State<PlayerPage> {
                 child: GestureDetector(
                   onTap: () => _playOnlineChapter(ch),
                   child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    constraints: const BoxConstraints(minWidth: 74),
+                    duration: const Duration(milliseconds: 150),
+                    constraints: const BoxConstraints(
+                      minWidth: 72,
+                      minHeight: 36,
+                    ),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 12,
                       vertical: 8,
@@ -1704,12 +2036,12 @@ class PlayerPageState extends State<PlayerPage> {
                     decoration: BoxDecoration(
                       color: active
                           ? RhodesPalette.accentCyan
-                          : Colors.white.withValues(alpha: 0.90),
+                          : const Color(0xFFF6F8FA),
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
                         color: active
                             ? RhodesPalette.accentCyan
-                            : Colors.black.withValues(alpha: 0.08),
+                            : const Color(0xFFE2E8F0),
                       ),
                     ),
                     child: Text(
@@ -1732,7 +2064,7 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _buildBtSourcesAndEpisodes() {
+  Widget _buildBtModeBody() {
     final epCount = widget.item.work.totalEpisodes.clamp(1, 36);
     final filtered = _releaseFilter == '全部'
         ? _btCandidates
@@ -1741,35 +2073,136 @@ class PlayerPageState extends State<PlayerPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        // 选集横排
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(
-              '选集 / EPISODES (当前 EP.${_activeEp.toString().padLeft(2, '0')})',
-              style: RhodesPalette.mono(
-                fontSize: 11.5,
-                fontWeight: FontWeight.w700,
-                color: RhodesPalette.textMuted,
-              ),
+        // 1. 字幕组磁力源列表（独立最大高度 + 平滑滚轮）
+        if (filtered.isEmpty)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
+            decoration: BoxDecoration(
+              color: const Color(0xFFF6F8FA),
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: const Color(0xFFE5EAF0)),
             ),
-            Wrap(
-              spacing: 6,
+            child: Column(
               children: [
-                ...['全部', 'BD 原画', 'WEB-DL', 'TV'].map(
-                  (ed) => _SmallPill(
-                    label: ed,
-                    active: ed == _releaseFilter,
-                    onTap: () => setState(() => _releaseFilter = ed),
+                Text(
+                  _isBusy
+                      ? '正在并发检索 Mikan / ACG.RIP / DMHY...'
+                      : (_btUsedQuery.isNotEmpty
+                          ? '关键词「$_btUsedQuery」暂未找到匹配的 BT 源'
+                          : '点击右上角「重新检索」拉取当集简中高清 BT 片源'),
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 12.5,
+                    color: RhodesPalette.textMuted,
                   ),
-                ),
-                _SmallPill(
-                  label: _isBusy ? '检索中...' : '刷新 BT 检索',
-                  onTap: _searchBtSources,
                 ),
               ],
             ),
-          ],
+          )
+        else
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 290),
+            child: ListView.separated(
+              shrinkWrap: true,
+              itemCount: math.min(filtered.length, 24),
+              separatorBuilder: (_, _) => const SizedBox(height: 8),
+              itemBuilder: (_, idx) {
+                final c = filtered[idx];
+                return InkWell(
+                  borderRadius: BorderRadius.circular(12),
+                  onTap: () => _playBtCandidate(c),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF8FAFC),
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: const Color(0xFFE5EAF0)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: RhodesPalette.accentCyan
+                                    .withValues(alpha: 0.14),
+                                borderRadius: BorderRadius.circular(5),
+                              ),
+                              child: Text(
+                                c.subGroup,
+                                style: const TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: RhodesPalette.accentCyanDark,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            _TagChip(c.subtitleTag, highlight: c.isSimplified),
+                            const SizedBox(width: 4),
+                            _TagChip('${c.releaseType} · ${c.resolution}'),
+                            if (c.codec.isNotEmpty) ...[
+                              const SizedBox(width: 4),
+                              _TagChip(c.codec),
+                            ],
+                            const Spacer(),
+                            Text(
+                              c.formattedSize,
+                              style: RhodesPalette.mono(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: RhodesPalette.textSecondary,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              c.sourceSlotName,
+                              style: const TextStyle(
+                                fontSize: 10.5,
+                                color: RhodesPalette.textMuted,
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 5),
+                        Text(
+                          c.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            fontSize: 12,
+                            color: RhodesPalette.textMain,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+
+        const SizedBox(height: 16),
+        const Divider(height: 1, color: RhodesPalette.hairline),
+        const SizedBox(height: 12),
+
+        // 2. 下方选集快捷网格
+        Text(
+          '选集快捷切换 · 当前 EP.${_activeEp.toString().padLeft(2, '0')}',
+          style: RhodesPalette.mono(
+            fontSize: 11,
+            fontWeight: FontWeight.w700,
+            color: RhodesPalette.textMuted,
+          ),
         ),
         const SizedBox(height: 10),
         Wrap(
@@ -1786,19 +2219,20 @@ class PlayerPageState extends State<PlayerPage> {
                   setState(() => _activeEp = ep);
                   await _searchBtSources();
                 },
-                child: Container(
-                  width: 54,
-                  padding: const EdgeInsets.symmetric(vertical: 7),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  width: 50,
+                  height: 34,
                   alignment: Alignment.center,
                   decoration: BoxDecoration(
                     color: active
                         ? RhodesPalette.accentCyan
-                        : Colors.white.withValues(alpha: 0.90),
-                    borderRadius: BorderRadius.circular(10),
+                        : const Color(0xFFF6F8FA),
+                    borderRadius: BorderRadius.circular(9),
                     border: Border.all(
                       color: active
                           ? RhodesPalette.accentCyan
-                          : Colors.black.withValues(alpha: 0.08),
+                          : const Color(0xFFE2E8F0),
                     ),
                   ),
                   child: Text(
@@ -1814,135 +2248,106 @@ class PlayerPageState extends State<PlayerPage> {
             );
           }),
         ),
-        const SizedBox(height: 16),
-        const Divider(height: 1, color: RhodesPalette.hairline),
-        const SizedBox(height: 12),
-
-        // 字幕组磁力源 2 列横向网格
-        if (filtered.isEmpty)
-          Text(
-            _btUsedQuery.isNotEmpty
-                ? '用「$_btUsedQuery」暂未检索到 BT 磁力源（可在「我」检查代理设置）'
-                : '点击上方「刷新 BT 检索」从已启用的 Mikan / ACG.RIP / DMHY 插槽拉取高清磁力列表',
-            style: const TextStyle(fontSize: 12, color: RhodesPalette.textMuted),
-          )
-        else
-          LayoutBuilder(
-            builder: (context, constraints) {
-              final cols = constraints.maxWidth >= 820 ? 2 : 1;
-              const gap = 12.0;
-              final w = (constraints.maxWidth - (cols - 1) * gap) / cols;
-              return Wrap(
-                spacing: gap,
-                runSpacing: 10,
-                children: filtered.take(16).map((c) {
-                  return SizedBox(
-                    width: w,
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(12),
-                      onTap: () => _playBtCandidate(c),
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                          color: Colors.white.withValues(alpha: 0.88),
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
-                            color: Colors.black.withValues(alpha: 0.06),
-                          ),
-                        ),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 1.5,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: RhodesPalette.accentCyan
-                                        .withValues(alpha: 0.16),
-                                    borderRadius: BorderRadius.circular(4),
-                                  ),
-                                  child: Text(
-                                    c.subGroup,
-                                    style: const TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.accentCyanDark,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _TagChip(c.subtitleTag, highlight: c.isSimplified),
-                                const SizedBox(width: 4),
-                                _TagChip('${c.releaseType} · ${c.resolution}'),
-                                const Spacer(),
-                                Text(
-                                  c.formattedSize,
-                                  style: RhodesPalette.mono(fontSize: 10.5),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 5),
-                            Text(
-                              c.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 12,
-                                color: RhodesPalette.textMain,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              );
-            },
-          ),
       ],
     );
   }
 
-  Widget _buildLocalFilesPane() {
+  Widget _buildLocalModeBody() {
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            const Text(
-              '本地原画直读（MKV / MP4 / WebM，零转码）',
-              style: TextStyle(
-                fontSize: 13.5,
-                fontWeight: FontWeight.w700,
-                color: RhodesPalette.textMain,
+        // 虚线圆角拖拽区（支持直接拖入 MKV / MP4 / ASS 文件）
+        DropTarget(
+          onDragEntered: (_) => setState(() => _isDropHovering = true),
+          onDragExited: (_) => setState(() => _isDropHovering = false),
+          onDragDone: (details) async {
+            setState(() => _isDropHovering = false);
+            await _handleDroppedLocalFiles(details.files);
+          },
+          child: CustomPaint(
+            painter: _DashedRRectPainter(
+              color: _isDropHovering
+                  ? RhodesPalette.accentCyan
+                  : const Color(0xFFCBD5E1),
+              radius: 14,
+            ),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 160),
+              padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 30),
+              decoration: BoxDecoration(
+                color: _isDropHovering
+                    ? RhodesPalette.accentCyan.withValues(alpha: 0.08)
+                    : const Color(0xFFF6F8FA),
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    Icons.drive_folder_upload_rounded,
+                    size: 32,
+                    color: _isDropHovering
+                        ? RhodesPalette.accentCyan
+                        : RhodesPalette.textMuted,
+                  ),
+                  const SizedBox(height: 10),
+                  const Text(
+                    '拖放本地 MKV / MP4 视频或 ASS / SRT 字幕到此处',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w600,
+                      color: RhodesPalette.textMain,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  const Text(
+                    '不经任何转码压缩，由内置 MPV + RTX 4060 原画直出并自动记录防归零续播进度',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      color: RhodesPalette.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: RhodesPalette.accentCyan,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 18,
+                        vertical: 11,
+                      ),
+                      shape: const StadiumBorder(),
+                    ),
+                    onPressed: _pickLocalVideo,
+                    icon: const Icon(Icons.folder_open_rounded, size: 16),
+                    label: const Text(
+                      '选择本地 MKV / MP4 文件',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-            ElevatedButton.icon(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: RhodesPalette.accentCyan,
-                foregroundColor: Colors.white,
-                elevation: 0,
-                shape: const StadiumBorder(),
-              ),
-              onPressed: _pickLocalVideo,
-              icon: const Icon(Icons.folder_open_rounded, size: 15),
-              label: const Text('选择本地视频文件'),
-            ),
-          ],
+          ),
         ),
-        const SizedBox(height: 10),
-        if (_localStreams.isEmpty)
-          const Text(
-            '该集尚未关联本地视频文件，点击右上角按钮即可直接原画直出播放。',
-            style: TextStyle(fontSize: 12, color: RhodesPalette.textMuted),
-          )
-        else
+
+        if (_localStreams.isNotEmpty) ...[
+          const SizedBox(height: 14),
+          Text(
+            '已关联本地文件 (${_localStreams.length})',
+            style: const TextStyle(
+              fontSize: 11.5,
+              fontWeight: FontWeight.w700,
+              color: RhodesPalette.textMuted,
+            ),
+          ),
+          const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
@@ -1953,13 +2358,14 @@ class PlayerPageState extends State<PlayerPage> {
               );
             }).toList(),
           ),
+        ],
       ],
     );
   }
 
-  // ==================== BELOW VIDEO CARD 3: SUBTITLE & LIVE TELEMETRY ====================
+  // ==================== 5. ROW 2 RIGHT (35%): SUBTITLE & CONTROL CARD ====================
 
-  Widget _buildSubtitleAndTelemetryCard({
+  Widget _buildRightSubtitleAndControlCard({
     required String telemetrySpec,
     required String gpuStatusBadge,
   }) {
@@ -1969,266 +2375,405 @@ class PlayerPageState extends State<PlayerPage> {
     final audioTracks =
         _tracks.audio.where((t) => t.id != 'auto' && t.id != 'no').toList();
     final subDelay = widget.controller.mpvService.subDelaySeconds;
+    final subDelayText =
+        '${subDelay >= 0 ? '+' : ''}${subDelay.toStringAsFixed(1)}s';
 
-    return FrostedGlassBox(
-      blur: 22,
-      borderRadius: BorderRadius.circular(18),
-      color: const Color(0xC7FFFFFF),
+    return _PlayerSurfaceCard(
       padding: const EdgeInsets.all(18),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // Horizontal Subtitle / OpenCC / Sub-delay / Audio Toolbar
-          Wrap(
-            spacing: 16,
-            runSpacing: 12,
-            crossAxisAlignment: WrapCrossAlignment.center,
+          // 区块 1：外挂字幕与轨道
+          Row(
             children: [
-              // External ASS/SRT loader
+              const Expanded(
+                child: Text(
+                  '字幕轨道',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: RhodesPalette.textMain,
+                  ),
+                ),
+              ),
               OutlinedButton.icon(
                 style: OutlinedButton.styleFrom(
                   backgroundColor: Colors.white,
                   foregroundColor: RhodesPalette.textMain,
+                  side: const BorderSide(color: Color(0xFFD6DEE7)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 11,
+                    vertical: 6,
+                  ),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                   shape: const StadiumBorder(),
                 ),
                 onPressed: _pickExternalSubtitle,
                 icon: const Icon(
                   Icons.subtitles_outlined,
-                  size: 16,
-                  color: RhodesPalette.accentCyan,
+                  size: 14,
+                  color: RhodesPalette.accentCyanDark,
                 ),
-                label: const Text('外挂 ASS / SRT', style: TextStyle(fontSize: 12)),
+                label: const Text(
+                  '外挂 ASS / SRT',
+                  style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                ),
               ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            _currentSubtitleLabel(),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: const TextStyle(
+              fontSize: 11.5,
+              color: RhodesPalette.textMuted,
+            ),
+          ),
 
-              // Subtitle track selector when real media loaded
-              if (_isRealMedia)
-                SizedBox(
-                  width: 210,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _selectedSubKey,
-                    isDense: true,
-                    hint: const Text('内封/外挂字幕轨', style: TextStyle(fontSize: 12)),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: Colors.white,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                    ),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: RhodesPalette.textMain,
-                    ),
-                    items: [
-                      const DropdownMenuItem(value: 'off', child: Text('关闭字幕')),
-                      ...embeddedSubs.map(
-                        (t) => DropdownMenuItem(
-                          value: 'emb:${t.id}',
-                          child: Text(
-                            '内封 · ${t.title ?? t.language ?? t.id}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                      ..._dbExternalSubs.map(
-                        (s) => DropdownMenuItem(
-                          value: 'ext:${s.filePath}',
-                          child: Text(
-                            '外挂 · ${s.label}',
-                            overflow: TextOverflow.ellipsis,
-                          ),
-                        ),
-                      ),
-                    ],
-                    onChanged: (v) async {
-                      if (v == null) return;
-                      setState(() => _selectedSubKey = v);
-                      if (v == 'off') {
-                        await widget.controller.mpvService.player
-                            .setSubtitleTrack(SubtitleTrack.no());
-                      } else if (v.startsWith('emb:')) {
-                        final id = v.substring(4);
-                        final t =
-                            embeddedSubs.where((e) => e.id == id).firstOrNull;
-                        if (t != null) {
-                          await widget.controller.mpvService.player
-                              .setSubtitleTrack(t);
-                        }
-                      } else if (v.startsWith('ext:')) {
-                        await widget.controller.mpvService.loadExternalSubtitle(
-                          v.substring(4),
-                          applyT2s: _t2sEnabled,
-                        );
-                      }
-                    },
-                  ),
+          if (_isRealMedia && (embeddedSubs.isNotEmpty || _dbExternalSubs.isNotEmpty)) ...[
+            const SizedBox(height: 10),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedSubKey,
+              isDense: true,
+              isExpanded: true,
+              hint: const Text('切换内封/外挂字幕轨', style: TextStyle(fontSize: 12)),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: const Color(0xFFF6F8FA),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
                 ),
-
-              // Multi-audio selector
-              if (_isRealMedia && audioTracks.length > 1)
-                SizedBox(
-                  width: 170,
-                  child: DropdownButtonFormField<String>(
-                    initialValue: _selectedAudioId,
-                    isDense: true,
-                    hint: const Text('音轨切换', style: TextStyle(fontSize: 12)),
-                    decoration: InputDecoration(
-                      filled: true,
-                      fillColor: Colors.white,
-                      border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(10),
-                      ),
-                      contentPadding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 7,
-                      ),
-                    ),
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: RhodesPalette.textMain,
-                    ),
-                    items: audioTracks
-                        .map(
-                          (a) => DropdownMenuItem(
-                            value: a.id,
-                            child: Text(
-                              '音轨 · ${a.title ?? a.language ?? a.id}',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        )
-                        .toList(),
-                    onChanged: (id) async {
-                      if (id == null) return;
-                      final t = audioTracks.where((a) => a.id == id).firstOrNull;
-                      if (t != null) {
-                        setState(() => _selectedAudioId = id);
-                        await widget.controller.mpvService.player
-                            .setAudioTrack(t);
-                      }
-                    },
-                  ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
                 ),
-
-              // OpenCC 一键繁转简开关
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const Text(
-                    'OpenCC 一键繁转简',
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w600,
-                      color: RhodesPalette.textMain,
-                    ),
-                  ),
-                  const SizedBox(width: 6),
-                  Switch(
-                    value: _t2sEnabled,
-                    activeThumbColor: Colors.white,
-                    activeTrackColor: RhodesPalette.accentCyan,
-                    onChanged: (_) => _toggleT2s(),
-                  ),
-                ],
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
               ),
-
-              // sub-delay 时间轴微调
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text(
-                    '时间轴 (${subDelay >= 0 ? '+' : ''}${subDelay.toStringAsFixed(1)}s): ',
-                    style: RhodesPalette.mono(fontSize: 11.5),
+              style: const TextStyle(
+                fontSize: 12,
+                color: RhodesPalette.textMain,
+              ),
+              items: [
+                const DropdownMenuItem(value: 'off', child: Text('关闭字幕')),
+                ...embeddedSubs.map(
+                  (t) => DropdownMenuItem(
+                    value: 'emb:${t.id}',
+                    child: Text(
+                      '内封 · ${t.title ?? t.language ?? t.id}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
                   ),
-                  _DelayBtn(label: '-0.5', onTap: () => _adjustSubDelay(-0.5)),
-                  const SizedBox(width: 4),
-                  _DelayBtn(label: '-0.1', onTap: () => _adjustSubDelay(-0.1)),
-                  const SizedBox(width: 4),
-                  _DelayBtn(label: '0', onTap: () => _adjustSubDelay(0)),
-                  const SizedBox(width: 4),
-                  _DelayBtn(label: '+0.1', onTap: () => _adjustSubDelay(0.1)),
-                  const SizedBox(width: 4),
-                  _DelayBtn(label: '+0.5', onTap: () => _adjustSubDelay(0.5)),
-                ],
+                ),
+                ..._dbExternalSubs.map(
+                  (s) => DropdownMenuItem(
+                    value: 'ext:${s.filePath}',
+                    child: Text(
+                      '外挂 · ${s.label}',
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                ),
+              ],
+              onChanged: (v) async {
+                if (v == null) return;
+                setState(() => _selectedSubKey = v);
+                if (v == 'off') {
+                  await widget.controller.mpvService.player
+                      .setSubtitleTrack(SubtitleTrack.no());
+                } else if (v.startsWith('emb:')) {
+                  final id = v.substring(4);
+                  final t = embeddedSubs.where((e) => e.id == id).firstOrNull;
+                  if (t != null) {
+                    await widget.controller.mpvService.player
+                        .setSubtitleTrack(t);
+                  }
+                } else if (v.startsWith('ext:')) {
+                  await widget.controller.mpvService.loadExternalSubtitle(
+                    v.substring(4),
+                    applyT2s: _t2sEnabled,
+                  );
+                }
+              },
+            ),
+          ],
+
+          if (_isRealMedia && audioTracks.length > 1) ...[
+            const SizedBox(height: 8),
+            DropdownButtonFormField<String>(
+              initialValue: _selectedAudioId,
+              isDense: true,
+              isExpanded: true,
+              hint: const Text('音轨切换', style: TextStyle(fontSize: 12)),
+              decoration: InputDecoration(
+                filled: true,
+                fillColor: const Color(0xFFF6F8FA),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(10),
+                  borderSide: const BorderSide(color: Color(0xFFE2E8F0)),
+                ),
+                contentPadding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 8,
+                ),
+              ),
+              style: const TextStyle(
+                fontSize: 12,
+                color: RhodesPalette.textMain,
+              ),
+              items: audioTracks
+                  .map(
+                    (a) => DropdownMenuItem(
+                      value: a.id,
+                      child: Text(
+                        '音轨 · ${a.title ?? a.language ?? a.id}',
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                  )
+                  .toList(),
+              onChanged: (id) async {
+                if (id == null) return;
+                final t = audioTracks.where((a) => a.id == id).firstOrNull;
+                if (t != null) {
+                  setState(() => _selectedAudioId = id);
+                  await widget.controller.mpvService.player.setAudioTrack(t);
+                }
+              },
+            ),
+          ],
+
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Divider(height: 1, color: RhodesPalette.hairline),
+          ),
+
+          // 区块 2：OpenCC 一键繁转简开关
+          Row(
+            children: [
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'OpenCC 一键繁转简',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: RhodesPalette.textMain,
+                      ),
+                    ),
+                    SizedBox(height: 2),
+                    Text(
+                      '保留 ASS 特效与样式标签',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        color: RhodesPalette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              Switch(
+                value: _t2sEnabled,
+                activeThumbColor: Colors.white,
+                activeTrackColor: RhodesPalette.accentCyan,
+                onChanged: (_) => _toggleT2s(),
               ),
             ],
           ),
 
-          const SizedBox(height: 12),
-          const Divider(height: 1, color: RhodesPalette.hairline),
-          const SizedBox(height: 10),
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Divider(height: 1, color: RhodesPalette.hairline),
+          ),
 
-          // Live Error Banner + Pipeline Status Log Bar (never silent!)
-          if (_pipelineError != null)
-            Container(
-              width: double.infinity,
-              margin: const EdgeInsets.only(bottom: 8),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: const Color(0x1AEF4444),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: const Color(0x55EF4444)),
-              ),
-              child: Row(
-                children: [
-                  const Icon(
-                    Icons.error_outline_rounded,
-                    size: 16,
-                    color: Color(0xFFB91C1C),
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      _pipelineError!,
-                      style: const TextStyle(
-                        fontSize: 12,
-                        fontWeight: FontWeight.w600,
-                        color: Color(0xFFB91C1C),
-                      ),
-                    ),
-                  ),
-                  if (_sourceMode == PlayerSourceMode.online)
-                    TextButton(
-                      onPressed: _switchToNextOnlineRoute,
-                      child: const Text(
-                        '切下一线路',
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            runSpacing: 6,
-            spacing: 16,
+          // 区块 3：时间轴微调（5 等分紧凑分段按钮）
+          Row(
             children: [
-              Text(
-                _liveStats != null
-                    ? '${_isMpvBuffering ? '[缓冲中] ' : ''}速度: ${_liveStats!.formattedSpeed} | 节点: ${_liveStats!.activePeers}/${_liveStats!.totalPeers} | $_pipelineStatus'
-                    : '${_isMpvBuffering ? '[缓冲中] ' : ''}状态: $_pipelineStatus',
-                style: RhodesPalette.mono(
-                  fontSize: 11.5,
-                  fontWeight: FontWeight.w600,
-                  color: RhodesPalette.textMain,
+              const Expanded(
+                child: Text(
+                  '时间轴偏移',
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: RhodesPalette.textMain,
+                  ),
                 ),
               ),
               Text(
-                '$telemetrySpec · $gpuStatusBadge',
+                subDelayText,
                 style: RhodesPalette.mono(
-                  fontSize: 11.5,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
                   color: RhodesPalette.accentCyanDark,
                 ),
               ),
             ],
+          ),
+          const SizedBox(height: 10),
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: const Color(0xFFEDF1F5),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: Row(
+              children: [
+                _SubDelaySegment(
+                  label: '-0.5',
+                  onTap: () => _adjustSubDelay(-0.5),
+                ),
+                _SubDelaySegment(
+                  label: '-0.1',
+                  onTap: () => _adjustSubDelay(-0.1),
+                ),
+                _SubDelaySegment(
+                  label: '0',
+                  highlighted: subDelay.abs() < 0.05,
+                  onTap: () => _adjustSubDelay(0),
+                ),
+                _SubDelaySegment(
+                  label: '+0.1',
+                  onTap: () => _adjustSubDelay(0.1),
+                ),
+                _SubDelaySegment(
+                  label: '+0.5',
+                  onTap: () => _adjustSubDelay(0.5),
+                ),
+              ],
+            ),
+          ),
+
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 14),
+            child: Divider(height: 1, color: RhodesPalette.hairline),
+          ),
+
+          // 区块 4：满宽快捷按钮 + 紧凑引擎状态胶囊
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: const Color(0xFFF8FAFC),
+                foregroundColor: RhodesPalette.textMain,
+                side: const BorderSide(color: Color(0xFFD6DEE7)),
+                padding: const EdgeInsets.symmetric(vertical: 11),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(11),
+                ),
+              ),
+              onPressed: _pickLocalVideo,
+              icon: const Icon(
+                Icons.upload_file_rounded,
+                size: 16,
+                color: RhodesPalette.accentCyanDark,
+              ),
+              label: const Text(
+                '加载本地视频',
+                style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+              ),
+            ),
+          ),
+          const SizedBox(height: 12),
+
+          // 紧凑状态胶囊（自动换行不溢出，出错清晰标红并附快速切线路）
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            decoration: BoxDecoration(
+              color: _pipelineError != null
+                  ? const Color(0x14EF4444)
+                  : const Color(0xFFF4F7FA),
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(
+                color: _pipelineError != null
+                    ? const Color(0x44EF4444)
+                    : const Color(0xFFE4EAEF),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.only(top: 3),
+                      child: Container(
+                        width: 7,
+                        height: 7,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: _pipelineError != null
+                              ? const Color(0xFFDC2626)
+                              : (_isBusy || _isMpvBuffering
+                                  ? RhodesPalette.accentAmber
+                                  : RhodesPalette.accentCyan),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        _pipelineError ??
+                            (_liveStats != null
+                                ? '${_isMpvBuffering ? '[缓冲] ' : ''}${_liveStats!.formattedSpeed} · 节点 ${_liveStats!.activePeers}/${_liveStats!.totalPeers} · $_pipelineStatus'
+                                : '${_isMpvBuffering ? '[缓冲] ' : ''}$_pipelineStatus'),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          height: 1.4,
+                          fontWeight: FontWeight.w600,
+                          color: _pipelineError != null
+                              ? const Color(0xFFB91C1C)
+                              : RhodesPalette.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    Text(
+                      '$gpuStatusBadge · $telemetrySpec',
+                      style: RhodesPalette.mono(
+                        fontSize: 10.5,
+                        color: RhodesPalette.accentCyanDark,
+                      ),
+                    ),
+                    if (_pipelineError != null &&
+                        _sourceMode == PlayerSourceMode.online)
+                      MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: _switchToNextOnlineRoute,
+                          child: const Text(
+                            '切下一线路 →',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: RhodesPalette.accentCyanDark,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
           ),
         ],
       ),
@@ -2236,36 +2781,90 @@ class PlayerPageState extends State<PlayerPage> {
   }
 }
 
-class _ModePill extends StatelessWidget {
-  const _ModePill({
-    required this.label,
-    required this.active,
-    required this.onTap,
+// ==================== REUSABLE V3.1 UI COMPONENTS ====================
+
+/// 统一罗德岛播放页白底毛玻璃卡片（16px 圆角 + 极细浅灰描边 + 轻柔层次阴影）
+class _PlayerSurfaceCard extends StatelessWidget {
+  const _PlayerSurfaceCard({
+    required this.child,
+    this.padding = const EdgeInsets.all(18),
   });
 
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
+  final Widget child;
+  final EdgeInsetsGeometry padding;
 
   @override
   Widget build(BuildContext context) {
+    return Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.92),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE3E8EE), width: 1),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0B1C242B),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: child,
+    );
+  }
+}
+
+/// 分段控制器（Segmented Control）：浅灰底槽 + 选中项亮青色滑块
+class _SourceSegmentedControl extends StatelessWidget {
+  const _SourceSegmentedControl({
+    required this.activeMode,
+    required this.onChanged,
+  });
+
+  final PlayerSourceMode activeMode;
+  final ValueChanged<PlayerSourceMode> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: const Color(0xFFEDF1F5),
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: const Color(0xFFE1E7EE)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _segment(PlayerSourceMode.online, '在线纯净源'),
+          _segment(PlayerSourceMode.bt, '高清 BT'),
+          _segment(PlayerSourceMode.local, '本地直读'),
+        ],
+      ),
+    );
+  }
+
+  Widget _segment(PlayerSourceMode mode, String label) {
+    final active = activeMode == mode;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
-        onTap: onTap,
+        onTap: () => onChanged(mode),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
           decoration: BoxDecoration(
-            color: active
-                ? RhodesPalette.accentCyan
-                : Colors.white.withValues(alpha: 0.90),
-            borderRadius: BorderRadius.circular(999),
-            border: Border.all(
-              color: active
-                  ? RhodesPalette.accentCyan
-                  : Colors.black.withValues(alpha: 0.08),
-            ),
+            color: active ? RhodesPalette.accentCyan : Colors.transparent,
+            borderRadius: BorderRadius.circular(8.5),
+            boxShadow: active
+                ? const [
+                    BoxShadow(
+                      color: Color(0x2E18C8C4),
+                      blurRadius: 8,
+                      offset: Offset(0, 2),
+                    ),
+                  ]
+                : null,
           ),
           child: Text(
             label,
@@ -2274,6 +2873,118 @@ class _ModePill extends StatelessWidget {
               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
               color: active ? Colors.white : RhodesPalette.textSecondary,
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SubDelaySegment extends StatelessWidget {
+  const _SubDelaySegment({
+    required this.label,
+    required this.onTap,
+    this.highlighted = false,
+  });
+
+  final String label;
+  final VoidCallback onTap;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    return Expanded(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 6.5),
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: highlighted ? Colors.white : Colors.transparent,
+              borderRadius: BorderRadius.circular(7.5),
+              boxShadow: highlighted
+                  ? const [
+                      BoxShadow(
+                        color: Color(0x121C242B),
+                        blurRadius: 4,
+                        offset: Offset(0, 1),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Text(
+              label,
+              style: RhodesPalette.mono(
+                fontSize: 11,
+                fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
+                color: highlighted
+                    ? RhodesPalette.accentCyanDark
+                    : RhodesPalette.textSecondary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CompactActionBtn extends StatelessWidget {
+  const _CompactActionBtn({
+    required this.label,
+    required this.icon,
+    required this.onTap,
+    this.highlight = false,
+  });
+
+  final String label;
+  final IconData icon;
+  final VoidCallback onTap;
+  final bool highlight;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+          decoration: BoxDecoration(
+            color: highlight
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
+                : const Color(0xFFF6F8FA),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: highlight
+                  ? RhodesPalette.accentCyan.withValues(alpha: 0.45)
+                  : const Color(0xFFDCE3EC),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 13.5,
+                color: highlight
+                    ? RhodesPalette.accentCyanDark
+                    : RhodesPalette.textSecondary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w600,
+                  color: highlight
+                      ? RhodesPalette.accentCyanDark
+                      : RhodesPalette.textSecondary,
+                ),
+              ),
+            ],
           ),
         ),
       ),
@@ -2299,16 +3010,13 @@ class _SmallPill extends StatelessWidget {
       child: GestureDetector(
         onTap: onTap,
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
           decoration: BoxDecoration(
-            color: active
-                ? RhodesPalette.accentCyan
-                : Colors.white.withValues(alpha: 0.90),
+            color: active ? RhodesPalette.accentCyan : const Color(0xFFF6F8FA),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: active
-                  ? RhodesPalette.accentCyan
-                  : Colors.black.withValues(alpha: 0.08),
+              color:
+                  active ? RhodesPalette.accentCyan : const Color(0xFFE2E8F0),
             ),
           ),
           child: Text(
@@ -2352,34 +3060,6 @@ class _TagChip extends StatelessWidget {
   }
 }
 
-class _DelayBtn extends StatelessWidget {
-  const _DelayBtn({required this.label, required this.onTap});
-  final String label;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      child: GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: Colors.black.withValues(alpha: 0.10)),
-          ),
-          child: Text(
-            label,
-            style: RhodesPalette.mono(fontSize: 10.5, color: RhodesPalette.textMain),
-          ),
-        ),
-      ),
-    );
-  }
-}
-
 class _HudIconBtn extends StatelessWidget {
   const _HudIconBtn({
     required this.icon,
@@ -2399,9 +3079,14 @@ class _HudIconBtn extends StatelessWidget {
         cursor: SystemMouseCursors.click,
         child: GestureDetector(
           onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.all(4),
-            child: Icon(icon, size: 20, color: Colors.white.withValues(alpha: 0.92)),
+          child: Container(
+            width: 28,
+            height: 28,
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.12),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, color: Colors.white, size: 17),
           ),
         ),
       ),
@@ -2433,6 +3118,15 @@ class _TopBarWinBtnState extends State<_TopBarWinBtn> {
 
   @override
   Widget build(BuildContext context) {
+    final bg = _hovered
+        ? (widget.isClose
+            ? const Color(0xFFE11D48)
+            : Colors.black.withValues(alpha: 0.08))
+        : Colors.transparent;
+    final fg = _hovered && widget.isClose
+        ? Colors.white
+        : RhodesPalette.textSecondary;
+
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
@@ -2445,25 +3139,54 @@ class _TopBarWinBtnState extends State<_TopBarWinBtn> {
             duration: const Duration(milliseconds: 140),
             width: 28,
             height: 28,
-            alignment: Alignment.center,
             decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: _hovered
-                  ? (widget.isClose
-                      ? const Color(0xFFEF4444)
-                      : Colors.white.withValues(alpha: 0.92))
-                  : Colors.transparent,
+              color: bg,
+              borderRadius: BorderRadius.circular(8),
             ),
-            child: Icon(
-              widget.icon,
-              size: widget.iconSize,
-              color: _hovered && widget.isClose
-                  ? Colors.white
-                  : RhodesPalette.textMuted,
-            ),
+            child: Icon(widget.icon, size: widget.iconSize, color: fg),
           ),
         ),
       ),
     );
   }
+}
+
+/// 虚线圆角矩形边框绘制器（用于本地直读拖放区）
+class _DashedRRectPainter extends CustomPainter {
+  const _DashedRRectPainter({
+    required this.color,
+    required this.radius,
+  });
+
+  final Color color;
+  final double radius;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..strokeWidth = 1.4
+      ..style = PaintingStyle.stroke;
+
+    final rrect = RRect.fromRectAndRadius(
+      Offset.zero & size,
+      Radius.circular(radius),
+    );
+    final path = Path()..addRRect(rrect);
+
+    const dashLen = 6.0;
+    const gapLen = 4.5;
+    for (final metric in path.computeMetrics()) {
+      var dist = 0.0;
+      while (dist < metric.length) {
+        final next = math.min(dist + dashLen, metric.length);
+        canvas.drawPath(metric.extractPath(dist, next), paint);
+        dist += dashLen + gapLen;
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _DashedRRectPainter oldDelegate) =>
+      oldDelegate.color != color || oldDelegate.radius != radius;
 }
