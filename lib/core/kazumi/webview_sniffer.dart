@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:material_ui/material_ui.dart';
 import 'package:webview_windows/webview_windows.dart';
 
 import 'kazumi_engine.dart';
@@ -108,7 +109,6 @@ class VideoStreamFilter {
     final pathLower = uri.path.toLowerCase();
     final fullLower = url.toLowerCase();
 
-    // 显式排除碎片与非视频静态资源（但允许 path 含 .m3u8 或 .mp4 的查询串）
     for (final ext in _blockedExtensions) {
       if (pathLower.endsWith(ext) &&
           !fullLower.contains('.m3u8') &&
@@ -117,7 +117,6 @@ class VideoStreamFilter {
       }
     }
 
-    // 1. 强匹配常见流媒体/视频扩展名
     if (pathLower.endsWith('.m3u8') ||
         pathLower.endsWith('.mp4') ||
         pathLower.endsWith('.flv') ||
@@ -131,7 +130,6 @@ class VideoStreamFilter {
       return true;
     }
 
-    // 2. 匹配明确的视频 MIME 类型
     if (mimeType != null && mimeType.isNotEmpty) {
       final m = mimeType.toLowerCase();
       if (m.contains('mpegurl') ||
@@ -144,7 +142,6 @@ class VideoStreamFilter {
       }
     }
 
-    // 3. 匹配常见直链查询参数 (mime=video/mp4 等)
     if (fullLower.contains('mime=video') ||
         fullLower.contains('type=m3u8') ||
         fullLower.contains('format=m3u8')) {
@@ -152,6 +149,19 @@ class VideoStreamFilter {
     }
 
     return false;
+  }
+
+  /// 尝试从播放器 iframe URL 查询参数（如 `?url=https://.../index.m3u8`）解包真实视频流
+  static String? tryExtractEmbeddedStreamUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null || uri.queryParameters.isEmpty) return null;
+    for (final key in const ['url', 'v', 'src', 'play', 'm3u8', 'video']) {
+      final val = uri.queryParameters[key];
+      if (val == null || val.isEmpty) continue;
+      final decoded = Uri.decodeComponent(val);
+      if (isCleanVideoStreamUrl(decoded)) return decoded;
+    }
+    return null;
   }
 
   /// 识别流类型标签 (m3u8 / mp4 / flv / mkv / webm / stream)
@@ -206,15 +216,17 @@ class VideoStreamFilter {
   }
 }
 
-/// 可单元测试的嗅探状态机：严格保证 15 秒超时自动销毁与单次释放（防内存泄漏）
+/// 可单元测试的嗅探状态机：默认 25 秒超时自动销毁、附带诊断上下文、保证单次释放
 class SnifferSessionController {
   SnifferSessionController({
-    this.timeout = const Duration(seconds: 15),
+    this.timeout = const Duration(seconds: 25),
     required this._onDisposeBackend,
+    this.diagnosticsProvider,
   });
 
   final Duration timeout;
   final Future<void> Function() _onDisposeBackend;
+  final String Function()? diagnosticsProvider;
 
   SniffSessionState _state = SniffSessionState.idle;
   bool _backendDisposed = false;
@@ -231,11 +243,13 @@ class SnifferSessionController {
     _timer = Timer(timeout, () async {
       if (_state != SniffSessionState.running) return;
       _state = SniffSessionState.timedOut;
+      final diag = diagnosticsProvider?.call().trim() ?? '';
       await disposeNow();
       if (!_completer.isCompleted) {
+        final suffix = diag.isNotEmpty ? '（$diag）' : '';
         _completer.completeError(
           TimeoutException(
-            '该线路嗅探超时（${timeout.inSeconds}秒），已自动销毁后台实例，请切换下一条线路',
+            '该线路嗅探超时（${timeout.inSeconds}秒）$suffix，已自动销毁后台实例，请切换下一条线路',
             timeout,
           ),
         );
@@ -276,17 +290,198 @@ class SnifferSessionController {
   }
 }
 
-/// Windows 后台完全不可见的 WebView2 无感视频流嗅探器：
-/// - 不挂载任何可见 WebView Widget，全程屏蔽网页弹窗与广告脚本、静音网页内嵌播放器
-/// - 通过 addScriptToExecuteOnDocumentCreated 在顶层页面与嵌套播放器 iframe 中同时拦截 fetch / XHR / PerformanceObserver / <video>
-/// - 一旦捕获到干净 .m3u8/.mp4 与真实请求头，立即 stop + dispose 释放内存；15 秒超时自动销毁并报明确原因
+/// 全局离屏 WebView2 宿主注册器：
+/// webview_windows 仅在 `Webview(controller)` 挂载渲染树后才会调用 `put_Bounds` 分配真实视口尺寸，
+/// 这里将活跃嗅探控制器挂载到屏幕外 1280x720 不可见层，防止网页播放器因 0x0 视口拒绝初始化。
+class HiddenWebViewHostRegistry {
+  static final ValueNotifier<WebviewController?> activeController =
+      ValueNotifier<WebviewController?>(null);
+
+  static void attach(WebviewController controller) {
+    activeController.value = controller;
+  }
+
+  static void detach(WebviewController controller) {
+    if (identical(activeController.value, controller)) {
+      activeController.value = null;
+    }
+  }
+}
+
+/// 在 `MaterialApp.builder` 中包裹一次即可为全应用提供 1280x720 离屏 WebView2 渲染宿主
+class HiddenWebViewOverlayHost extends StatelessWidget {
+  const HiddenWebViewOverlayHost({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        child,
+        ValueListenableBuilder<WebviewController?>(
+          valueListenable: HiddenWebViewHostRegistry.activeController,
+          builder: (_, ctrl, _) {
+            if (ctrl == null || !ctrl.value.isInitialized) {
+              return const SizedBox.shrink();
+            }
+            return Positioned(
+              left: -3200,
+              top: -3200,
+              width: 1280,
+              height: 720,
+              child: IgnorePointer(
+                child: ExcludeSemantics(
+                  child: Opacity(
+                    opacity: 0.01,
+                    child: KeyedSubtree(
+                      key: ValueKey(ctrl.hashCode),
+                      child: Webview(
+                        ctrl,
+                        width: 1280,
+                        height: 720,
+                        scaleFactor: 1.0,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ],
+    );
+  }
+}
+
+/// Windows 后台离屏 1280x720 WebView2 无感视频流嗅探与 JS 渲染 DOM 抓取器：
+/// - 使用真实 1280x720 离屏视口（`HiddenWebViewOverlayHost`）激活所有 JS 播放器与自动初始化
+/// - 通过 `addScriptToExecuteOnDocumentCreated` + `window.top.postMessage` 中继穿透全部跨域嵌套 `iframe`
+/// - 同步拦截 fetch / XHR / HTMLMediaElement.src / HTMLSourceElement.src / setAttribute / MediaSource / PerformanceObserver
+/// - 25 秒超时附带当前 URL、iframe 数量与 WebError 诊断信息；结束或超时立即 stop + detach + dispose
 class HiddenWebViewSniffer {
   static bool _envInitialized = false;
+  static Future<void> _serialLock = Future.value();
+
+  static Future<T> _runSerialized<T>(Future<T> Function() action) {
+    final prev = _serialLock;
+    final completer = Completer<void>();
+    _serialLock = completer.future;
+    return prev.then((_) => action()).whenComplete(completer.complete);
+  }
+
+  static Future<void> _ensureEnvironment() async {
+    if (_envInitialized) return;
+    _envInitialized = true;
+    try {
+      await WebviewController.initializeEnvironment(
+        additionalArguments:
+            '--ignore-certificate-errors --autoplay-policy=no-user-gesture-required --mute-audio --disable-features=BlockInsecurePrivateNetworkRequests',
+      );
+    } catch (_) {}
+  }
+
+  static Future<void> _attachAndWaitViewport(WebviewController webview) async {
+    HiddenWebViewHostRegistry.attach(webview);
+    // 等待两帧确保 Flutter 完成 Positioned 1280x720 布局并触发 Webview._reportSurfaceSize()
+    final frameDone = Completer<void>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!frameDone.isCompleted) frameDone.complete();
+      });
+    });
+    await frameDone.future.timeout(
+      const Duration(milliseconds: 600),
+      onTimeout: () {},
+    );
+  }
+
+  static Future<void> _safeDispose(WebviewController webview) async {
+    HiddenWebViewHostRegistry.detach(webview);
+    try {
+      if (webview.value.isInitialized) {
+        await webview.stop();
+        await webview.loadUrl('about:blank');
+      }
+    } catch (_) {}
+    try {
+      await webview.dispose();
+    } catch (_) {}
+  }
+
+  /// 使用隐藏离屏 1280x720 WebView2 加载页面并返回 JS 渲染后的完整 HTML（Cloudflare / SPA 搜索兜底）
+  static Future<String> fetchRenderedHtml({
+    required String url,
+    required KazumiRule rule,
+    Duration timeout = const Duration(seconds: 18),
+  }) async {
+    if (!Platform.isWindows) return '';
+    return _runSerialized(() async {
+      await _ensureEnvironment();
+      final webview = WebviewController();
+      StreamSubscription<LoadingState>? loadSub;
+      StreamSubscription<WebErrorStatus>? errSub;
+      final navDone = Completer<void>();
+      bool failed = false;
+
+      try {
+        await webview.initialize();
+        await webview.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
+        final ua = rule.userAgent.isNotEmpty
+            ? rule.userAgent
+            : KazumiRuleEngine.defaultUserAgent;
+        await webview.setUserAgent(ua);
+        await _attachAndWaitViewport(webview);
+
+        loadSub = webview.loadingState.listen((state) {
+          if (state == LoadingState.navigationCompleted && !navDone.isCompleted) {
+            navDone.complete();
+          }
+        });
+        errSub = webview.onLoadError.listen((_) {
+          failed = true;
+          if (!navDone.isCompleted) navDone.complete();
+        });
+
+        await webview.loadUrl(url);
+        await navDone.future.timeout(timeout, onTimeout: () {});
+        if (failed) return '';
+
+        // 等待 JS 渲染或 Cloudflare 挑战完成（最长额外轮询 6 秒）
+        String bestHtml = '';
+        for (int attempt = 0; attempt < 6; attempt++) {
+          await Future<void>.delayed(
+            Duration(milliseconds: attempt == 0 ? 700 : 1000),
+          );
+          try {
+            final res = await webview.executeScript(
+              'document.documentElement ? document.documentElement.outerHTML : ""',
+            );
+            final html = res is String ? res : (res?.toString() ?? '');
+            if (html.length > bestHtml.length) {
+              bestHtml = html;
+            }
+            if (html.isNotEmpty && !KazumiRuleEngine.looksLikeJsChallenge(html)) {
+              return html;
+            }
+          } catch (_) {}
+        }
+        return bestHtml;
+      } catch (_) {
+        return '';
+      } finally {
+        await loadSub?.cancel();
+        await errSub?.cancel();
+        await _safeDispose(webview);
+      }
+    });
+  }
 
   static Future<SniffedStreamResult> sniff({
     required String playPageUrl,
     required KazumiRule rule,
-    Duration timeout = const Duration(seconds: 15),
+    Duration timeout = const Duration(seconds: 25),
     void Function(String status)? onStatus,
   }) async {
     // 若 URL 本身已是干净直链，直接返回无需启动 WebView2
@@ -309,134 +504,238 @@ class HiddenWebViewSniffer {
       throw UnsupportedError('后台 WebView2 嗅探当前仅在 Windows 桌面端启用');
     }
 
-    final sw = Stopwatch()..start();
-    onStatus?.call('正在启动后台隐藏 WebView2 嗅探纯净视频流...');
+    return _runSerialized(() async {
+      final sw = Stopwatch()..start();
+      onStatus?.call('正在启动后台离屏 WebView2（1280×720）嗅探纯净视频流...');
+      await _ensureEnvironment();
 
-    if (!_envInitialized) {
-      try {
-        await WebviewController.initializeEnvironment();
-        _envInitialized = true;
-      } catch (_) {}
-    }
+      final webview = WebviewController();
+      StreamSubscription<dynamic>? msgSub;
+      StreamSubscription<String>? urlSub;
+      StreamSubscription<WebErrorStatus>? errSub;
 
-    final webview = WebviewController();
-    StreamSubscription<dynamic>? msgSub;
-    StreamSubscription<WebErrorStatus>? errSub;
+      String currentUrl = playPageUrl;
+      String lastWebError = '';
+      int seenCandidates = 0;
+      final detectedIframes = <String>{};
 
-    final session = SnifferSessionController(
-      timeout: timeout,
-      onDisposeBackend: () async {
-        await msgSub?.cancel();
-        await errSub?.cancel();
-        try {
-          if (webview.value.isInitialized) {
-            await webview.stop();
-            await webview.loadUrl('about:blank');
-          }
-        } catch (_) {}
-        try {
-          await webview.dispose();
-        } catch (_) {}
-      },
-    );
-
-    try {
-      await webview.initialize();
-      await webview.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
-      final ua = rule.userAgent.isNotEmpty
-          ? rule.userAgent
-          : KazumiRuleEngine.defaultUserAgent;
-      await webview.setUserAgent(ua);
-
-      // 注入跨 iframe 嗅探与广告拦截脚本（页面脚本执行前即生效）
-      await webview.addScriptToExecuteOnDocumentCreated(_snifferInjectionJs);
-
-      msgSub = webview.webMessage.listen((raw) {
-        if (session.state != SniffSessionState.running) return;
-        try {
-          final Map<String, dynamic> data = raw is String
-              ? jsonDecode(raw) as Map<String, dynamic>
-              : (raw is Map ? Map<String, dynamic>.from(raw) : const {});
-          if (data['type'] != 'video_candidate') return;
-
-          final candidateUrl = (data['url'] as String? ?? '').trim();
-          final mime = data['mime'] as String?;
-          if (!VideoStreamFilter.isCleanVideoStreamUrl(
-            candidateUrl,
-            mimeType: mime,
-          )) {
-            return;
-          }
-
-          final headers = VideoStreamFilter.buildPlaybackHeaders(
-            fallbackReferer:
-                rule.referer.isNotEmpty ? rule.referer : playPageUrl,
-            fallbackUserAgent: ua,
-            sniffedReferer: data['referer'] as String?,
-            sniffedUserAgent: data['userAgent'] as String?,
-            sniffedOrigin: data['origin'] as String?,
-            sniffedCookie: data['cookie'] as String?,
-          );
-
-          sw.stop();
-          onStatus?.call(
-            '嗅探成功 (${sw.elapsedMilliseconds}ms)，正在销毁后台 WebView2 并移交 MPV...',
-          );
-          session.completeWithResult(
-            SniffedStreamResult(
-              streamUrl: candidateUrl,
-              headers: headers,
-              sourcePageUrl: playPageUrl,
-              elapsedMs: sw.elapsedMilliseconds,
-            ),
-          );
-        } catch (_) {}
-      });
-
-      errSub = webview.onLoadError.listen((status) {
-        if (session.state == SniffSessionState.running) {
-          session.failWithError(
-            StateError('隐藏 WebView2 页面加载失败 ($status)，请尝试切换其他线路或检查代理'),
-          );
+      String buildDiagnostics() {
+        final parts = <String>[];
+        if (currentUrl.isNotEmpty) {
+          final short = currentUrl.length > 72
+              ? '${currentUrl.substring(0, 72)}...'
+              : currentUrl;
+          parts.add('停留: $short');
         }
-      });
+        parts.add('iframe: ${detectedIframes.length}个');
+        parts.add('候选: $seenCandidates');
+        if (lastWebError.isNotEmpty) {
+          parts.add('错误: $lastWebError');
+        }
+        return parts.join(' | ');
+      }
 
-      session.start();
-      onStatus?.call('正在后台解析播放页资源（屏蔽弹窗与广告脚本，最长 15s）...');
-      await webview.loadUrl(playPageUrl);
+      final session = SnifferSessionController(
+        timeout: timeout,
+        diagnosticsProvider: buildDiagnostics,
+        onDisposeBackend: () async {
+          await msgSub?.cancel();
+          await urlSub?.cancel();
+          await errSub?.cancel();
+          await _safeDispose(webview);
+        },
+      );
 
-      return await session.future;
-    } catch (e) {
-      await session.disposeNow();
-      rethrow;
-    }
+      try {
+        await webview.initialize();
+        await webview.setPopupWindowPolicy(WebviewPopupWindowPolicy.deny);
+        final ua = rule.userAgent.isNotEmpty
+            ? rule.userAgent
+            : KazumiRuleEngine.defaultUserAgent;
+        await webview.setUserAgent(ua);
+
+        // 注入顶层 + 全层 iframe 嗅探与 postMessage 中继脚本
+        await webview.addScriptToExecuteOnDocumentCreated(_snifferInjectionJs);
+        await _attachAndWaitViewport(webview);
+
+        urlSub = webview.url.listen((u) {
+          if (u.isNotEmpty) currentUrl = u;
+        });
+
+        msgSub = webview.webMessage.listen((raw) {
+          if (session.state != SniffSessionState.running) return;
+          try {
+            final Map<String, dynamic> data = raw is String
+                ? jsonDecode(raw) as Map<String, dynamic>
+                : (raw is Map ? Map<String, dynamic>.from(raw) : const {});
+            final msgType = data['type'] as String? ?? '';
+
+            if (msgType == 'iframe_detected') {
+              final iframeUrl = (data['url'] as String? ?? '').trim();
+              if (iframeUrl.isNotEmpty &&
+                  iframeUrl.startsWith('http') &&
+                  detectedIframes.add(iframeUrl)) {
+                final embedded =
+                    VideoStreamFilter.tryExtractEmbeddedStreamUrl(iframeUrl);
+                if (embedded != null) {
+                  sw.stop();
+                  final headers = VideoStreamFilter.buildPlaybackHeaders(
+                    fallbackReferer: iframeUrl,
+                    fallbackUserAgent: ua,
+                    sniffedReferer: iframeUrl,
+                    sniffedUserAgent: data['userAgent'] as String?,
+                    sniffedOrigin: data['origin'] as String?,
+                    sniffedCookie: data['cookie'] as String?,
+                  );
+                  onStatus?.call(
+                    '从 iframe 参数捕获直链 (${sw.elapsedMilliseconds}ms)，正在移交 MPV...',
+                  );
+                  session.completeWithResult(
+                    SniffedStreamResult(
+                      streamUrl: embedded,
+                      headers: headers,
+                      sourcePageUrl: playPageUrl,
+                      elapsedMs: sw.elapsedMilliseconds,
+                    ),
+                  );
+                }
+              }
+              return;
+            }
+
+            if (msgType != 'video_candidate') return;
+            seenCandidates++;
+
+            final candidateUrl = (data['url'] as String? ?? '').trim();
+            final mime = data['mime'] as String?;
+            if (!VideoStreamFilter.isCleanVideoStreamUrl(
+              candidateUrl,
+              mimeType: mime,
+            )) {
+              return;
+            }
+
+            final headers = VideoStreamFilter.buildPlaybackHeaders(
+              fallbackReferer:
+                  rule.referer.isNotEmpty ? rule.referer : playPageUrl,
+              fallbackUserAgent: ua,
+              sniffedReferer: data['referer'] as String?,
+              sniffedUserAgent: data['userAgent'] as String?,
+              sniffedOrigin: data['origin'] as String?,
+              sniffedCookie: data['cookie'] as String?,
+            );
+
+            sw.stop();
+            onStatus?.call(
+              '嗅探成功 (${sw.elapsedMilliseconds}ms)，正在销毁后台 WebView2 并移交 MPV...',
+            );
+            session.completeWithResult(
+              SniffedStreamResult(
+                streamUrl: candidateUrl,
+                headers: headers,
+                sourcePageUrl: playPageUrl,
+                elapsedMs: sw.elapsedMilliseconds,
+              ),
+            );
+          } catch (_) {}
+        });
+
+        errSub = webview.onLoadError.listen((status) {
+          lastWebError = status.name;
+          if (session.state == SniffSessionState.running &&
+              status != WebErrorStatus.WebErrorStatusConnectionAborted &&
+              status != WebErrorStatus.WebErrorStatusOperationCanceled) {
+            session.failWithError(
+              StateError(
+                '隐藏 WebView2 加载失败 (${status.name} | ${buildDiagnostics()})',
+              ),
+            );
+          }
+        });
+
+        session.start();
+        onStatus?.call(
+          '正在后台穿透 iframe 解析播放页（最长 ${timeout.inSeconds}s）...',
+        );
+        await webview.loadUrl(playPageUrl);
+
+        return await session.future;
+      } catch (e) {
+        await session.disposeNow();
+        rethrow;
+      }
+    });
   }
 
-  /// 注入脚本：拦截 fetch / XHR / PerformanceObserver / <video> src，屏蔽 window.open 弹窗并自动静音
+  /// 全层 iframe 穿透注入脚本：
+  /// 1. 屏蔽弹窗，自动静音视频并在 2.5s 后触发暂停视频 .play() 促使其发起流请求
+  /// 2. 子 iframe 捕获后通过 window.top.postMessage 中继给顶层窗口，再统一转发给 chrome.webview.postMessage
+  /// 3. Hook fetch / XHR / HTMLMediaElement.src / HTMLSourceElement.src / setAttribute / MediaSource / PerformanceObserver
+  /// 4. 扫描所有 <iframe> src 上报用于诊断与直链参数解包
   static const String _snifferInjectionJs = r'''
 (function() {
   if (window.__rhodesSnifferInstalled) return;
   window.__rhodesSnifferInstalled = true;
 
+  var isTop = false;
+  try { isTop = (window === window.top); } catch (_) { isTop = false; }
+
   // 1. 屏蔽所有广告弹窗
   try { window.open = function() { return null; }; } catch (_) {}
 
+  function sendToHost(payload) {
+    try {
+      if (isTop && window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify(payload));
+        return true;
+      }
+      if (!isTop && window.top && window.top.postMessage) {
+        window.top.postMessage({ __rhodesSniff: true, payload: payload }, '*');
+        return true;
+      }
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(JSON.stringify(payload));
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  // 顶层窗口接收所有跨域子 iframe 的嗅探中继消息
+  if (isTop) {
+    try {
+      window.addEventListener('message', function(ev) {
+        try {
+          var d = ev && ev.data;
+          if (d && d.__rhodesSniff && d.payload) {
+            if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+              window.chrome.webview.postMessage(JSON.stringify(d.payload));
+            }
+          }
+        } catch (_) {}
+      }, false);
+    } catch (_) {}
+  }
+
+  var sentCache = {};
   function postCandidate(url, mime) {
     if (!url || typeof url !== 'string') return;
+    if (url.indexOf('blob:') === 0 || url.indexOf('data:') === 0) return;
     try {
       var abs = new URL(url, window.location.href).href;
       if (!/^https?:\/\//i.test(abs)) return;
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify({
-          type: 'video_candidate',
-          url: abs,
-          mime: mime || '',
-          referer: window.location.href || document.referrer || '',
-          origin: window.location.origin || '',
-          cookie: document.cookie || '',
-          userAgent: navigator.userAgent || ''
-        }));
-      }
+      var key = abs + '|' + (mime || '');
+      if (sentCache[key]) return;
+      sentCache[key] = 1;
+      sendToHost({
+        type: 'video_candidate',
+        url: abs,
+        mime: mime || '',
+        referer: window.location.href || document.referrer || '',
+        origin: window.location.origin || '',
+        cookie: (function(){ try { return document.cookie || ''; } catch (_) { return ''; } })(),
+        userAgent: navigator.userAgent || ''
+      });
     } catch (_) {}
   }
 
@@ -462,7 +761,7 @@ class HiddenWebViewSniffer {
     }
   } catch (_) {}
 
-  // 3. Hook XMLHttpRequest.open & send (同步监听响应 Content-Type，捕获无扩展名的 m3u8/mp4)
+  // 3. Hook XMLHttpRequest.open & send
   try {
     var origOpen = XMLHttpRequest.prototype.open;
     var origSend = XMLHttpRequest.prototype.send;
@@ -490,7 +789,7 @@ class HiddenWebViewSniffer {
     };
   } catch (_) {}
 
-  // 3b. Hook HTMLMediaElement.src setter 实时捕获 <video> 赋值
+  // 4. Hook HTMLMediaElement.src & HTMLSourceElement.src & setAttribute('src', ...)
   try {
     var mediaDesc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src');
     if (mediaDesc && mediaDesc.set) {
@@ -504,7 +803,54 @@ class HiddenWebViewSniffer {
     }
   } catch (_) {}
 
-  // 4. PerformanceObserver 捕获全量网络资源
+  try {
+    var srcDesc = Object.getOwnPropertyDescriptor(HTMLSourceElement.prototype, 'src');
+    if (srcDesc && srcDesc.set) {
+      Object.defineProperty(HTMLSourceElement.prototype, 'src', {
+        get: srcDesc.get,
+        set: function(v) {
+          try { if (v) postCandidate(v, this.type || ''); } catch (_) {}
+          return srcDesc.set.call(this, v);
+        }
+      });
+    }
+  } catch (_) {}
+
+  try {
+    var origSetAttr = Element.prototype.setAttribute;
+    Element.prototype.setAttribute = function(name, value) {
+      try {
+        if (name && String(name).toLowerCase() === 'src' && typeof value === 'string') {
+          var tag = (this.tagName || '').toUpperCase();
+          if (tag === 'VIDEO' || tag === 'SOURCE' || tag === 'AUDIO') {
+            postCandidate(value, '');
+          } else if (tag === 'IFRAME') {
+            var absIf = new URL(value, window.location.href).href;
+            sendToHost({
+              type: 'iframe_detected',
+              url: absIf,
+              origin: window.location.origin || '',
+              userAgent: navigator.userAgent || ''
+            });
+          }
+        }
+      } catch (_) {}
+      return origSetAttr.apply(this, arguments);
+    };
+  } catch (_) {}
+
+  // 5. PerformanceObserver + 历史资源扫描
+  function scanPerformance() {
+    try {
+      var entries = performance.getEntriesByType('resource') || [];
+      for (var i = 0; i < entries.length; i++) {
+        if (entries[i] && entries[i].name) {
+          postCandidate(entries[i].name, '');
+        }
+      }
+    } catch (_) {}
+  }
+
   try {
     var po = new PerformanceObserver(function(list) {
       var entries = list.getEntries();
@@ -517,8 +863,10 @@ class HiddenWebViewSniffer {
     po.observe({ entryTypes: ['resource'] });
   } catch (_) {}
 
-  // 5. 巡检 <video>/<source> 并强制静音暂停（防止后台串音）
-  function scanVideos() {
+  var tickCount = 0;
+  function scanDom() {
+    tickCount++;
+    scanPerformance();
     try {
       var vids = document.querySelectorAll('video, source');
       for (var i = 0; i < vids.length; i++) {
@@ -527,14 +875,40 @@ class HiddenWebViewSniffer {
         if (src) postCandidate(src, el.getAttribute('type') || '');
         if (el.tagName === 'VIDEO') {
           el.muted = true;
-          try { el.pause(); } catch (_) {}
+          if (tickCount >= 5 && el.paused) {
+            // 某些播放器延迟到用户点击/play() 才真正请求 m3u8，静音尝试触发加载
+            try { var p = el.play(); if (p && p.catch) p.catch(function(){}); } catch (_) {}
+          } else {
+            try { el.pause(); } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
+
+    try {
+      var frames = document.querySelectorAll('iframe');
+      for (var j = 0; j < frames.length; j++) {
+        var fsrc = frames[j].src || frames[j].getAttribute('src') || '';
+        if (fsrc && fsrc !== 'about:blank') {
+          var absF = new URL(fsrc, window.location.href).href;
+          var fKey = 'iframe|' + absF;
+          if (!sentCache[fKey]) {
+            sentCache[fKey] = 1;
+            sendToHost({
+              type: 'iframe_detected',
+              url: absF,
+              origin: window.location.origin || '',
+              userAgent: navigator.userAgent || ''
+            });
+          }
         }
       }
     } catch (_) {}
   }
 
-  setInterval(scanVideos, 450);
-  document.addEventListener('DOMContentLoaded', scanVideos);
+  setInterval(scanDom, 500);
+  document.addEventListener('DOMContentLoaded', scanDom);
+  window.addEventListener('load', scanDom);
 })();
 ''';
 }

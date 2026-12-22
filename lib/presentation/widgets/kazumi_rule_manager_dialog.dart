@@ -677,9 +677,11 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                                   BorderRadius.circular(4),
                                             ),
                                             child: Text(
-                                              r.useWebview
-                                                  ? 'WebView2 嗅探'
-                                                  : '直链解析',
+                                              r.isApiSearchMode
+                                                  ? 'API v${r.api}'
+                                                  : (r.useWebview
+                                                      ? 'WebView2 嗅探'
+                                                      : '直链解析'),
                                               style: const TextStyle(
                                                 fontSize: 9.5,
                                                 fontWeight: FontWeight.w600,
@@ -688,6 +690,29 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                               ),
                                             ),
                                           ),
+                                          if (r.isTruncatedLegacyApiRule) ...[
+                                            const SizedBox(width: 6),
+                                            Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 6,
+                                                vertical: 1.5,
+                                              ),
+                                              decoration: BoxDecoration(
+                                                color: const Color(0xFFFEF3C7),
+                                                borderRadius:
+                                                    BorderRadius.circular(4),
+                                              ),
+                                              child: const Text(
+                                                '新版 API 规则 · 请重新订阅更新',
+                                                style: TextStyle(
+                                                  fontSize: 9.5,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: Color(0xFFB45309),
+                                                ),
+                                              ),
+                                            ),
+                                          ],
                                         ],
                                       ),
                                       const SizedBox(height: 3),

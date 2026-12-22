@@ -517,20 +517,36 @@ class AppController extends ChangeNotifier {
 
   // ==================== Kazumi 在线纯净源规则管理与嗅探 ====================
 
+  List<KazumiRule> _mergeImportedRules(List<KazumiRule> incoming) {
+    final existingByName = <String, KazumiRule>{
+      for (final r in _kazumiRules) r.name.toLowerCase(): r,
+    };
+    int nextOrder = _kazumiRules.length;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return incoming.map((r) {
+      final prev = existingByName[r.name.toLowerCase()];
+      if (prev != null) {
+        return r.copyWith(
+          id: prev.id,
+          enabled: prev.enabled,
+          sortOrder: prev.sortOrder,
+          updatedAt: now,
+        );
+      }
+      return r.copyWith(
+        sortOrder: nextOrder++,
+        updatedAt: now,
+      );
+    }).toList();
+  }
+
   Future<int> importKazumiRulesFromJson(String rawJson) async {
     final parsed = KazumiRule.parseRulesPayload(rawJson);
-    final baseOrder = _kazumiRules.length;
-    final indexed = List.generate(
-      parsed.length,
-      (i) => parsed[i].copyWith(
-        sortOrder: baseOrder + i,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
-    await db.upsertKazumiRules(indexed);
+    final merged = _mergeImportedRules(parsed);
+    await db.upsertKazumiRules(merged);
     _kazumiRules = await db.loadKazumiRules();
     notifyListeners();
-    return indexed.length;
+    return merged.length;
   }
 
   Future<List<KazumiRepoIndexEntry>> fetchKazumiRepoEntries(String repoUrl) {
@@ -543,18 +559,11 @@ class AppController extends ChangeNotifier {
     final fetched =
         await KazumiRuleEngine.downloadSelectedRepoEntries(selected);
     if (fetched.isEmpty) return 0;
-    final baseOrder = _kazumiRules.length;
-    final indexed = List.generate(
-      fetched.length,
-      (i) => fetched[i].copyWith(
-        sortOrder: baseOrder + i,
-        updatedAt: DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
-    await db.upsertKazumiRules(indexed);
+    final merged = _mergeImportedRules(fetched);
+    await db.upsertKazumiRules(merged);
     _kazumiRules = await db.loadKazumiRules();
     notifyListeners();
-    return indexed.length;
+    return merged.length;
   }
 
   Future<int> importKazumiRulesFromRepoUrl(String repoUrl) async {

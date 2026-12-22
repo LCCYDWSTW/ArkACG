@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 import 'app/app_controller.dart';
 import 'app/rhodes_theme.dart';
 import 'core/diagnostics/v32_e2e_runner.dart';
+import 'core/kazumi/webview_sniffer.dart';
 import 'presentation/shell/main_shell.dart';
 
 void main(List<String> args) {
@@ -15,17 +16,38 @@ void main(List<String> args) {
   MediaKit.ensureInitialized();
 
   String? e2eLogPath;
+  String? kazumiLogPath;
+  String? kazumiRepoUrl;
   final idx = args.indexOf('--self-test-e2e');
   if (idx >= 0 && idx + 1 < args.length) {
     e2eLogPath = args[idx + 1];
   }
-  runApp(_BootstrapApp(e2eLogPath: e2eLogPath));
+  final kIdx = args.indexOf('--self-test-kazumi');
+  if (kIdx >= 0 && kIdx + 1 < args.length) {
+    kazumiLogPath = args[kIdx + 1];
+    if (kIdx + 2 < args.length && !args[kIdx + 2].startsWith('--')) {
+      kazumiRepoUrl = args[kIdx + 2];
+    }
+  }
+  runApp(
+    _BootstrapApp(
+      e2eLogPath: e2eLogPath,
+      kazumiLogPath: kazumiLogPath,
+      kazumiRepoUrl: kazumiRepoUrl,
+    ),
+  );
 }
 
 class _BootstrapApp extends StatefulWidget {
-  const _BootstrapApp({this.e2eLogPath});
+  const _BootstrapApp({
+    this.e2eLogPath,
+    this.kazumiLogPath,
+    this.kazumiRepoUrl,
+  });
 
   final String? e2eLogPath;
+  final String? kazumiLogPath;
+  final String? kazumiRepoUrl;
 
   @override
   State<_BootstrapApp> createState() => _BootstrapAppState();
@@ -93,6 +115,9 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       title: '私人高清动漫终端',
       debugShowCheckedModeBanner: false,
       theme: RhodesPalette.buildLightTheme(),
+      builder: (_, child) => HiddenWebViewOverlayHost(
+        child: child ?? const SizedBox.shrink(),
+      ),
       home: _error != null
           ? Scaffold(
               backgroundColor: RhodesPalette.bgCanvas,
@@ -130,12 +155,18 @@ class _BootstrapAppState extends State<_BootstrapApp> {
                     ),
                   ),
                 )
-              : widget.e2eLogPath != null
-                  ? V32LiveE2eScreen(
+              : widget.kazumiLogPath != null
+                  ? V34KazumiLiveTestScreen(
                       controller: _controller!,
-                      logFilePath: widget.e2eLogPath!,
+                      logFilePath: widget.kazumiLogPath!,
+                      repoIndexUrl: widget.kazumiRepoUrl,
                     )
-                  : MainShell(controller: _controller!),
+                  : widget.e2eLogPath != null
+                      ? V32LiveE2eScreen(
+                          controller: _controller!,
+                          logFilePath: widget.e2eLogPath!,
+                        )
+                      : MainShell(controller: _controller!),
     );
   }
 }

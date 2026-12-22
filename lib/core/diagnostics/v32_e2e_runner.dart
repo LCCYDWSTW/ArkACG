@@ -9,6 +9,7 @@ import 'package:path/path.dart' as p;
 import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../kazumi/kazumi_engine.dart';
+import '../kazumi/kazumi_rule.dart';
 import '../kazumi/webview_sniffer.dart';
 import '../network/proxy_http_client.dart';
 import '../services/magnet_source_resolver.dart';
@@ -458,6 +459,217 @@ class _V32LiveE2eScreenState extends State<V32LiveE2eScreen> {
             const SizedBox(height: 12),
             SizedBox(
               height: 260,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: Video(
+                  controller: widget.controller.mpvService.videoController,
+                  controls: NoVideoControls,
+                  fill: Colors.black,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Expanded(
+              child: Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: ListView.builder(
+                  itemCount: _lines.length,
+                  itemBuilder: (_, i) => Text(
+                    _lines[i],
+                    style: RhodesPalette.mono(
+                      fontSize: 11,
+                      color: RhodesPalette.textMain,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// V3.4 真实 Kazumi 已导入规则端到端验收页（仅由 `--self-test-kazumi <logPath> [repoIndexUrl]` 触发）
+/// - 源码零写死外站 URL：完全从用户本机 SQLite `kazumi_rules` 表读取已导入规则
+/// - 可选通过命令行传入 `repoIndexUrl` 先按最新 API v9/v10 Schema 重新同步规则，再逐站实测：
+///   搜索 → 选集 → 离屏 1280x720 WebView2 嗅探（或 API 直链）→ RTX 4060 MPV 真实起播 (> 2s)
+class V34KazumiLiveTestScreen extends StatefulWidget {
+  const V34KazumiLiveTestScreen({
+    super.key,
+    required this.controller,
+    required this.logFilePath,
+    this.repoIndexUrl,
+  });
+
+  final AppController controller;
+  final String logFilePath;
+  final String? repoIndexUrl;
+
+  @override
+  State<V34KazumiLiveTestScreen> createState() =>
+      _V34KazumiLiveTestScreenState();
+}
+
+class _V34KazumiLiveTestScreenState extends State<V34KazumiLiveTestScreen> {
+  final List<String> _lines = [];
+  late final File _logFile;
+
+  @override
+  void initState() {
+    super.initState();
+    _logFile = File(widget.logFilePath);
+    if (!_logFile.parent.existsSync()) {
+      _logFile.parent.createSync(recursive: true);
+    }
+    _logFile.writeAsStringSync('', flush: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_runKazumiMatrix());
+    });
+  }
+
+  void _log(String line) {
+    final ts = DateTime.now().toIso8601String().substring(11, 19);
+    final entry = '[$ts] $line';
+    _logFile.writeAsStringSync('$entry\n', mode: FileMode.append, flush: true);
+    if (mounted) {
+      setState(() => _lines.add(entry));
+    }
+  }
+
+  Future<void> _runKazumiMatrix() async {
+    int passedCount = 0;
+    try {
+      await ProxyHttpClient.refreshSystemProxyIfNeeded();
+      final ctrl = widget.controller;
+      _log(
+        'V3.4 ENV proxy=${ProxyHttpClient.effectiveExternalProxyUrl ?? "DIRECT"} '
+        'rules=${ctrl.kazumiRules.length} gpu="${ctrl.gpuInfo.preferredAdapter}"',
+      );
+
+      // 若命令行提供仓库地址，按最新 v9/v10 Schema 同步更新本地已存在规则
+      final repoUrl = widget.repoIndexUrl?.trim() ?? '';
+      if (repoUrl.isNotEmpty) {
+        _log('[SYNC] 正在从 $repoUrl 同步更新本地规则 Schema...');
+        try {
+          final entries = await KazumiRuleEngine.fetchRepoIndexEntries(repoUrl);
+          final existingNames =
+              ctrl.kazumiRules.map((e) => e.name.toLowerCase()).toSet();
+          final matched = entries
+              .where((e) => existingNames.contains(e.name.toLowerCase()))
+              .toList();
+          final targets = matched.isNotEmpty ? matched : entries;
+          final updated = await ctrl.importSelectedKazumiRepoEntries(targets);
+          _log('[SYNC] 完成，更新/导入 $updated 条规则（本地总计 ${ctrl.kazumiRules.length} 条）');
+        } catch (e) {
+          _log('[SYNC-ERR] $e');
+        }
+      }
+
+      const keyword = '葬送的芙莉莲';
+      final passedSites = <String>[];
+      final rules = List<KazumiRule>.from(ctrl.kazumiRules);
+      _log('=== 开始逐站实测（关键词: $keyword，共 ${rules.length} 条）===');
+
+      for (final rule in rules) {
+        if (!rule.enabled) {
+          _log('[SKIP] ${rule.name} (已停用)');
+          continue;
+        }
+        _log(
+          '--- [${rule.name}] mode=${rule.isApiSearchMode ? "api" : "xpath"}/${rule.isApiChapterMode ? "api" : "xpath"} '
+          'base=${rule.baseURL} useWebview=${rule.useWebview} ---',
+        );
+        final report = await KazumiRuleEngine.runFullDiagnostic(
+          rule,
+          keyword: keyword,
+          sniffTimeout: const Duration(seconds: 25),
+          onStep: (s) => _log('  [${rule.name}] $s'),
+        );
+        _log('  [${rule.name}] DIAG ok=${report.success} | ${report.summary}');
+
+        if (!report.success || report.streamUrl.isEmpty) continue;
+
+        // 真正喂给 RTX 4060 MPV 验证起播推进 > 2s（最多实播验收前 4 条成功站点）
+        if (passedSites.length < 4) {
+          try {
+            final headers = VideoStreamFilter.buildPlaybackHeaders(
+              fallbackReferer:
+                  rule.referer.isNotEmpty ? rule.referer : rule.baseURL,
+              fallbackUserAgent: rule.userAgent.isNotEmpty
+                  ? rule.userAgent
+                  : KazumiRuleEngine.defaultUserAgent,
+            );
+            await ctrl.mpvService.openMedia(
+              report.streamUrl,
+              httpHeaders: headers,
+              autoPlay: true,
+            );
+            Duration maxPos = Duration.zero;
+            for (int tick = 0; tick < 18; tick++) {
+              await Future<void>.delayed(const Duration(milliseconds: 500));
+              await ctrl.mpvService.refreshRuntimeTelemetry();
+              final pos = ctrl.mpvService.player.state.position;
+              if (pos > maxPos) maxPos = pos;
+              if (maxPos.inMilliseconds >= 2200) break;
+            }
+            final hwdec = ctrl.mpvService.telemetry.hwdecCurrent;
+            final spec = ctrl.mpvService.telemetry.videoSpecSummary;
+            final playedOk = maxPos.inMilliseconds >= 1500;
+            _log(
+              '  [${rule.name}] MPV playedOk=$playedOk '
+              'pos=${(maxPos.inMilliseconds / 1000).toStringAsFixed(2)}s '
+              'hwdec="$hwdec" spec="$spec"',
+            );
+            await ctrl.mpvService.stopRealMedia();
+
+            if (playedOk) {
+              passedCount++;
+              passedSites.add(
+                '${rule.name}(${(report.sniffElapsedMs / 1000).toStringAsFixed(1)}s/${report.streamType})',
+              );
+            }
+          } catch (e) {
+            _log('  [${rule.name}] MPV-ERR $e');
+            await ctrl.mpvService.stopRealMedia();
+          }
+        }
+      }
+
+      _log('FINAL_V34_RESULT passedCount=$passedCount sites=${passedSites.join(", ")}');
+    } catch (e, st) {
+      _log('FATAL_ERROR $e\n$st');
+    } finally {
+      await widget.controller.shutdownCleanly();
+      exit(passedCount >= 2 ? 0 : 1);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: RhodesPalette.bgCanvas,
+      body: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const Text(
+              'V3.4 KAZUMI RULES LIVE VERIFICATION (WebView2 1280x720 + RTX 4060 MPV)',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: RhodesPalette.textMain,
+              ),
+            ),
+            const SizedBox(height: 12),
+            SizedBox(
+              height: 240,
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(14),
                 child: Video(

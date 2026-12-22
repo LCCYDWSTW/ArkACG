@@ -128,17 +128,27 @@ class ProxyHttpClient {
 
   static HttpClient createDartHttpClient({
     Duration connectionTimeout = const Duration(seconds: 12),
+    bool allowBadCertificates = false,
   }) {
     final client = HttpClient()
       ..connectionTimeout = connectionTimeout
       ..findProxy = resolveProxyDirectiveForUri;
+    if (allowBadCertificates) {
+      client.badCertificateCallback = (X509Certificate cert, String host, int port) => true;
+    }
     return client;
   }
 
   static http.Client createClient({
     Duration connectionTimeout = const Duration(seconds: 12),
+    bool allowBadCertificates = false,
   }) {
-    return IOClient(createDartHttpClient(connectionTimeout: connectionTimeout));
+    return IOClient(
+      createDartHttpClient(
+        connectionTimeout: connectionTimeout,
+        allowBadCertificates: allowBadCertificates,
+      ),
+    );
   }
 }
 

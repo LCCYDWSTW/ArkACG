@@ -23,6 +23,13 @@ class KazumiRule {
   final String chapterRoads;
   final String chapterResult;
 
+  // Kazumi API v9/v10 模式扩展字段
+  final String searchMode;
+  final String chapterMode;
+  final Map<String, dynamic>? searchApiConfig;
+  final Map<String, dynamic>? chapterApiConfig;
+  final Map<String, dynamic>? antiCrawlerConfig;
+
   // 本地管理字段
   final bool enabled;
   final int sortOrder;
@@ -49,12 +56,29 @@ class KazumiRule {
     required this.searchResult,
     required this.chapterRoads,
     required this.chapterResult,
+    this.searchMode = 'xpath',
+    this.chapterMode = 'xpath',
+    this.searchApiConfig,
+    this.chapterApiConfig,
+    this.antiCrawlerConfig,
     this.enabled = true,
     this.sortOrder = 0,
     this.updatedAt = 0,
   });
 
+  bool get isApiSearchMode =>
+      searchMode.toLowerCase() == 'api' && searchApiConfig != null;
+
+  bool get isApiChapterMode =>
+      chapterMode.toLowerCase() == 'api' && chapterApiConfig != null;
+
+  /// 旧版客户端导入 v9/v10 API 规则时曾丢弃 searchApiConfig，导致 searchURL 为空
+  bool get isTruncatedLegacyApiRule =>
+      !isApiSearchMode && searchURL.isEmpty && (int.tryParse(api) ?? 0) >= 9;
+
   KazumiRule copyWith({
+    String? id,
+    String? api,
     String? name,
     String? version,
     bool? multiSources,
@@ -72,13 +96,18 @@ class KazumiRule {
     String? searchResult,
     String? chapterRoads,
     String? chapterResult,
+    String? searchMode,
+    String? chapterMode,
+    Map<String, dynamic>? searchApiConfig,
+    Map<String, dynamic>? chapterApiConfig,
+    Map<String, dynamic>? antiCrawlerConfig,
     bool? enabled,
     int? sortOrder,
     int? updatedAt,
   }) =>
       KazumiRule(
-        id: id,
-        api: api,
+        id: id ?? this.id,
+        api: api ?? this.api,
         type: type,
         name: name ?? this.name,
         version: version ?? this.version,
@@ -97,12 +126,17 @@ class KazumiRule {
         searchResult: searchResult ?? this.searchResult,
         chapterRoads: chapterRoads ?? this.chapterRoads,
         chapterResult: chapterResult ?? this.chapterResult,
+        searchMode: searchMode ?? this.searchMode,
+        chapterMode: chapterMode ?? this.chapterMode,
+        searchApiConfig: searchApiConfig ?? this.searchApiConfig,
+        chapterApiConfig: chapterApiConfig ?? this.chapterApiConfig,
+        antiCrawlerConfig: antiCrawlerConfig ?? this.antiCrawlerConfig,
         enabled: enabled ?? this.enabled,
         sortOrder: sortOrder ?? this.sortOrder,
         updatedAt: updatedAt ?? this.updatedAt,
       );
 
-  /// 换网址秒修：同步替换 baseURL 与 searchURL 中的旧域名
+  /// 换网址秒修：同步替换 baseURL、searchURL、referer 及 API 配置 JSON 中的旧域名
   KazumiRule withReplacedDomain(String newBaseUrl) {
     final cleanNew = newBaseUrl.trim().replaceAll(RegExp(r'/+$'), '');
     final cleanOld = baseURL.trim().replaceAll(RegExp(r'/+$'), '');
@@ -112,15 +146,26 @@ class KazumiRule {
     final updatedReferer = (cleanOld.isNotEmpty && referer.contains(cleanOld))
         ? referer.replaceFirst(cleanOld, cleanNew)
         : referer;
+
+    Map<String, dynamic>? replaceInMap(Map<String, dynamic>? src) {
+      if (src == null || cleanOld.isEmpty) return src;
+      final raw = jsonEncode(src);
+      if (!raw.contains(cleanOld)) return src;
+      return jsonDecode(raw.replaceAll(cleanOld, cleanNew))
+          as Map<String, dynamic>;
+    }
+
     return copyWith(
       baseURL: cleanNew,
       searchURL: updatedSearch,
       referer: updatedReferer,
+      searchApiConfig: replaceInMap(searchApiConfig),
+      chapterApiConfig: replaceInMap(chapterApiConfig),
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
   }
 
-  /// 导出为标准 Kazumi JSON（保留 muliSources 兼容拼写）
+  /// 导出为标准 Kazumi JSON（保留 muliSources 兼容拼写与 v9/v10 API 配置）
   Map<String, dynamic> toKazumiJson() => {
         'api': api,
         'type': type,
@@ -141,6 +186,11 @@ class KazumiRule {
         'searchResult': searchResult,
         'chapterRoads': chapterRoads,
         'chapterResult': chapterResult,
+        'searchMode': searchMode,
+        'chapterMode': chapterMode,
+        if (searchApiConfig != null) 'searchApiConfig': searchApiConfig,
+        if (chapterApiConfig != null) 'chapterApiConfig': chapterApiConfig,
+        if (antiCrawlerConfig != null) 'antiCrawlerConfig': antiCrawlerConfig,
       };
 
   Map<String, Object?> toDbMap() => {
@@ -205,10 +255,25 @@ class KazumiRule {
       searchResult: (json['searchResult'] as String? ?? '').trim(),
       chapterRoads: (json['chapterRoads'] as String? ?? '').trim(),
       chapterResult: (json['chapterResult'] as String? ?? '').trim(),
+      searchMode: (json['searchMode'] as String? ?? 'xpath').trim(),
+      chapterMode: (json['chapterMode'] as String? ?? 'xpath').trim(),
+      searchApiConfig: _parseMap(json['searchApiConfig']),
+      chapterApiConfig: _parseMap(json['chapterApiConfig']),
+      antiCrawlerConfig: _parseMap(json['antiCrawlerConfig']),
       enabled: enabledOverride ?? true,
       sortOrder: sortOrderOverride ?? 0,
       updatedAt: updatedAtOverride ?? DateTime.now().millisecondsSinceEpoch,
     );
+  }
+
+  static Map<String, dynamic>? _parseMap(dynamic val) {
+    if (val is Map<String, dynamic>) {
+      return Map<String, dynamic>.from(val);
+    }
+    if (val is Map) {
+      return val.map((k, v) => MapEntry(k.toString(), v));
+    }
+    return null;
   }
 
   /// 支持单条规则 JSON 对象、规则数组 `[...]` 或仓库清单 `{ "rules": [...] }` / `{ "plugins": [...] }`

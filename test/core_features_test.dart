@@ -1103,4 +1103,254 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(batchOnly.first.subGroup, 'VCB-Studio');
     });
   });
+
+  group('V3.4 Kazumi TLS, API v9/v10, Enhanced XPath & 25s Sniffer Diagnostics', () {
+    test('ProxyHttpClient supports allowBadCertificates while keeping loopback DIRECT', () {
+      final client = ProxyHttpClient.createDartHttpClient(
+        allowBadCertificates: true,
+      );
+      expect(client, isA<HttpClient>());
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('http://127.0.0.1:18090/stream/test.mkv'),
+        ),
+        'DIRECT',
+      );
+      client.close(force: true);
+
+      final strictClient = ProxyHttpClient.createDartHttpClient();
+      expect(strictClient, isA<HttpClient>());
+      strictClient.close(force: true);
+
+      final ioClient = ProxyHttpClient.createClient(allowBadCertificates: true);
+      ioClient.close();
+    });
+
+    test('KazumiRule preserves API v9/v10 search/chapter configs & detects truncated legacy rules', () {
+      final legacyTruncated = KazumiRule.fromKazumiJson({
+        'api': '10',
+        'name': 'OldImportedV10',
+        'baseURL': 'https://example.org',
+        'searchURL': '',
+      });
+      expect(legacyTruncated.isTruncatedLegacyApiRule, isTrue);
+      expect(legacyTruncated.isApiSearchMode, isFalse);
+
+      final fullApiRule = KazumiRule.fromKazumiJson({
+        'api': '10',
+        'name': 'DemoApiV10',
+        'baseURL': 'https://old.example.org',
+        'searchMode': 'api',
+        'chapterMode': 'api',
+        'searchApiConfig': {
+          'request': {
+            'method': 'GET',
+            'url': 'https://old.example.org/api/search',
+            'query': {'wd': '@keyword'},
+          },
+          'listPath': r'$.info.rows[*]',
+          'namePath': r'$.vod_name',
+          'sourcePath': r'$.vod_id',
+        },
+        'chapterApiConfig': {
+          'request': {
+            'method': 'GET',
+            'url': 'https://old.example.org/api/detail',
+            'query': {'id': '@source'},
+          },
+          'format': 'delimited',
+          'roadNamesPath': r'$.info.vod_play_from',
+          'roadEpisodesPath': r'$.info.vod_play_url',
+          'roadSeparator': r'$$$',
+          'episodeSeparator': '#',
+          'fieldSeparator': r'$',
+          'episodePage': {
+            'url': 'https://old.example.org/play/@source/@roadNumber/@episodeNumber.html',
+            'query': {'src': '@episodeUrl'},
+          },
+        },
+      });
+      expect(fullApiRule.isApiSearchMode, isTrue);
+      expect(fullApiRule.isApiChapterMode, isTrue);
+      expect(fullApiRule.isTruncatedLegacyApiRule, isFalse);
+
+      final replaced = fullApiRule.withReplacedDomain('https://new.example.org');
+      expect(replaced.baseURL, 'https://new.example.org');
+      expect(
+        (replaced.searchApiConfig!['request'] as Map)['url'],
+        'https://new.example.org/api/search',
+      );
+      expect(
+        (replaced.chapterApiConfig!['episodePage'] as Map)['url'],
+        contains('https://new.example.org/play/'),
+      );
+
+      final roundTrip = KazumiRule.fromKazumiJson(replaced.toKazumiJson());
+      expect(roundTrip.searchMode, 'api');
+      expect(roundTrip.chapterMode, 'api');
+      expect(roundTrip.isApiSearchMode, isTrue);
+      expect(roundTrip.isApiChapterMode, isTrue);
+    });
+
+    test('KazumiRuleEngine parses API delimited and nested chapter payloads via JSONPath', () {
+      final delimitedRule = KazumiRule.fromKazumiJson({
+        'api': '9',
+        'name': 'DelimitedSite',
+        'baseURL': 'https://example.org',
+        'searchMode': 'api',
+        'chapterMode': 'api',
+        'searchApiConfig': {
+          'request': {'method': 'GET', 'url': 'https://example.org/search'},
+          'listPath': r'$.info.rows[*]',
+          'namePath': r'$.vod_name',
+          'sourcePath': r'$.vod_id',
+        },
+        'chapterApiConfig': {
+          'request': {'method': 'GET', 'url': 'https://example.org/detail'},
+          'format': 'delimited',
+          'roadNamesPath': r'$.info.vod_play_from',
+          'roadEpisodesPath': r'$.info.vod_play_url',
+          'roadSeparator': r'$$$',
+          'episodeSeparator': '#',
+          'fieldSeparator': r'$',
+          'episodePage': {
+            'url': 'https://example.org/vodplay/@source-@episodeNumber-@roadNumber.html',
+            'query': {'u': '@episodeUrl'},
+          },
+        },
+      });
+
+      final searchHits = KazumiRuleEngine.parseApiSearchJson(
+        delimitedRule,
+        r'{"info":{"rows":[{"vod_id":42,"vod_name":"测试番剧A"}]}}',
+      );
+      expect(searchHits.length, 1);
+      expect(searchHits.first.title, '测试番剧A');
+      expect(searchHits.first.detailUrl, '42');
+
+      final roads = KazumiRuleEngine.parseApiChapterRoadsJson(
+        delimitedRule,
+        r'{"info":{"vod_play_from":"主线$$$备线","vod_play_url":"第01集$ep1_tok#第02集$ep2_tok$$$第01集$alt1"}}',
+        source: '42',
+      );
+      expect(roads.length, 2);
+      expect(roads[0].roadName, '主线 (2集)');
+      expect(
+        roads[0].chapters[1].playPageUrl,
+        'https://example.org/vodplay/42-2-1.html?u=ep2_tok',
+      );
+
+      final nestedRule = KazumiRule.fromKazumiJson({
+        'api': '10',
+        'name': 'NestedSite',
+        'baseURL': 'https://nested.example.org',
+        'chapterMode': 'api',
+        'chapterApiConfig': {
+          'request': {'method': 'GET', 'url': 'https://nested.example.org/ep'},
+          'format': 'nested',
+          'roadsPath': '',
+          'episodesPath': r'$.data[*]',
+          'episodeNamePath': r'$.sort',
+          'episodeUrlPath': r'$.sort',
+          'episodePage': {
+            'url': 'https://nested.example.org/subject/@source',
+            'query': {'ep': '@episodeUrl'},
+          },
+        },
+      });
+      final nestedRoads = KazumiRuleEngine.parseApiChapterRoadsJson(
+        nestedRule,
+        r'{"data":[{"sort":1},{"sort":2}]}',
+        source: '999',
+      );
+      expect(nestedRoads.length, 1);
+      expect(nestedRoads.first.chapters.length, 2);
+      expect(
+        nestedRoads.first.chapters[1].playPageUrl,
+        'https://nested.example.org/subject/999?ep=2',
+      );
+    });
+
+    test('KazumiRuleEngine handles self-node dot, union pipe, axes fallback, and text()', () {
+      final dotRule = KazumiRule.fromKazumiJson({
+        'name': 'DotSite',
+        'baseURL': 'https://dot.example.org',
+        'searchURL': 'https://dot.example.org/s?wd=@keyword',
+        'searchList': "//section[contains(@class,'results')]//a[contains(@class,'card')]",
+        'searchName': '//div[2]/text()',
+        'searchResult': '.',
+      });
+      const searchHtml = '''
+<html><body>
+  <section class="results">
+    <a class="card" href="/anime/101.html"><div>badge</div><div>测试标题 Alpha</div></a>
+  </section>
+</body></html>
+''';
+      final hits = KazumiRuleEngine.parseSearchHtml(dotRule, searchHtml);
+      expect(hits.length, 1);
+      expect(hits.first.title, '测试标题 Alpha');
+      expect(hits.first.detailUrl, 'https://dot.example.org/anime/101.html');
+
+      final unionRule = KazumiRule.fromKazumiJson({
+        'name': 'UnionSite',
+        'baseURL': 'https://union.example.org',
+        'searchURL': 'https://union.example.org/s?wd=@keyword',
+        'chapterRoads': "//div[starts-with(@id,'playlist')]",
+        'chapterResult':
+            "//a[text()='1']/parent::li/a | //a[text()='1']/parent::li/following-sibling::li/a | //li/a",
+      });
+      const detailHtml = '''
+<html><body>
+  <div id="playlist1">
+    <ul>
+      <li><a href="/play/1-1.html">1</a></li>
+      <li><a href="/play/1-2.html">2</a></li>
+    </ul>
+  </div>
+</body></html>
+''';
+      final roads = KazumiRuleEngine.parseChapterRoadsHtml(unionRule, detailHtml);
+      expect(roads.length, 1);
+      expect(roads.first.chapters.length, 2);
+      expect(
+        roads.first.chapters.last.playPageUrl,
+        'https://union.example.org/play/1-2.html',
+      );
+    });
+
+    test('VideoStreamFilter unwraps iframe query streams and SnifferSessionController defaults to 25s with diagnostics', () async {
+      expect(
+        VideoStreamFilter.tryExtractEmbeddedStreamUrl(
+          'https://player.example.org/embed?url=https%3A%2F%2Fcdn.example.org%2Fvideo%2Findex.m3u8',
+        ),
+        'https://cdn.example.org/video/index.m3u8',
+      );
+      expect(KazumiRuleEngine.looksLikeJsChallenge('<html><title>Just a moment...</title></html>'), isTrue);
+
+      int disposeCalls = 0;
+      final defaultSession = SnifferSessionController(
+        onDisposeBackend: () async => disposeCalls++,
+      );
+      expect(defaultSession.timeout, const Duration(seconds: 25));
+
+      final fastTimeoutSession = SnifferSessionController(
+        timeout: const Duration(milliseconds: 80),
+        diagnosticsProvider: () => '停留: https://test.example/play | iframe: 2个',
+        onDisposeBackend: () async => disposeCalls++,
+      );
+      fastTimeoutSession.start();
+      Object? caught;
+      try {
+        await fastTimeoutSession.future;
+      } catch (e) {
+        caught = e;
+      }
+      expect(caught, isA<TimeoutException>());
+      expect(caught.toString(), contains('iframe: 2个'));
+      expect(caught.toString(), contains('https://test.example/play'));
+      expect(fastTimeoutSession.isBackendDisposed, isTrue);
+      expect(disposeCalls, 1);
+    });
+  });
 }
