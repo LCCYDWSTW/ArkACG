@@ -8,13 +8,22 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../domain/models/anime_models.dart';
 import '../../domain/slots/provider_slots.dart';
 
-/// 本地 SQLite 数据库管理：
+/// 本地 SQLite 数据库管理（Schema V2）：
 /// 严格区分 works / episodes / releases / media_streams / subtitle_tracks / watch_progress
-/// 续播进度按 (work_id, episode_number) 独立持久化，支持 JSON 导入/导出防归零。
+/// 彻底移除 V1 占位假数据，预置可自由编辑/启停的本地直读与 RSS/磁力插槽模板。
 class AppDatabase {
   AppDatabase._(this._db);
 
   final Database _db;
+
+  static const _legacyMockWorkIds = [
+    'summer-train',
+    'star-observer',
+    'rainy-cafe',
+    'coastal-breeze',
+    'night-courier',
+    'neon-records',
+  ];
 
   static Future<AppDatabase> open({String? customPath}) async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -37,13 +46,18 @@ class AppDatabase {
     final db = await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 1,
+        version: 2,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
         onCreate: (db, version) async {
           await _createSchema(db);
-          await _seedInitialData(db);
+          await _seedDefaultPluginSlots(db);
+        },
+        onUpgrade: (db, oldVersion, newVersion) async {
+          if (oldVersion < 2) {
+            await _migrateV1ToV2(db);
+          }
         },
       ),
     );
@@ -57,12 +71,18 @@ class AppDatabase {
       CREATE TABLE works (
         id TEXT PRIMARY KEY,
         title TEXT NOT NULL,
+        original_title TEXT NOT NULL DEFAULT '',
         description TEXT NOT NULL DEFAULT '',
-        score TEXT NOT NULL DEFAULT '9.0',
+        score TEXT NOT NULL DEFAULT '8.0',
+        year INTEGER NOT NULL DEFAULT 2026,
         categories TEXT NOT NULL DEFAULT '["all"]',
         air_day INTEGER NOT NULL DEFAULT 1,
-        air_time TEXT NOT NULL DEFAULT '22:00',
-        svg_scene_key TEXT NOT NULL DEFAULT 'trainStation',
+        air_time TEXT NOT NULL DEFAULT '23:00',
+        poster_url TEXT NOT NULL DEFAULT '',
+        banner_url TEXT NOT NULL DEFAULT '',
+        bangumi_id INTEGER,
+        anilist_id INTEGER,
+        total_episodes INTEGER NOT NULL DEFAULT 12,
         featured INTEGER NOT NULL DEFAULT 0,
         is_user_added INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
@@ -129,7 +149,7 @@ class AppDatabase {
       )
     ''');
 
-    // 6. 防归零续播进度表 — 严格按 (work_id, episode_number) 独立保存，不绑定特定流或链接
+    // 6. 防归零续播进度表 — 严格按 (work_id, episode_number) 独立保存
     await db.execute('''
       CREATE TABLE watch_progress (
         work_id TEXT NOT NULL,
@@ -142,7 +162,6 @@ class AppDatabase {
       )
     ''');
 
-    // 应用设置表 (KV)
     await db.execute('''
       CREATE TABLE app_settings (
         key TEXT PRIMARY KEY,
@@ -150,7 +169,6 @@ class AppDatabase {
       )
     ''');
 
-    // 可插拔片源与字幕插槽配置表（用户自定义，软件本体不写死外部站）
     await db.execute('''
       CREATE TABLE plugin_slots (
         id TEXT PRIMARY KEY,
@@ -164,181 +182,91 @@ class AppDatabase {
     ''');
   }
 
-  /// 初始化内置展示样例（与 anime-channel-prototype.html 1:1 对齐）及默认干净本地直读插槽
-  static Future<void> _seedInitialData(Database db) async {
+  static Future<void> _migrateV1ToV2(Database db) async {
+    final alterations = [
+      "ALTER TABLE works ADD COLUMN original_title TEXT NOT NULL DEFAULT ''",
+      'ALTER TABLE works ADD COLUMN year INTEGER NOT NULL DEFAULT 2026',
+      "ALTER TABLE works ADD COLUMN poster_url TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE works ADD COLUMN banner_url TEXT NOT NULL DEFAULT ''",
+      'ALTER TABLE works ADD COLUMN bangumi_id INTEGER',
+      'ALTER TABLE works ADD COLUMN anilist_id INTEGER',
+      'ALTER TABLE works ADD COLUMN total_episodes INTEGER NOT NULL DEFAULT 12',
+    ];
+    for (final sql in alterations) {
+      try {
+        await db.execute(sql);
+      } catch (_) {}
+    }
+
+    // 清除 V1 占位假番剧数据，保留用户已添加的本地视频与真实续播记录
+    final placeholders = List.filled(_legacyMockWorkIds.length, '?').join(',');
+    await db.delete(
+      'works',
+      where: 'id IN ($placeholders)',
+      whereArgs: _legacyMockWorkIds,
+    );
+    await db.delete(
+      'watch_progress',
+      where: 'work_id IN ($placeholders)',
+      whereArgs: _legacyMockWorkIds,
+    );
+
+    await _seedDefaultPluginSlots(db);
+  }
+
+  /// 预置默认插槽（所有 RSS 域名均为数据库中的可编辑规则，用户可在「我」页面随时改域名、启停或删除）
+  static Future<void> _seedDefaultPluginSlots(Database db) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final sampleWorks = <Map<String, dynamic>>[
+    final presets = [
       {
-        'id': 'summer-train',
-        'title': '夏末电车',
-        'desc': '沿着海岸线缓缓驶向黄昏的末班电车，两位少年在夏末最后一站交换了未寄出的信件。',
-        'score': '9.6',
-        'cats': ['all', 'bd', 'hot'],
-        'day': 2,
-        'airTime': '22:30',
-        'svg': 'trainStation',
-        'featured': true,
-        'edition': 'BD 原画',
-        'lastEp': 4,
-        'lastSec': 612,
+        'id': 'builtin_local_files',
+        'name': '本地文件直读槽',
+        'kind': 'source',
+        'slot_type': 'local_directory',
+        'enabled': 1,
+        'config_json': jsonEncode({'directories': <String>[]}),
+        'created_at': now,
       },
       {
-        'id': 'star-observer',
-        'title': '星轨观测者',
-        'desc': '在俯瞰海湾的山顶天文台里，记录三百年前跨越光年落入眼眸的微弱星光。',
-        'score': '9.5',
-        'cats': ['all', 'bd'],
-        'day': 5,
-        'airTime': '23:00',
-        'svg': 'starryObservatory',
-        'featured': true,
-        'edition': 'BD 原画',
-        'lastEp': 2,
-        'lastSec': 385,
+        'id': 'builtin_local_subtitles',
+        'name': '本地外挂字幕槽',
+        'kind': 'subtitle',
+        'slot_type': 'local_subtitle',
+        'enabled': 1,
+        'config_json': jsonEncode({'directories': <String>[]}),
+        'created_at': now + 1,
       },
       {
-        'id': 'rainy-cafe',
-        'title': '雨季咖啡馆',
-        'desc': '只在东京梅雨夜亮起霓虹灯的巷尾咖啡馆，为躲雨的旅人端上一杯能回放记忆的手冲咖啡。',
-        'score': '9.3',
-        'cats': ['all', 'hot', 'bd'],
-        'day': 6,
-        'airTime': '21:30',
-        'svg': 'rainyAlley',
-        'featured': true,
-        'edition': 'BD 原画',
-        'lastEp': 6,
-        'lastSec': 940,
+        'id': 'preset_mikan_rss',
+        'name': '蜜柑计划 Mikan RSS（可改域名）',
+        'kind': 'source',
+        'slot_type': 'rss_magnet',
+        'enabled': 1,
+        'config_json': jsonEncode({
+          'url': 'https://mikanani.me/RSS/Search?searchstr={query}',
+        }),
+        'created_at': now + 2,
       },
       {
-        'id': 'coastal-breeze',
-        'title': '海风与白昼',
-        'desc': '单车、汽水与海边的防波堤，记录海滨小镇无忧无虑的夏日日常。',
-        'score': '9.1',
-        'cats': ['all', 'hot'],
-        'day': 1,
-        'airTime': '20:00',
-        'svg': 'trainStation',
-        'featured': false,
-        'edition': 'WEB-DL',
-        'lastEp': 3,
-        'lastSec': 420,
-      },
-      {
-        'id': 'night-courier',
-        'title': '夜行邮差',
-        'desc': '只在午夜营业的海岸邮局，为失眠的城市递送来自过去的明信片。',
-        'score': '9.0',
-        'cats': ['all', 'bd'],
-        'day': 3,
-        'airTime': '23:30',
-        'svg': 'starryObservatory',
-        'featured': false,
-        'edition': 'BD 原画',
-        'lastEp': 5,
-        'lastSec': 710,
-      },
-      {
-        'id': 'neon-records',
-        'title': '霓虹唱片行',
-        'desc': '藏在涩谷地下二层的二手黑胶店，每一张唱片都封印着一段未完的夏日旋律。',
-        'score': '8.9',
-        'cats': ['all', 'hot'],
-        'day': 0,
-        'airTime': '22:00',
-        'svg': 'rainyAlley',
-        'featured': false,
-        'edition': 'WEB-DL',
-        'lastEp': 1,
-        'lastSec': 180,
+        'id': 'preset_generic_bt_rss',
+        'name': '通用 BT RSS 检索模板（可改域名）',
+        'kind': 'source',
+        'slot_type': 'rss_magnet',
+        'enabled': 1,
+        'config_json': jsonEncode({
+          'url': 'https://share.dmhy.org/topics/rss/rss.xml?keyword={query}',
+        }),
+        'created_at': now + 3,
       },
     ];
 
-    final batch = db.batch();
-    for (int i = 0; i < sampleWorks.length; i++) {
-      final w = sampleWorks[i];
-      final workId = w['id'] as String;
-      batch.insert('works', {
-        'id': workId,
-        'title': w['title'],
-        'description': w['desc'],
-        'score': w['score'],
-        'categories': jsonEncode(w['cats']),
-        'air_day': w['day'],
-        'air_time': w['airTime'],
-        'svg_scene_key': w['svg'],
-        'featured': (w['featured'] as bool) ? 1 : 0,
-        'is_user_added': 0,
-        'created_at': now - i * 1000,
-      });
-
-      final bdId = '${workId}_rel_bd';
-      final webId = '${workId}_rel_web';
-      final primaryIsBd = w['edition'] == 'BD 原画';
-
-      batch.insert('releases', {
-        'id': primaryIsBd ? bdId : webId,
-        'work_id': workId,
-        'release_type': primaryIsBd ? 'BD 原画' : 'WEB-DL',
-        'label': primaryIsBd ? 'BDMV Remux 1080p' : 'WEB-DL 1080p',
-        'video_spec': primaryIsBd
-            ? '1080p · HEVC 10bit · FLAC 2.0'
-            : '1080p · H.264 8bit · AAC 2.0',
-        'sub_group': '简中 ASS',
-      });
-      batch.insert('releases', {
-        'id': primaryIsBd ? webId : bdId,
-        'work_id': workId,
-        'release_type': primaryIsBd ? 'WEB-DL' : 'BD 原画',
-        'label': primaryIsBd ? 'WEB-DL 1080p' : 'BDMV Remux 1080p',
-        'video_spec': primaryIsBd
-            ? '1080p · H.264 8bit · AAC 2.0'
-            : '1080p · HEVC 10bit · FLAC 2.0',
-        'sub_group': '简中 ASS',
-      });
-
-      for (int ep = 1; ep <= 8; ep++) {
-        final epId = '${workId}_ep_$ep';
-        batch.insert('episodes', {
-          'id': epId,
-          'work_id': workId,
-          'episode_number': ep,
-          'title': '第 ${ep.toString().padLeft(2, '0')} 集',
-          'duration_seconds': 1440,
-        });
-      }
-
-      batch.insert('watch_progress', {
-        'work_id': workId,
-        'episode_number': w['lastEp'],
-        'position_seconds': w['lastSec'],
-        'duration_seconds': 1440,
-        'last_release_type': w['edition'],
-        'updated_at': now - i * 60000,
-      });
+    for (final row in presets) {
+      await db.insert(
+        'plugin_slots',
+        row,
+        conflictAlgorithm: ConflictAlgorithm.ignore,
+      );
     }
-
-    // 默认内置两个完全本地/干净的可插拔插槽（零外部站硬编码）
-    batch.insert('plugin_slots', {
-      'id': 'builtin_local_files',
-      'name': '本地文件直读槽',
-      'kind': 'source',
-      'slot_type': 'local_directory',
-      'enabled': 1,
-      'config_json': jsonEncode({'directories': <String>[]}),
-      'created_at': now,
-    });
-    batch.insert('plugin_slots', {
-      'id': 'builtin_local_subtitles',
-      'name': '本地外挂字幕槽',
-      'kind': 'subtitle',
-      'slot_type': 'local_subtitle',
-      'enabled': 1,
-      'config_json': jsonEncode({'directories': <String>[]}),
-      'created_at': now,
-    });
-
-    await batch.commit(noResult: true);
   }
 
   // ==================== Queries & Writes ====================
@@ -451,7 +379,6 @@ class AppDatabase {
     return rows.map(SubtitleTrackModel.fromMap).toList();
   }
 
-  /// 防归零续播写入：按 (work_id, episode_number) 独立保存，不随片源/链接变化归零
   Future<void> saveWatchProgress({
     required String workId,
     required int episodeNumber,
@@ -487,7 +414,7 @@ class AppDatabase {
     return WatchProgress.fromMap(rows.first);
   }
 
-  Future<List<WatchProgress>> getRecentWatchProgress({int limit = 10}) async {
+  Future<List<WatchProgress>> getRecentWatchProgress({int limit = 12}) async {
     final rows = await _db.query(
       'watch_progress',
       orderBy: 'updated_at DESC',
@@ -558,7 +485,7 @@ class AppDatabase {
     final slots = await _db.query('plugin_slots');
 
     final payload = {
-      'schemaVersion': 1,
+      'schemaVersion': 2,
       'exportedAt': DateTime.now().toIso8601String(),
       'settings': settings.toJson(),
       'works': works,
@@ -575,7 +502,7 @@ class AppDatabase {
   Future<int> importBackupJson(String jsonString) async {
     final decoded = jsonDecode(jsonString) as Map<String, dynamic>;
     final schemaVersion = decoded['schemaVersion'] as int? ?? 1;
-    if (schemaVersion != 1) {
+    if (schemaVersion != 1 && schemaVersion != 2) {
       throw FormatException('Unsupported backup schema version: $schemaVersion');
     }
 
@@ -593,9 +520,14 @@ class AppDatabase {
         final list = (decoded[table] as List?) ?? const [];
         for (final item in list) {
           if (item is Map<String, dynamic>) {
+            final clean = Map<String, Object?>.from(item);
+            // 兼容 V1 备份移除旧字段 svg_scene_key
+            if (table == 'works') {
+              clean.remove('svg_scene_key');
+            }
             await txn.insert(
               table,
-              item,
+              clean,
               conflictAlgorithm: ConflictAlgorithm.replace,
             );
           }

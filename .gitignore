@@ -58,3 +58,8 @@ local_data/
 *cookie*
 user_slots.local.json
 backup_*.json
+
+# Local TorrServer binary & runtime API cache (do not commit binaries or local cache)
+bin/*.exe
+api_cache/
+torrserver_data/

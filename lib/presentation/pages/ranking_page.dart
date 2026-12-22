@@ -1,38 +1,51 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/rhodes_theme.dart';
+import '../../core/cache/temp_cache_manager.dart';
+import '../../core/network/cached_image_provider.dart';
 import '../../domain/models/anime_models.dart';
-import '../widgets/scene_illustrations.dart';
 
-/// 第 2 屏：番剧排行（罗德岛冷浅灰几何线框背景 + 分类胶囊 + 双列毛玻璃排行卡片）
+/// 第 2 屏：番剧排行（真实 Bangumi / AniList 榜单：当季热门 / 历史高分 / 剧场版）
 class RankingPage extends StatefulWidget {
   const RankingPage({
     super.key,
-    required this.items,
+    required this.seasonalItems,
+    required this.topItems,
+    required this.movieItems,
+    required this.cacheManager,
+    required this.sourceStatus,
     required this.onOpenPlayer,
+    required this.onRefreshCatalog,
   });
 
-  final List<AnimeShowcaseItem> items;
+  final List<AnimeShowcaseItem> seasonalItems;
+  final List<AnimeShowcaseItem> topItems;
+  final List<AnimeShowcaseItem> movieItems;
+  final TempCacheManager cacheManager;
+  final String sourceStatus;
   final ValueChanged<AnimeShowcaseItem> onOpenPlayer;
+  final VoidCallback onRefreshCatalog;
 
   @override
   State<RankingPage> createState() => _RankingPageState();
 }
 
 class _RankingPageState extends State<RankingPage> {
-  String _selectedCategory = 'all';
+  String _selectedTab = 'seasonal';
 
-  static const _filters = [
-    ('all', '总榜'),
-    ('hot', '新番热播'),
-    ('bd', '蓝光推荐'),
+  static const _tabs = [
+    ('seasonal', '当季热门'),
+    ('top', '历史高分'),
+    ('movie', '剧场版'),
   ];
 
   @override
   Widget build(BuildContext context) {
-    final filtered = widget.items
-        .where((item) => item.work.categories.contains(_selectedCategory))
-        .toList();
+    final list = switch (_selectedTab) {
+      'top' => widget.topItems,
+      'movie' => widget.movieItems,
+      _ => widget.seasonalItems,
+    };
 
     return RhodesArchitecturalBackground(
       watermarkText: 'RANKING // ARCHIVE',
@@ -45,7 +58,6 @@ class _RankingPageState extends State<RankingPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Header + Category Filter Pills
                 Wrap(
                   alignment: WrapAlignment.spaceBetween,
                   crossAxisAlignment: WrapCrossAlignment.center,
@@ -72,78 +84,111 @@ class _RankingPageState extends State<RankingPage> {
                             color: RhodesPalette.textMain,
                           ),
                         ),
+                        const SizedBox(width: 12),
+                        Text(
+                          widget.sourceStatus,
+                          style: RhodesPalette.mono(
+                            fontSize: 11,
+                            color: RhodesPalette.textMuted,
+                          ),
+                        ),
                       ],
                     ),
-                    FrostedGlassBox(
-                      blur: 18,
-                      borderRadius: BorderRadius.circular(999),
-                      padding: const EdgeInsets.all(4),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: _filters.map((f) {
-                          final active = f.$1 == _selectedCategory;
-                          return MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              onTap: () =>
-                                  setState(() => _selectedCategory = f.$1),
-                              child: AnimatedContainer(
-                                duration: const Duration(milliseconds: 180),
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 16,
-                                  vertical: 6,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: active
-                                      ? RhodesPalette.accentCyan
-                                      : Colors.transparent,
-                                  borderRadius: BorderRadius.circular(999),
-                                ),
-                                child: Text(
-                                  f.$2,
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w500,
-                                    color: active
-                                        ? Colors.white
-                                        : RhodesPalette.textSecondary,
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        FrostedGlassBox(
+                          blur: 18,
+                          borderRadius: BorderRadius.circular(999),
+                          padding: const EdgeInsets.all(4),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: _tabs.map((f) {
+                              final active = f.$1 == _selectedTab;
+                              return MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  onTap: () =>
+                                      setState(() => _selectedTab = f.$1),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 180),
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 16,
+                                      vertical: 6,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: active
+                                          ? RhodesPalette.accentCyan
+                                          : Colors.transparent,
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                    child: Text(
+                                      f.$2,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w500,
+                                        color: active
+                                            ? Colors.white
+                                            : RhodesPalette.textSecondary,
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                            ),
-                          );
-                        }).toList(),
-                      ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        IconButton(
+                          tooltip: '刷新榜单',
+                          onPressed: widget.onRefreshCatalog,
+                          icon: const Icon(
+                            Icons.refresh_rounded,
+                            size: 18,
+                            color: RhodesPalette.textSecondary,
+                          ),
+                        ),
+                      ],
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
-                // 2-Column Responsive Grid
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final cols = constraints.maxWidth >= 780 ? 2 : 1;
-                    final spacing = 16.0;
-                    final cardWidth =
-                        (constraints.maxWidth - (cols - 1) * spacing) / cols;
+                if (list.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 64),
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: RhodesPalette.accentCyan,
+                      ),
+                    ),
+                  )
+                else
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cols = constraints.maxWidth >= 820 ? 2 : 1;
+                      const spacing = 16.0;
+                      final cardWidth =
+                          (constraints.maxWidth - (cols - 1) * spacing) / cols;
 
-                    return Wrap(
-                      spacing: spacing,
-                      runSpacing: spacing,
-                      children: List.generate(filtered.length, (idx) {
-                        final item = filtered[idx];
-                        return SizedBox(
-                          width: cardWidth,
-                          child: _RankingCard(
-                            rank: idx + 1,
-                            item: item,
-                            onTap: () => widget.onOpenPlayer(item),
-                          ),
-                        );
-                      }),
-                    );
-                  },
-                ),
+                      return Wrap(
+                        spacing: spacing,
+                        runSpacing: spacing,
+                        children: List.generate(list.length, (idx) {
+                          final item = list[idx];
+                          return SizedBox(
+                            width: cardWidth,
+                            child: _RankingCard(
+                              rank: idx + 1,
+                              item: item,
+                              cacheManager: widget.cacheManager,
+                              onTap: () => widget.onOpenPlayer(item),
+                            ),
+                          );
+                        }),
+                      );
+                    },
+                  ),
               ],
             ),
           ),
@@ -157,11 +202,13 @@ class _RankingCard extends StatefulWidget {
   const _RankingCard({
     required this.rank,
     required this.item,
+    required this.cacheManager,
     required this.onTap,
   });
 
   final int rank;
   final AnimeShowcaseItem item;
+  final TempCacheManager cacheManager;
   final VoidCallback onTap;
 
   @override
@@ -173,9 +220,8 @@ class _RankingCardState extends State<_RankingCard> {
 
   @override
   Widget build(BuildContext context) {
-    final isTop = widget.rank == 1;
-    final edition = widget.item.primaryEdition;
-    final isBd = edition == 'BD 原画';
+    final isTop = widget.rank <= 3;
+    final work = widget.item.work;
 
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -190,9 +236,9 @@ class _RankingCardState extends State<_RankingCard> {
           child: FrostedGlassBox(
             blur: 18,
             borderRadius: BorderRadius.circular(16),
-            color: const Color(0xC7F8FAFC),
+            color: const Color(0xCCF8FAFC),
             borderColor: _hovered
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.65)
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.72)
                 : const Color(0xE0FFFFFF),
             padding: const EdgeInsets.all(14),
             child: Row(
@@ -205,7 +251,7 @@ class _RankingCardState extends State<_RankingCard> {
                   decoration: BoxDecoration(
                     color: isTop
                         ? RhodesPalette.accentCyan
-                        : Colors.white.withValues(alpha: 0.85),
+                        : Colors.white.withValues(alpha: 0.88),
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Text(
@@ -219,32 +265,45 @@ class _RankingCardState extends State<_RankingCard> {
                 ),
                 const SizedBox(width: 14),
 
-                // 16:9 Thumbnail
+                // Crisp Unstretched Vertical Poster Thumbnail (3:4)
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: BorderRadius.circular(10),
                   child: SizedBox(
-                    width: 112,
-                    height: 63,
-                    child: SceneIllustration(
-                      sceneKey: widget.item.work.svgSceneKey,
+                    width: 62,
+                    height: 86,
+                    child: RhodesCachedImage(
+                      url: work.hasPoster ? work.posterUrl : work.bannerUrl,
+                      cacheManager: widget.cacheManager,
+                      fit: BoxFit.cover,
                     ),
                   ),
                 ),
                 const SizedBox(width: 14),
 
-                // Title & Edition / ASS Tags
+                // Title, Year, Synopsis
                 Expanded(
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
                       Text(
-                        widget.item.work.title,
+                        work.title,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: const TextStyle(
                           fontSize: 15.5,
                           fontWeight: FontWeight.w700,
                           color: RhodesPalette.textMain,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        work.description,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 11.5,
+                          color: RhodesPalette.textMuted,
+                          height: 1.4,
                         ),
                       ),
                       const SizedBox(height: 6),
@@ -258,20 +317,16 @@ class _RankingCardState extends State<_RankingCard> {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: isBd
-                                  ? RhodesPalette.accentCyan
-                                  : RhodesPalette.textMuted
-                                      .withValues(alpha: 0.15),
+                              color: RhodesPalette.accentCyan
+                                  .withValues(alpha: 0.14),
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
-                              edition,
-                              style: TextStyle(
-                                fontSize: 10.5,
+                              '${work.year} · ${work.totalEpisodes} 话',
+                              style: RhodesPalette.mono(
+                                fontSize: 10,
                                 fontWeight: FontWeight.w600,
-                                color: isBd
-                                    ? Colors.white
-                                    : RhodesPalette.textSecondary,
+                                color: RhodesPalette.accentCyanDark,
                               ),
                             ),
                           ),
@@ -281,16 +336,16 @@ class _RankingCardState extends State<_RankingCard> {
                               vertical: 2,
                             ),
                             decoration: BoxDecoration(
-                              color: RhodesPalette.accentCyan
-                                  .withValues(alpha: 0.15),
+                              color: RhodesPalette.textMuted
+                                  .withValues(alpha: 0.12),
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: const Text(
-                              'ASS 特效',
+                              '支持磁力检索 / ASS',
                               style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w600,
-                                color: RhodesPalette.accentCyanDark,
+                                fontSize: 10,
+                                fontWeight: FontWeight.w500,
+                                color: RhodesPalette.textSecondary,
                               ),
                             ),
                           ),
@@ -299,15 +354,15 @@ class _RankingCardState extends State<_RankingCard> {
                     ],
                   ),
                 ),
-                const SizedBox(width: 8),
+                const SizedBox(width: 10),
 
-                // Monospace Score
+                // Score
                 Padding(
                   padding: const EdgeInsets.only(right: 4),
                   child: Text(
-                    widget.item.work.score,
+                    work.score,
                     style: RhodesPalette.mono(
-                      fontSize: 18,
+                      fontSize: 19,
                       fontWeight: FontWeight.w700,
                       color: RhodesPalette.accentCyan,
                     ),

@@ -1,18 +1,23 @@
+import 'dart:ui';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/rhodes_theme.dart';
+import '../../core/cache/temp_cache_manager.dart';
+import '../../core/network/cached_image_provider.dart';
 import '../../domain/models/anime_models.dart';
-import '../widgets/scene_illustrations.dart';
 
-/// 第 3 屏：每周放送表（周一至周日切换胶囊 + 三列毛玻璃更新卡片）
+/// 第 3 屏：每周放送表（真实 Bangumi /calendar 或 AniList 周表数据，按周一至周日切换）
 class SchedulePage extends StatefulWidget {
   const SchedulePage({
     super.key,
     required this.items,
+    required this.cacheManager,
     required this.onOpenPlayer,
   });
 
   final List<AnimeShowcaseItem> items;
+  final TempCacheManager cacheManager;
   final ValueChanged<AnimeShowcaseItem> onOpenPlayer;
 
   @override
@@ -20,7 +25,6 @@ class SchedulePage extends StatefulWidget {
 }
 
 class _SchedulePageState extends State<SchedulePage> {
-  // DateTime.weekday: 1=Mon..7=Sun -> convert to 0=Sun, 1=Mon..6=Sat
   late int _selectedDay;
 
   static const _weekdays = [
@@ -44,7 +48,7 @@ class _SchedulePageState extends State<SchedulePage> {
     final matches =
         widget.items.where((a) => a.work.airDay == _selectedDay).toList();
     final displayList =
-        matches.isNotEmpty ? matches : widget.items.take(2).toList();
+        matches.isNotEmpty ? matches : widget.items.take(6).toList();
 
     return RhodesArchitecturalBackground(
       watermarkText: 'SCHEDULE // WEEKLY',
@@ -127,32 +131,43 @@ class _SchedulePageState extends State<SchedulePage> {
                     ),
                   ],
                 ),
-                const SizedBox(height: 24),
+                const SizedBox(height: 22),
 
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final cols = constraints.maxWidth >= 980
-                        ? 3
-                        : (constraints.maxWidth >= 620 ? 2 : 1);
-                    const spacing = 20.0;
-                    final cardWidth =
-                        (constraints.maxWidth - (cols - 1) * spacing) / cols;
+                if (displayList.isEmpty)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 64),
+                    child: Center(
+                      child: CircularProgressIndicator(
+                        color: RhodesPalette.accentCyan,
+                      ),
+                    ),
+                  )
+                else
+                  LayoutBuilder(
+                    builder: (context, constraints) {
+                      final cols = constraints.maxWidth >= 980
+                          ? 3
+                          : (constraints.maxWidth >= 620 ? 2 : 1);
+                      const spacing = 20.0;
+                      final cardWidth =
+                          (constraints.maxWidth - (cols - 1) * spacing) / cols;
 
-                    return Wrap(
-                      spacing: spacing,
-                      runSpacing: spacing,
-                      children: displayList.map((item) {
-                        return SizedBox(
-                          width: cardWidth,
-                          child: _ScheduleCard(
-                            item: item,
-                            onTap: () => widget.onOpenPlayer(item),
-                          ),
-                        );
-                      }).toList(),
-                    );
-                  },
-                ),
+                      return Wrap(
+                        spacing: spacing,
+                        runSpacing: spacing,
+                        children: displayList.map((item) {
+                          return SizedBox(
+                            width: cardWidth,
+                            child: _ScheduleCard(
+                              item: item,
+                              cacheManager: widget.cacheManager,
+                              onTap: () => widget.onOpenPlayer(item),
+                            ),
+                          );
+                        }).toList(),
+                      );
+                    },
+                  ),
               ],
             ),
           ),
@@ -163,9 +178,14 @@ class _SchedulePageState extends State<SchedulePage> {
 }
 
 class _ScheduleCard extends StatefulWidget {
-  const _ScheduleCard({required this.item, required this.onTap});
+  const _ScheduleCard({
+    required this.item,
+    required this.cacheManager,
+    required this.onTap,
+  });
 
   final AnimeShowcaseItem item;
+  final TempCacheManager cacheManager;
   final VoidCallback onTap;
 
   @override
@@ -177,7 +197,7 @@ class _ScheduleCardState extends State<_ScheduleCard> {
 
   @override
   Widget build(BuildContext context) {
-    final item = widget.item;
+    final work = widget.item.work;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -191,9 +211,9 @@ class _ScheduleCardState extends State<_ScheduleCard> {
           child: FrostedGlassBox(
             blur: 18,
             borderRadius: BorderRadius.circular(16),
-            color: const Color(0xC7F8FAFC),
+            color: const Color(0xCCF8FAFC),
             borderColor: _hovered
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.65)
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.72)
                 : const Color(0xE0FFFFFF),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -203,23 +223,58 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                   child: Stack(
                     fit: StackFit.expand,
                     children: [
-                      SceneIllustration(sceneKey: item.work.svgSceneKey),
+                      if (work.hasLandscapeBanner)
+                        RhodesCachedImage(
+                          url: work.bannerUrl,
+                          cacheManager: widget.cacheManager,
+                          fit: BoxFit.cover,
+                        )
+                      else ...[
+                        // 无横版 Banner 时采用高斯模糊背景 + 居中清晰无裁切原画海报，绝不拉伸变形
+                        RhodesCachedImage(
+                          url: work.posterUrl,
+                          cacheManager: widget.cacheManager,
+                          fit: BoxFit.cover,
+                        ),
+                        BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                          child: Container(
+                            color: Colors.black.withValues(alpha: 0.30),
+                          ),
+                        ),
+                        Center(
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 8),
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(8),
+                              child: AspectRatio(
+                                aspectRatio: 0.72,
+                                child: RhodesCachedImage(
+                                  url: work.posterUrl,
+                                  cacheManager: widget.cacheManager,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       Positioned(
-                        top: 12,
-                        left: 12,
+                        top: 10,
+                        left: 10,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
                             horizontal: 10,
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.88),
+                            color: Colors.white.withValues(alpha: 0.90),
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            '${item.work.airTime} 更新',
+                            '${work.airTime} 更新',
                             style: RhodesPalette.mono(
-                              fontSize: 11,
+                              fontSize: 10.5,
                               fontWeight: FontWeight.w600,
                               color: RhodesPalette.textMain,
                             ),
@@ -227,11 +282,11 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                         ),
                       ),
                       Positioned(
-                        top: 12,
-                        right: 12,
+                        top: 10,
+                        right: 10,
                         child: Container(
                           padding: const EdgeInsets.symmetric(
-                            horizontal: 10,
+                            horizontal: 9,
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
@@ -239,10 +294,10 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
-                            item.primarySubGroup,
-                            style: const TextStyle(
+                            '★ ${work.score}',
+                            style: RhodesPalette.mono(
                               fontSize: 10.5,
-                              fontWeight: FontWeight.w600,
+                              fontWeight: FontWeight.w700,
                               color: Colors.white,
                             ),
                           ),
@@ -252,7 +307,7 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                   ),
                 ),
                 Padding(
-                  padding: const EdgeInsets.all(16),
+                  padding: const EdgeInsets.all(14),
                   child: Row(
                     children: [
                       Expanded(
@@ -260,22 +315,24 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              item.work.title,
+                              work.title,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 15.5,
+                                fontSize: 15,
                                 fontWeight: FontWeight.w700,
                                 color: RhodesPalette.textMain,
                               ),
                             ),
-                            const SizedBox(height: 4),
+                            const SizedBox(height: 3),
                             Text(
-                              item.work.description,
+                              work.originalTitle.isNotEmpty
+                                  ? work.originalTitle
+                                  : work.description,
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: const TextStyle(
-                                fontSize: 12,
+                                fontSize: 11.5,
                                 color: RhodesPalette.textMuted,
                               ),
                             ),
@@ -284,9 +341,9 @@ class _ScheduleCardState extends State<_ScheduleCard> {
                       ),
                       const SizedBox(width: 8),
                       Text(
-                        'EP.${item.lastEpisodeNumber.toString().padLeft(2, '0')}',
+                        '${work.totalEpisodes} 话',
                         style: RhodesPalette.mono(
-                          fontSize: 12,
+                          fontSize: 11.5,
                           fontWeight: FontWeight.w600,
                           color: RhodesPalette.accentCyan,
                         ),

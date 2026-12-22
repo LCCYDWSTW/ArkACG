@@ -1,15 +1,21 @@
 import 'dart:convert';
 
-/// 1. 作品表 (works)
+/// 1. 作品表 (works) — V2 全面接入真实番剧元数据（Bangumi + AniList HD Banner）
 class Work {
   final String id;
   final String title;
+  final String originalTitle;
   final String description;
   final String score;
-  final List<String> categories; // ['all', 'hot', 'bd']
+  final int year;
+  final List<String> categories; // ['all', 'seasonal', 'top', 'movie', 'calendar']
   final int airDay; // 0=周日, 1=周一 ... 6=周六
   final String airTime;
-  final String svgSceneKey;
+  final String posterUrl; // 高清竖版封面
+  final String bannerUrl; // 16:9 高清横版剧照/Banner
+  final int? bangumiId;
+  final int? anilistId;
+  final int totalEpisodes;
   final bool featured;
   final bool isUserAdded;
   final int createdAt;
@@ -17,26 +23,41 @@ class Work {
   const Work({
     required this.id,
     required this.title,
+    this.originalTitle = '',
     required this.description,
     required this.score,
+    this.year = 2026,
     required this.categories,
     required this.airDay,
     required this.airTime,
-    required this.svgSceneKey,
+    this.posterUrl = '',
+    this.bannerUrl = '',
+    this.bangumiId,
+    this.anilistId,
+    this.totalEpisodes = 12,
     required this.featured,
     this.isUserAdded = false,
     required this.createdAt,
   });
 
+  bool get hasLandscapeBanner => bannerUrl.trim().startsWith('http');
+  bool get hasPoster => posterUrl.trim().startsWith('http');
+
   Map<String, Object?> toMap() => {
         'id': id,
         'title': title,
+        'original_title': originalTitle,
         'description': description,
         'score': score,
+        'year': year,
         'categories': jsonEncode(categories),
         'air_day': airDay,
         'air_time': airTime,
-        'svg_scene_key': svgSceneKey,
+        'poster_url': posterUrl,
+        'banner_url': bannerUrl,
+        'bangumi_id': bangumiId,
+        'anilist_id': anilistId,
+        'total_episodes': totalEpisodes,
         'featured': featured ? 1 : 0,
         'is_user_added': isUserAdded ? 1 : 0,
         'created_at': createdAt,
@@ -48,12 +69,18 @@ class Work {
     return Work(
       id: map['id'] as String,
       title: map['title'] as String,
+      originalTitle: map['original_title'] as String? ?? '',
       description: map['description'] as String? ?? '',
-      score: map['score'] as String? ?? '9.0',
+      score: map['score'] as String? ?? '8.0',
+      year: map['year'] as int? ?? 2026,
       categories: decoded,
       airDay: map['air_day'] as int? ?? 1,
-      airTime: map['air_time'] as String? ?? '22:00',
-      svgSceneKey: map['svg_scene_key'] as String? ?? 'trainStation',
+      airTime: map['air_time'] as String? ?? '23:00',
+      posterUrl: map['poster_url'] as String? ?? '',
+      bannerUrl: map['banner_url'] as String? ?? '',
+      bangumiId: map['bangumi_id'] as int?,
+      anilistId: map['anilist_id'] as int?,
+      totalEpisodes: map['total_episodes'] as int? ?? 12,
       featured: (map['featured'] as int? ?? 0) == 1,
       isUserAdded: (map['is_user_added'] as int? ?? 0) == 1,
       createdAt: map['created_at'] as int? ?? 0,
@@ -138,7 +165,7 @@ class MediaStream {
   final String releaseId;
   final String sourceSlotId;
   final String uri;
-  final String streamType; // 'local_file' | 'rss_magnet' | 'official_stream' | 'demo'
+  final String streamType; // 'local_file' | 'rss_magnet' | 'official_stream'
   final bool isLocal;
   final int createdAt;
 
@@ -276,7 +303,7 @@ class WatchProgress {
       );
 }
 
-/// 聚合展示对象（首页/排行/周表/续播使用）
+/// 聚合展示对象（首页/排行/周表/续播共用）
 class AnimeShowcaseItem {
   final Work work;
   final List<Release> releases;
@@ -307,13 +334,18 @@ class AnimeShowcaseItem {
   double get progressRatio => latestProgress?.progressRatio ?? 0.0;
 }
 
-/// 个人设置
+/// 个人与网络设置（V2 新增代理开关、可自定义 API 域名与 TorrServer 路径）
 class AppSettings {
   final double cacheLimitGb; // 2.0 ~ 5.0, default 4.0
   final bool autoClearCacheOnExit;
   final String hwdecMode; // 'd3d11va' | 'd3d11va-copy' | 'auto-safe' | 'no'
   final String preferredGpuHint; // 'NVIDIA'
   final bool defaultT2sEnabled;
+  final String proxyMode; // 'system' | 'custom' | 'direct'
+  final String customProxyUrl; // e.g. 'http://127.0.0.1:7890'
+  final String bangumiBaseUrl; // default 'https://api.bgm.tv'
+  final String anilistEndpoint; // default 'https://graphql.anilist.co'
+  final String torrServerCustomPath;
 
   const AppSettings({
     this.cacheLimitGb = 4.0,
@@ -321,6 +353,11 @@ class AppSettings {
     this.hwdecMode = 'd3d11va',
     this.preferredGpuHint = 'NVIDIA',
     this.defaultT2sEnabled = false,
+    this.proxyMode = 'system',
+    this.customProxyUrl = 'http://127.0.0.1:7890',
+    this.bangumiBaseUrl = 'https://api.bgm.tv',
+    this.anilistEndpoint = 'https://graphql.anilist.co',
+    this.torrServerCustomPath = '',
   });
 
   AppSettings copyWith({
@@ -329,6 +366,11 @@ class AppSettings {
     String? hwdecMode,
     String? preferredGpuHint,
     bool? defaultT2sEnabled,
+    String? proxyMode,
+    String? customProxyUrl,
+    String? bangumiBaseUrl,
+    String? anilistEndpoint,
+    String? torrServerCustomPath,
   }) {
     return AppSettings(
       cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
@@ -336,6 +378,11 @@ class AppSettings {
       hwdecMode: hwdecMode ?? this.hwdecMode,
       preferredGpuHint: preferredGpuHint ?? this.preferredGpuHint,
       defaultT2sEnabled: defaultT2sEnabled ?? this.defaultT2sEnabled,
+      proxyMode: proxyMode ?? this.proxyMode,
+      customProxyUrl: customProxyUrl ?? this.customProxyUrl,
+      bangumiBaseUrl: bangumiBaseUrl ?? this.bangumiBaseUrl,
+      anilistEndpoint: anilistEndpoint ?? this.anilistEndpoint,
+      torrServerCustomPath: torrServerCustomPath ?? this.torrServerCustomPath,
     );
   }
 
@@ -345,6 +392,11 @@ class AppSettings {
         'hwdecMode': hwdecMode,
         'preferredGpuHint': preferredGpuHint,
         'defaultT2sEnabled': defaultT2sEnabled,
+        'proxyMode': proxyMode,
+        'customProxyUrl': customProxyUrl,
+        'bangumiBaseUrl': bangumiBaseUrl,
+        'anilistEndpoint': anilistEndpoint,
+        'torrServerCustomPath': torrServerCustomPath,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -354,5 +406,13 @@ class AppSettings {
         hwdecMode: json['hwdecMode'] as String? ?? 'd3d11va',
         preferredGpuHint: json['preferredGpuHint'] as String? ?? 'NVIDIA',
         defaultT2sEnabled: json['defaultT2sEnabled'] as bool? ?? false,
+        proxyMode: json['proxyMode'] as String? ?? 'system',
+        customProxyUrl:
+            json['customProxyUrl'] as String? ?? 'http://127.0.0.1:7890',
+        bangumiBaseUrl:
+            json['bangumiBaseUrl'] as String? ?? 'https://api.bgm.tv',
+        anilistEndpoint:
+            json['anilistEndpoint'] as String? ?? 'https://graphql.anilist.co',
+        torrServerCustomPath: json['torrServerCustomPath'] as String? ?? '',
       );
 }

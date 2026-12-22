@@ -34,6 +34,11 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   }
 
   Future<void> _init() async {
+    // 首帧后立即隐藏 Windows 原生黑色标题栏，实现真正一体化无边框罗德岛窗口
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _configureFramelessWindow();
+    });
+
     try {
       final ctrl = await AppController.bootstrap();
       if (!mounted) return;
@@ -44,24 +49,27 @@ class _BootstrapAppState extends State<_BootstrapApp> {
         },
       );
       setState(() => _controller = ctrl);
-
-      // 首帧显示后再通过 nativeapi 同步标题与最小尺寸，保证窗口立即可见
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
-          try {
-            final win = WindowManager.instance.getCurrent();
-            if (win != null) {
-              win.title = '私人高清动漫终端 · Rhodes Island Terminal';
-              win.minimumSize = const Size(960, 640).toNative();
-              win.backgroundColor = RhodesPalette.bgCanvas.toNative();
-            }
-          } catch (_) {}
-        }
+        _configureFramelessWindow();
       });
     } catch (e, st) {
       debugPrint('Bootstrap error: $e\n$st');
       if (mounted) setState(() => _error = e);
     }
+  }
+
+  void _configureFramelessWindow() {
+    if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return;
+    try {
+      final win = WindowManager.instance.getCurrent();
+      if (win != null) {
+        win.title = '私人高清动漫终端 · Rhodes Island Terminal';
+        win.titleBarStyle = TitleBarStyle.hidden;
+        win.isWindowControlButtonsVisible = false;
+        win.minimumSize = const Size(980, 640).toNative();
+        win.backgroundColor = RhodesPalette.bgCanvas.toNative();
+      }
+    } catch (_) {}
   }
 
   @override
@@ -101,7 +109,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
                         ),
                         SizedBox(height: 16),
                         Text(
-                          'RHODES TERMINAL // INITIALIZING...',
+                          'RHODES TERMINAL // SYNCING ANIME CATALOG...',
                           style: TextStyle(
                             fontFamily: 'Consolas',
                             fontSize: 12,

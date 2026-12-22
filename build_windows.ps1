@@ -36,6 +36,15 @@ try {
   subst $mappedRoot /D | Out-Null
 }
 
+$releaseDir = Join-Path $projectDir "build\windows\x64\runner\Release"
+$tsSrc = Join-Path $projectDir "bin\TorrServer-windows-amd64.exe"
+if (Test-Path $tsSrc) {
+  $tsDestDir = Join-Path $releaseDir "bin"
+  New-Item -ItemType Directory -Force -Path $tsDestDir | Out-Null
+  Copy-Item $tsSrc (Join-Path $tsDestDir "TorrServer-windows-amd64.exe") -Force
+  Write-Host "Bundled TorrServer-windows-amd64.exe into Release\bin\"
+}
+
 Write-Host ""
 Write-Host "Build complete! Output directory:"
-Write-Host "$projectDir\build\windows\x64\runner\Release"
+Write-Host $releaseDir
