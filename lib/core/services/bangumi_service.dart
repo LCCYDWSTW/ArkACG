@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 
 import '../../domain/models/anime_models.dart';
 import '../cache/temp_cache_manager.dart';
+import '../network/cached_image_provider.dart';
 import '../network/proxy_http_client.dart';
 
 /// 真实番剧元数据对象（V2.1 严格锁死 Bangumi 简体中文标题与中文简介，禁止 AniList 覆盖文本）
@@ -389,11 +390,13 @@ class BangumiService {
         final scoreNum = (ratingObj?['score'] as num?)?.toDouble() ?? 0.0;
         final score = scoreNum > 0 ? scoreNum.toStringAsFixed(1) : '热播';
         final images = rawItem['images'] as Map<String, dynamic>?;
-        final poster = (images?['large'] ??
-                images?['common'] ??
-                images?['medium'] ??
-                '')
-            .toString();
+        final poster = RhodesImageLoader.normalizeImageUrl(
+          (images?['large'] ??
+                  images?['common'] ??
+                  images?['medium'] ??
+                  '')
+              .toString(),
+        );
         final airDate = (rawItem['air_date'] as String? ?? '').trim();
         final year =
             int.tryParse(airDate.split('-').first) ?? DateTime.now().year;
@@ -442,11 +445,13 @@ class BangumiService {
       final scoreNum = (ratingObj?['score'] as num?)?.toDouble() ?? 0.0;
       final score = scoreNum > 0 ? scoreNum.toStringAsFixed(1) : '暂无';
       final images = item['images'] as Map<String, dynamic>?;
-      final poster = (images?['large'] ??
-              images?['common'] ??
-              images?['medium'] ??
-              '')
-          .toString();
+      final poster = RhodesImageLoader.normalizeImageUrl(
+        (images?['large'] ??
+                images?['common'] ??
+                images?['medium'] ??
+                '')
+            .toString(),
+      );
       final dateStr = (item['date'] as String? ?? '').trim();
       final parsedDate = DateTime.tryParse(dateStr);
       final year = parsedDate?.year ??

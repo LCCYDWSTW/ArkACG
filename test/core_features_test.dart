@@ -1,5 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:anime_client/app/app_controller.dart';
 import 'package:anime_client/core/cache/temp_cache_manager.dart';
@@ -7,6 +9,7 @@ import 'package:anime_client/core/database/app_database.dart';
 import 'package:anime_client/core/kazumi/kazumi_engine.dart';
 import 'package:anime_client/core/kazumi/kazumi_rule.dart';
 import 'package:anime_client/core/kazumi/webview_sniffer.dart';
+import 'package:anime_client/core/network/cached_image_provider.dart';
 import 'package:anime_client/core/network/proxy_http_client.dart';
 import 'package:anime_client/core/services/bangumi_service.dart';
 import 'package:anime_client/core/services/magnet_source_resolver.dart';
@@ -711,6 +714,88 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
               .allMatches(enriched)
               .length;
       expect(occurrences, 1);
+    });
+  });
+
+  group('RhodesImageLoader (Cover URL Normalization, Magic Bytes & Self-Healing Cache)', () {
+    test('normalizes http Bangumi/AniList cover URLs to HTTPS', () {
+      expect(
+        RhodesImageLoader.normalizeImageUrl(
+          'http://lain.bgm.tv/pic/cover/l/6a/b3/622206_dpWcC.jpg',
+        ),
+        'https://lain.bgm.tv/pic/cover/l/6a/b3/622206_dpWcC.jpg',
+      );
+      expect(
+        RhodesImageLoader.normalizeImageUrl(
+          'http://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx1.jpg',
+        ),
+        'https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx1.jpg',
+      );
+      expect(
+        RhodesImageLoader.normalizeImageUrl('//lain.bgm.tv/pic/cover/l/a.jpg'),
+        'https://lain.bgm.tv/pic/cover/l/a.jpg',
+      );
+    });
+
+    test('validates JPEG/PNG/WebP magic bytes and rejects HTML/corrupt data', () {
+      final jpeg = Uint8List.fromList([0xFF, 0xD8, 0xFF, 0xE0, ...List.filled(20, 0)]);
+      final png = Uint8List.fromList([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, ...List.filled(16, 0)]);
+      final webp = Uint8List.fromList([0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50, 0, 0]);
+      final html = Uint8List.fromList(utf8.encode('<html><body>404 Not Found</body></html>'));
+
+      expect(RhodesImageLoader.hasValidImageMagicBytes(jpeg), isTrue);
+      expect(RhodesImageLoader.hasValidImageMagicBytes(png), isTrue);
+      expect(RhodesImageLoader.hasValidImageMagicBytes(webp), isTrue);
+      expect(RhodesImageLoader.hasValidImageMagicBytes(html), isFalse);
+      expect(RhodesImageLoader.hasValidImageMagicBytes(Uint8List(4)), isFalse);
+    });
+
+    test('downloads atomically, hits cache, self-heals corrupt files, and bumps cacheRevision', () async {
+      final dir = await Directory.systemTemp.createTemp('rhodes_img_loader_test_');
+      final cache = await TempCacheManager.init(customRootPath: dir.path);
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      int requestCount = 0;
+      final fakeJpeg = Uint8List.fromList([
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4A, 0x46, 0x49, 0x46, 0x00, 0x01,
+        ...List.filled(240, 0xAB),
+      ]);
+
+      server.listen((req) async {
+        requestCount++;
+        req.response.headers.set('Content-Type', 'image/jpeg');
+        req.response.add(fakeJpeg);
+        await req.response.close();
+      });
+
+      try {
+        final url = 'http://127.0.0.1:${server.port}/cover.jpg';
+        final revBefore = RhodesImageLoader.cacheRevision.value;
+
+        // 1. 首次下载并原子落盘
+        final file1 = await RhodesImageLoader.resolveImageFile(url, cache);
+        expect(file1, isNotNull);
+        expect(file1!.existsSync(), isTrue);
+        expect(file1.lengthSync(), fakeJpeg.length);
+        expect(requestCount, 1);
+
+        // 2. 二次读取直接命中缓存，不重复请求
+        final file2 = await RhodesImageLoader.resolveImageFile(url, cache);
+        expect(file2?.path, file1.path);
+        expect(requestCount, 1);
+
+        // 3. 模拟缓存文件损坏（写入 HTML 垃圾），清理内存索引后应自动删除并重新下载自愈
+        await file1.writeAsString('<html>corrupt</html>');
+        RhodesImageLoader.invalidateMemoryCache();
+        expect(RhodesImageLoader.cacheRevision.value, greaterThan(revBefore));
+
+        final file3 = await RhodesImageLoader.resolveImageFile(url, cache);
+        expect(file3, isNotNull);
+        expect(file3!.lengthSync(), fakeJpeg.length);
+        expect(requestCount, 2);
+      } finally {
+        await server.close(force: true);
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      }
     });
   });
 }

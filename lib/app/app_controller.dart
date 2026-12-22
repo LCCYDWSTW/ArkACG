@@ -8,6 +8,7 @@ import '../core/database/app_database.dart';
 import '../core/kazumi/kazumi_engine.dart';
 import '../core/kazumi/kazumi_rule.dart';
 import '../core/kazumi/webview_sniffer.dart';
+import '../core/network/cached_image_provider.dart';
 import '../core/network/proxy_http_client.dart';
 import '../core/player/gpu_detector.dart';
 import '../core/player/mpv_player_service.dart';
@@ -828,6 +829,7 @@ class AppController extends ChangeNotifier {
 
   Future<void> clearCacheNow() async {
     await cacheManager.clearAll();
+    RhodesImageLoader.invalidateMemoryCache();
     _cacheStats = await cacheManager.inspectStats();
     notifyListeners();
   }
