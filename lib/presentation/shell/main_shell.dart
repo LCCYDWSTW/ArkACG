@@ -295,26 +295,70 @@ class _MainShellState extends State<MainShell> {
                 // ==================== CONTINUOUS NATURAL VERTICAL SCROLL FLOW ====================
                 SingleChildScrollView(
                   controller: _scrollController,
-                  padding: const EdgeInsets.only(top: 58, bottom: 64),
+                  padding: const EdgeInsets.only(bottom: 64),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // SECTION 1: 首页（一体化全宽无边距毛玻璃首屏）
+                      // SECTION 1: V3.6 黄金比例 Hero 推荐区（氛围背景自然延伸至半透明顶栏背后）
                       KeyedSubtree(
                         key: _homeKey,
-                        child: HeroSection(
-                          featuredItems: ctrl.featuredItems,
-                          heroIndex: _heroIndex,
-                          cacheManager: ctrl.cacheManager,
-                          isLoading: ctrl.isLoadingCatalog,
-                          sourceStatus: ctrl.catalogSourceStatus,
-                          onPrevHero: _prevHero,
-                          onNextHero: _nextHero,
-                          onOpenPlayer: (item) => _openPlayerModal(item),
-                          onRefreshCatalog: () => ctrl.refreshRemoteCatalog(),
-                          onChangePoster: (item, path) async {
-                            await ctrl.setCustomWallpaperForWork(item, path);
-                            _showToast('已更新「${item.work.title}」的本地高清封面');
+                        child: Builder(
+                          builder: (_) {
+                            final featured = ctrl.featuredItems;
+                            final activeWorkId = featured.isNotEmpty
+                                ? featured[_heroIndex % featured.length].work.id
+                                : '';
+                            return HeroSection(
+                              featuredItems: featured,
+                              heroIndex: _heroIndex,
+                              cacheManager: ctrl.cacheManager,
+                              isLoading: ctrl.isLoadingCatalog,
+                              sourceStatus: ctrl.catalogSourceStatus,
+                              topInset: 58,
+                              ambientBlurEnabled:
+                                  ctrl.settings.heroAmbientBlurEnabled,
+                              ambientBlurSigma:
+                                  ctrl.settings.heroAmbientBlurSigma,
+                              ambientOpacity: ctrl.settings.heroAmbientOpacity,
+                              isFavorited: ctrl.isWorkFavorited(activeWorkId),
+                              onPrevHero: _prevHero,
+                              onNextHero: _nextHero,
+                              onSelectHeroIndex: (idx) =>
+                                  setState(() => _heroIndex = idx),
+                              onOpenPlayer: (item) => _openPlayerModal(item),
+                              onToggleFavorite: (item) async {
+                                final fav = await ctrl.toggleFavoriteWork(item);
+                                _showToast(
+                                  fav
+                                      ? '已追番收藏「${item.work.title}」'
+                                      : '已取消追番「${item.work.title}」',
+                                );
+                              },
+                              onRefreshCatalog: () =>
+                                  ctrl.refreshRemoteCatalog(),
+                              onChangePoster: (item, path) async {
+                                await ctrl.setCustomWallpaperForWork(
+                                  item,
+                                  path,
+                                );
+                                _showToast('已更新「${item.work.title}」的本地高清封面');
+                              },
+                              onUpdateAmbient: ({
+                                bool? enabled,
+                                double? blurSigma,
+                                double? opacity,
+                                bool persist = true,
+                              }) {
+                                unawaited(
+                                  ctrl.updateHeroAmbientSettings(
+                                    enabled: enabled,
+                                    blurSigma: blurSigma,
+                                    opacity: opacity,
+                                    persist: persist,
+                                  ),
+                                );
+                              },
+                            );
                           },
                         ),
                       ),
@@ -354,11 +398,14 @@ class _MainShellState extends State<MainShell> {
                   right: 0,
                   height: 58,
                   child: FrostedGlassBox(
-                    blur: 22,
+                    blur: 20,
                     borderRadius: BorderRadius.zero,
                     showHorizontalBorder: false,
-                    color: const Color(0xC7F8FAFC),
-                    borderColor: const Color(0xE0FFFFFF),
+                    color: (ctrl.settings.heroAmbientBlurEnabled &&
+                            _activeSection == 'home')
+                        ? const Color(0x9EF8FAFC)
+                        : const Color(0xC7F8FAFC),
+                    borderColor: const Color(0xCCFFFFFF),
                     boxShadow: const [
                       BoxShadow(
                         color: Color(0x0D1C242B),

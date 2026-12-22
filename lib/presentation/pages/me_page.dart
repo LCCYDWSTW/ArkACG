@@ -1146,7 +1146,126 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                         ),
                         const SizedBox(height: 12),
 
-                        // 7. 硬件与 MPV 状态
+                        // 7. 实验性功能（与首页右下角「✦ 氛围背景」实时双向同步并持久化）
+                        _ConsoleCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text(
+                                    '实验性功能 · 氛围背景',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Switch(
+                                    value:
+                                        ctrl.settings.heroAmbientBlurEnabled,
+                                    activeThumbColor: Colors.white,
+                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    onChanged: (v) =>
+                                        ctrl.updateHeroAmbientSettings(
+                                      enabled: v,
+                                      persist: true,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const Text(
+                                '首页 Hero 区基于当前推荐番剧封面动态生成全幅高斯模糊氛围背景。',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: RhodesPalette.textMuted,
+                                ),
+                              ),
+                              if (ctrl.settings.heroAmbientBlurEnabled) ...[
+                                const SizedBox(height: 8),
+                                Row(
+                                  children: [
+                                    const Text(
+                                      '模糊度',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: RhodesPalette.textSecondary,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '${ctrl.settings.heroAmbientBlurSigma.round()} px',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Slider(
+                                  min: 0,
+                                  max: 60,
+                                  activeColor: RhodesPalette.accentCyan,
+                                  value: ctrl.settings.heroAmbientBlurSigma
+                                      .clamp(0.0, 60.0),
+                                  onChanged: (v) =>
+                                      ctrl.updateHeroAmbientSettings(
+                                    blurSigma: v,
+                                    persist: false,
+                                  ),
+                                  onChangeEnd: (v) =>
+                                      ctrl.updateHeroAmbientSettings(
+                                    blurSigma: v,
+                                    persist: true,
+                                  ),
+                                ),
+                                Row(
+                                  children: [
+                                    const Text(
+                                      '背景通透度',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w600,
+                                        color: RhodesPalette.textSecondary,
+                                      ),
+                                    ),
+                                    const Spacer(),
+                                    Text(
+                                      '${(ctrl.settings.heroAmbientOpacity * 100).round()}%',
+                                      style: RhodesPalette.mono(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                Slider(
+                                  min: 0.0,
+                                  max: 1.0,
+                                  activeColor: RhodesPalette.accentCyan,
+                                  value: ctrl.settings.heroAmbientOpacity
+                                      .clamp(0.0, 1.0),
+                                  onChanged: (v) =>
+                                      ctrl.updateHeroAmbientSettings(
+                                    opacity: v,
+                                    persist: false,
+                                  ),
+                                  onChangeEnd: (v) =>
+                                      ctrl.updateHeroAmbientSettings(
+                                    opacity: v,
+                                    persist: true,
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 8. 硬件与 MPV 状态
                         _ConsoleCard(
                           child: Column(
                             children: [

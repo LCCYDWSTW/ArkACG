@@ -360,7 +360,7 @@ class AnimeShowcaseItem {
   double get progressRatio => latestProgress?.progressRatio ?? 0.0;
 }
 
-/// 个人与网络设置（V2 新增代理开关、可自定义 API 域名与 TorrServer 路径）
+/// 个人与网络设置（V3.6 新增实验性首页氛围模糊背景参数与追番收藏持久化）
 class AppSettings {
   final double cacheLimitGb; // 2.0 ~ 5.0, default 4.0
   final bool autoClearCacheOnExit;
@@ -373,6 +373,11 @@ class AppSettings {
   final String anilistEndpoint; // default 'https://graphql.anilist.co'
   final String torrServerCustomPath;
   final String customTrackers; // 换行分隔的自定义 BT Tracker，留空使用内置高速公开列表
+  // V3.6 实验性功能：首页 Hero 氛围模糊背景
+  final bool heroAmbientBlurEnabled;
+  final double heroAmbientBlurSigma; // 0.0 ~ 60.0, default 30.0
+  final double heroAmbientOpacity; // 0.0 ~ 1.0, default 0.62 (背景通透度)
+  final List<String> favoriteWorkIds;
 
   const AppSettings({
     this.cacheLimitGb = 4.0,
@@ -386,6 +391,10 @@ class AppSettings {
     this.anilistEndpoint = 'https://graphql.anilist.co',
     this.torrServerCustomPath = '',
     this.customTrackers = '',
+    this.heroAmbientBlurEnabled = true,
+    this.heroAmbientBlurSigma = 30.0,
+    this.heroAmbientOpacity = 0.62,
+    this.favoriteWorkIds = const [],
   });
 
   AppSettings copyWith({
@@ -400,6 +409,10 @@ class AppSettings {
     String? anilistEndpoint,
     String? torrServerCustomPath,
     String? customTrackers,
+    bool? heroAmbientBlurEnabled,
+    double? heroAmbientBlurSigma,
+    double? heroAmbientOpacity,
+    List<String>? favoriteWorkIds,
   }) {
     return AppSettings(
       cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
@@ -413,6 +426,13 @@ class AppSettings {
       anilistEndpoint: anilistEndpoint ?? this.anilistEndpoint,
       torrServerCustomPath: torrServerCustomPath ?? this.torrServerCustomPath,
       customTrackers: customTrackers ?? this.customTrackers,
+      heroAmbientBlurEnabled:
+          heroAmbientBlurEnabled ?? this.heroAmbientBlurEnabled,
+      heroAmbientBlurSigma:
+          (heroAmbientBlurSigma ?? this.heroAmbientBlurSigma).clamp(0.0, 60.0),
+      heroAmbientOpacity:
+          (heroAmbientOpacity ?? this.heroAmbientOpacity).clamp(0.0, 1.0),
+      favoriteWorkIds: favoriteWorkIds ?? this.favoriteWorkIds,
     );
   }
 
@@ -428,6 +448,10 @@ class AppSettings {
         'anilistEndpoint': anilistEndpoint,
         'torrServerCustomPath': torrServerCustomPath,
         'customTrackers': customTrackers,
+        'heroAmbientBlurEnabled': heroAmbientBlurEnabled,
+        'heroAmbientBlurSigma': heroAmbientBlurSigma,
+        'heroAmbientOpacity': heroAmbientOpacity,
+        'favoriteWorkIds': favoriteWorkIds,
       };
 
   factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
@@ -446,5 +470,17 @@ class AppSettings {
             json['anilistEndpoint'] as String? ?? 'https://graphql.anilist.co',
         torrServerCustomPath: json['torrServerCustomPath'] as String? ?? '',
         customTrackers: json['customTrackers'] as String? ?? '',
+        heroAmbientBlurEnabled:
+            json['heroAmbientBlurEnabled'] as bool? ?? true,
+        heroAmbientBlurSigma:
+            ((json['heroAmbientBlurSigma'] as num?)?.toDouble() ?? 30.0)
+                .clamp(0.0, 60.0),
+        heroAmbientOpacity:
+            ((json['heroAmbientOpacity'] as num?)?.toDouble() ?? 0.62)
+                .clamp(0.0, 1.0),
+        favoriteWorkIds: (json['favoriteWorkIds'] as List?)
+                ?.map((e) => e.toString())
+                .toList() ??
+            const [],
       );
 }

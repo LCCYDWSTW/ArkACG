@@ -847,6 +847,44 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 轻量实时更新首页实验性氛围模糊背景参数（拖动滑块时 persist=false 零 IO 60fps 丝滑渲染，松手 persist=true 落库）
+  Future<void> updateHeroAmbientSettings({
+    bool? enabled,
+    double? blurSigma,
+    double? opacity,
+    bool persist = true,
+  }) async {
+    _settings = _settings.copyWith(
+      heroAmbientBlurEnabled: enabled,
+      heroAmbientBlurSigma: blurSigma,
+      heroAmbientOpacity: opacity,
+    );
+    notifyListeners();
+    if (persist) {
+      await db.saveSettings(_settings);
+    }
+  }
+
+  bool isWorkFavorited(String workId) =>
+      _settings.favoriteWorkIds.contains(workId);
+
+  Future<bool> toggleFavoriteWork(AnimeShowcaseItem item) async {
+    final ids = List<String>.from(_settings.favoriteWorkIds);
+    final bool nowFav;
+    if (ids.contains(item.work.id)) {
+      ids.remove(item.work.id);
+      nowFav = false;
+    } else {
+      ids.insert(0, item.work.id);
+      nowFav = true;
+      await ensureItemPersisted(item);
+    }
+    _settings = _settings.copyWith(favoriteWorkIds: ids);
+    notifyListeners();
+    await db.saveSettings(_settings);
+    return nowFav;
+  }
+
   Future<void> updateSettings(AppSettings updated) async {
     final networkChanged = updated.proxyMode != _settings.proxyMode ||
         updated.customProxyUrl != _settings.customProxyUrl ||

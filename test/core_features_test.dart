@@ -1417,4 +1417,50 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       }
     });
   });
+
+  group('V3.6 Experimental Hero Ambient Blur Settings Persistence', () {
+    test('AppSettings serializes, clamps, and restores ambient blur & favorite works', () async {
+      const defaults = AppSettings();
+      expect(defaults.heroAmbientBlurEnabled, isTrue);
+      expect(defaults.heroAmbientBlurSigma, 30.0);
+      expect(defaults.heroAmbientOpacity, closeTo(0.62, 0.001));
+      expect(defaults.favoriteWorkIds, isEmpty);
+
+      final custom = defaults.copyWith(
+        heroAmbientBlurEnabled: false,
+        heroAmbientBlurSigma: 85.0, // clamped to 60
+        heroAmbientOpacity: -0.4, // clamped to 0
+        favoriteWorkIds: const ['bgm_1001', 'bgm_2002'],
+      );
+      expect(custom.heroAmbientBlurEnabled, isFalse);
+      expect(custom.heroAmbientBlurSigma, 60.0);
+      expect(custom.heroAmbientOpacity, 0.0);
+
+      final restored = AppSettings.fromJson(custom.toJson());
+      expect(restored.heroAmbientBlurEnabled, isFalse);
+      expect(restored.heroAmbientBlurSigma, 60.0);
+      expect(restored.heroAmbientOpacity, 0.0);
+      expect(restored.favoriteWorkIds, ['bgm_1001', 'bgm_2002']);
+
+      final dir = await Directory.systemTemp.createTemp('rhodes_v36_settings_');
+      final db = await AppDatabase.open(customPath: p.join(dir.path, 's.db'));
+      try {
+        final tuned = defaults.copyWith(
+          heroAmbientBlurEnabled: true,
+          heroAmbientBlurSigma: 18.5,
+          heroAmbientOpacity: 0.75,
+          favoriteWorkIds: const ['bgm_42'],
+        );
+        await db.saveSettings(tuned);
+        final loaded = await db.loadSettings();
+        expect(loaded.heroAmbientBlurEnabled, isTrue);
+        expect(loaded.heroAmbientBlurSigma, 18.5);
+        expect(loaded.heroAmbientOpacity, 0.75);
+        expect(loaded.favoriteWorkIds, ['bgm_42']);
+      } finally {
+        await db.close();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      }
+    });
+  });
 }
