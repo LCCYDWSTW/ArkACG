@@ -144,6 +144,25 @@ bool Win32Window::Create(const std::wstring& title,
     return false;
   }
 
+  // Ensure crisp high-DPI taskbar & window icons directly from multi-size IDI_APP_ICON
+  HINSTANCE hInstance = GetModuleHandle(nullptr);
+  HICON big_icon = static_cast<HICON>(LoadImage(
+      hInstance, MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON),
+      LR_DEFAULTCOLOR));
+  HICON small_icon = static_cast<HICON>(LoadImage(
+      hInstance, MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON),
+      LR_DEFAULTCOLOR));
+  if (big_icon) {
+    SendMessage(window, WM_SETICON, ICON_BIG,
+                reinterpret_cast<LPARAM>(big_icon));
+  }
+  if (small_icon) {
+    SendMessage(window, WM_SETICON, ICON_SMALL,
+                reinterpret_cast<LPARAM>(small_icon));
+  }
+
   UpdateTheme(window);
 
   return OnCreate();

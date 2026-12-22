@@ -422,13 +422,28 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Personal Console.',
-                        style: RhodesPalette.mono(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                          color: RhodesPalette.textMuted,
-                        ),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: Image.asset(
+                              'assets/icons/app_icon.png',
+                              width: 20,
+                              height: 20,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Personal Console.',
+                            style: RhodesPalette.mono(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: RhodesPalette.textMuted,
+                            ),
+                          ),
+                        ],
                       ),
                       MouseRegion(
                         cursor: SystemMouseCursors.click,

@@ -41,3 +41,5 @@ flutter:
   assets:
     - assets/opencc/TSCharacters.txt
     - assets/opencc/TSPhrases.txt
+    - assets/player_backdrops/
+    - assets/icons/app_icon.png

@@ -16,6 +16,7 @@ import '../../app/rhodes_theme.dart';
 import '../../core/kazumi/kazumi_rule.dart';
 import '../../core/network/cached_image_provider.dart';
 import '../../core/services/magnet_source_resolver.dart';
+import '../../core/services/player_backdrop_picker.dart';
 import '../../core/streaming/torrserver_manager.dart';
 import '../../domain/models/anime_models.dart';
 
@@ -116,9 +117,13 @@ class PlayerPageState extends State<PlayerPage> {
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
   StreamSubscription<Tracks>? _tracksSub;
+  StreamSubscription<int?>? _widthSub;
 
   bool _realPlaying = false;
   bool _isMpvBuffering = false;
+  bool _hasFirstVideoFrame = false;
+  int _mpvVideoWidth = 0;
+  String? _backdropAssetPath;
   Duration _realPos = Duration.zero;
   Duration _realDur = const Duration(seconds: 1440);
   Tracks _tracks = const Tracks();
@@ -157,6 +162,7 @@ class PlayerPageState extends State<PlayerPage> {
         : PlayerSourceMode.online;
 
     _bindMpvStreams();
+    unawaited(_pickRandomBackdrop());
     _bootstrapInitialMode();
 
     _persistTimer = Timer.periodic(const Duration(seconds: 5), (_) {
@@ -178,6 +184,33 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {});
       }
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant PlayerPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.item.work.id != oldWidget.item.work.id) {
+      _hasFirstVideoFrame = false;
+      _mpvVideoWidth = 0;
+      unawaited(_pickRandomBackdrop());
+    }
+  }
+
+  Future<void> _pickRandomBackdrop() async {
+    final picked = await PlayerBackdropPicker.shared.pickNext();
+    if (!mounted) return;
+    setState(() => _backdropAssetPath = picked);
+  }
+
+  void _checkFirstVideoFrame() {
+    if (!_isRealMedia || _hasFirstVideoFrame) return;
+    final stateWidth = widget.controller.mpvService.player.state.width ?? 0;
+    final effectiveWidth = _mpvVideoWidth > 0 ? _mpvVideoWidth : stateWidth;
+    if (effectiveWidth > 0 &&
+        !_isMpvBuffering &&
+        (_realPlaying || _realPos > Duration.zero)) {
+      _hasFirstVideoFrame = true;
+    }
   }
 
   void _onControllerUpdated() {
@@ -208,6 +241,7 @@ class PlayerPageState extends State<PlayerPage> {
         setState(() {
           _realPlaying = v;
           if (v) _pipelineError = null;
+          _checkFirstVideoFrame();
         });
         if (v) {
           _bumpHudVisibility();
@@ -218,7 +252,12 @@ class PlayerPageState extends State<PlayerPage> {
       }
     });
     _bufferingSub = player.stream.buffering.listen((b) {
-      if (mounted) setState(() => _isMpvBuffering = b);
+      if (mounted) {
+        setState(() {
+          _isMpvBuffering = b;
+          _checkFirstVideoFrame();
+        });
+      }
     });
     _errorSub = player.stream.error.listen((err) {
       if (mounted && err.trim().isNotEmpty) {
@@ -229,13 +268,26 @@ class PlayerPageState extends State<PlayerPage> {
       }
     });
     _posSub = player.stream.position.listen((d) {
-      if (mounted) setState(() => _realPos = d);
+      if (mounted) {
+        setState(() {
+          _realPos = d;
+          _checkFirstVideoFrame();
+        });
+      }
     });
     _durSub = player.stream.duration.listen((d) {
       if (mounted && d.inSeconds > 0) setState(() => _realDur = d);
     });
     _tracksSub = player.stream.tracks.listen((t) {
       if (mounted) setState(() => _tracks = t);
+    });
+    _widthSub = player.stream.width.listen((w) {
+      if (mounted) {
+        setState(() {
+          _mpvVideoWidth = w ?? 0;
+          _checkFirstVideoFrame();
+        });
+      }
     });
   }
 
@@ -404,8 +456,10 @@ class PlayerPageState extends State<PlayerPage> {
       if (mounted) {
         setState(() {
           _isRealMedia = true;
+          _hasFirstVideoFrame = false;
+          _mpvVideoWidth = 0;
           _pipelineStatus =
-              '已捕获纯净流 (${sniffed.elapsedMs}ms)，MPV 正在起播...';
+              '已捕获纯净流 (${sniffed.elapsedMs}ms)，MPV 正在缓冲首帧...';
         });
       }
 
@@ -547,6 +601,16 @@ class PlayerPageState extends State<PlayerPage> {
         final savedProg = await widget.controller.db
             .getWatchProgress(widget.item.work.id, ep);
         final resumeSec = savedProg?.positionSeconds ?? 0;
+        if (mounted) {
+          setState(() {
+            _activeTorrStreamInfo = nextStream;
+            _isRealMedia = true;
+            _hasFirstVideoFrame = false;
+            _mpvVideoWidth = 0;
+            _pipelineStatus =
+                '正在缓冲合集内第 ${ep.toString().padLeft(2, '0')} 集 · ${nextStream.fileName}';
+          });
+        }
         await widget.controller.mpvService.openMedia(
           nextStream.streamUrl,
           startPositionSeconds: resumeSec,
@@ -554,8 +618,6 @@ class PlayerPageState extends State<PlayerPage> {
         );
         if (!mounted) return;
         setState(() {
-          _activeTorrStreamInfo = nextStream;
-          _isRealMedia = true;
           _pipelineStatus =
               '已秒切合集内第 ${ep.toString().padLeft(2, '0')} 集 · ${nextStream.fileName}';
         });
@@ -778,6 +840,8 @@ class PlayerPageState extends State<PlayerPage> {
           _lockedBtReleaseType = c.releaseType;
           _lockedBtResolution = c.resolution;
           _isRealMedia = true;
+          _hasFirstVideoFrame = false;
+          _mpvVideoWidth = 0;
           _pipelineStatus = 'TorrServer 起流中 (${streamInfo.formattedSize})...';
         });
       }
@@ -816,6 +880,9 @@ class PlayerPageState extends State<PlayerPage> {
     setState(() {
       _sourceMode = PlayerSourceMode.local;
       _pipelineError = null;
+      _isRealMedia = true;
+      _hasFirstVideoFrame = false;
+      _mpvVideoWidth = 0;
       _pipelineStatus = '本地原画直出：${p.basename(filePath)}';
     });
 
@@ -838,8 +905,8 @@ class PlayerPageState extends State<PlayerPage> {
 
     if (mounted) {
       setState(() {
-        _isRealMedia = true;
         _pipelineStatus = '本地直读 · ${p.basename(filePath)}';
+        _checkFirstVideoFrame();
       });
     }
   }
@@ -1089,6 +1156,7 @@ class PlayerPageState extends State<PlayerPage> {
     _posSub?.cancel();
     _durSub?.cancel();
     _tracksSub?.cancel();
+    _widthSub?.cancel();
     super.dispose();
   }
 
@@ -1601,6 +1669,9 @@ class PlayerPageState extends State<PlayerPage> {
     required bool inCinemaMode,
   }) {
     final work = widget.item.work;
+    final showBackdropOverlay = !_isRealMedia || !_hasFirstVideoFrame;
+    final showLoadingIndicator =
+        _isBusy || (_isRealMedia && !_hasFirstVideoFrame);
     final showHud =
         !_isRealMedia || !_realPlaying || _hudVisible || _subtitlePopoverOpen;
 
@@ -1612,7 +1683,7 @@ class PlayerPageState extends State<PlayerPage> {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            // 视频层 / 待播高清封面铺满
+            // 1. 底层真实 MPV 视频画面（提前挂载，待第一帧解码就绪后上层随机封面平滑淡出）
             if (_isRealMedia)
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
@@ -1630,131 +1701,185 @@ class PlayerPageState extends State<PlayerPage> {
                   controls: NoVideoControls,
                   fill: Colors.black,
                 ),
-              )
-            else ...[
-              if (work.hasLandscapeBanner || work.hasPoster)
-                Positioned.fill(
-                  child: RhodesCachedImage(
-                    url: work.hasLandscapeBanner
-                        ? work.bannerUrl
-                        : work.posterUrl,
-                    cacheManager: widget.controller.cacheManager,
-                    fit: BoxFit.cover,
-                    alignment: const Alignment(0, -0.2),
-                  ),
-                ),
-              Positioned.fill(
-                child: DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.topCenter,
-                      end: Alignment.bottomCenter,
-                      colors: [
-                        const Color(0xFF0A0F18).withValues(alpha: 0.44),
-                        const Color(0xFF0A0F18).withValues(alpha: 0.58),
-                        const Color(0xFF0A0F18).withValues(alpha: 0.74),
-                      ],
-                    ),
-                  ),
-                ),
               ),
-              Center(
-                child: _isBusy
-                    ? Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const SizedBox(
-                            width: 34,
-                            height: 34,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2.8,
-                              color: RhodesPalette.accentCyan,
+
+            // 2. V3.9 自定义随机封面层（覆盖「点击观看前待播」与「起播嗅探/缓冲首帧前」，首帧就绪后 380ms 平滑淡出）
+            Positioned.fill(
+              child: IgnorePointer(
+                ignoring: !showBackdropOverlay,
+                child: AnimatedOpacity(
+                  opacity: showBackdropOverlay ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 380),
+                  curve: Curves.easeOutCubic,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      if (_backdropAssetPath != null)
+                        Positioned.fill(
+                          child: Image.asset(
+                            _backdropAssetPath!,
+                            fit: BoxFit.cover,
+                            width: double.infinity,
+                            height: double.infinity,
+                            alignment: Alignment.center,
+                          ),
+                        )
+                      else if (work.hasLandscapeBanner || work.hasPoster)
+                        Positioned.fill(
+                          child: RhodesCachedImage(
+                            url: work.hasLandscapeBanner
+                                ? work.bannerUrl
+                                : work.posterUrl,
+                            cacheManager: widget.controller.cacheManager,
+                            fit: BoxFit.cover,
+                            alignment: const Alignment(0, -0.2),
+                          ),
+                        ),
+                      // 柔和暗色渐变蒙版，保证播放按钮、标题与加载转圈提示清晰锐利
+                      Positioned.fill(
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            gradient: LinearGradient(
+                              begin: Alignment.topCenter,
+                              end: Alignment.bottomCenter,
+                              colors: [
+                                const Color(0xFF0A0F18)
+                                    .withValues(alpha: 0.34),
+                                const Color(0xFF0A0F18)
+                                    .withValues(alpha: 0.50),
+                                const Color(0xFF0A0F18)
+                                    .withValues(alpha: 0.70),
+                              ],
                             ),
                           ),
-                          const SizedBox(height: 14),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 32),
-                            child: Text(
-                              _pipelineStatus,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 13.5,
-                                fontWeight: FontWeight.w500,
-                              ),
-                            ),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              onTap: _handleCenterIdleAction,
-                              child: Container(
-                                width: 62,
-                                height: 62,
-                                decoration: BoxDecoration(
-                                  color: RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.92),
-                                  shape: BoxShape.circle,
-                                  boxShadow: [
-                                    BoxShadow(
-                                      color: RhodesPalette.accentCyan
-                                          .withValues(alpha: 0.42),
-                                      blurRadius: 24,
-                                      offset: const Offset(0, 6),
-                                    ),
-                                  ],
-                                ),
-                                child: const Icon(
-                                  Icons.play_arrow_rounded,
-                                  color: Colors.white,
-                                  size: 35,
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 14),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 32),
-                            child: Text(
-                              work.title,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: const TextStyle(
-                                color: Colors.white,
-                                fontSize: 20,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 0.3,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 36),
-                            child: Text(
-                              _pipelineError ?? _pipelineStatus,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              textAlign: TextAlign.center,
-                              style: TextStyle(
-                                color: _pipelineError != null
-                                    ? const Color(0xFFFCA5A5)
-                                    : Colors.white.withValues(alpha: 0.78),
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                        ],
+                        ),
                       ),
+                      Center(
+                        child: showLoadingIndicator
+                            ? Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  const SizedBox(
+                                    width: 36,
+                                    height: 36,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 3.0,
+                                      color: RhodesPalette.accentCyan,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 32,
+                                    ),
+                                    child: Text(
+                                      _pipelineStatus,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w600,
+                                        shadows: [
+                                          Shadow(
+                                            color: Color(0xAA000000),
+                                            blurRadius: 10,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              )
+                            : Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      onTap: _handleCenterIdleAction,
+                                      child: Container(
+                                        width: 62,
+                                        height: 62,
+                                        decoration: BoxDecoration(
+                                          color: RhodesPalette.accentCyan
+                                              .withValues(alpha: 0.92),
+                                          shape: BoxShape.circle,
+                                          boxShadow: [
+                                            BoxShadow(
+                                              color: RhodesPalette.accentCyan
+                                                  .withValues(alpha: 0.42),
+                                              blurRadius: 24,
+                                              offset: const Offset(0, 6),
+                                            ),
+                                          ],
+                                        ),
+                                        child: const Icon(
+                                          Icons.play_arrow_rounded,
+                                          color: Colors.white,
+                                          size: 35,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 14),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 32,
+                                    ),
+                                    child: Text(
+                                      work.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w700,
+                                        letterSpacing: 0.3,
+                                        shadows: [
+                                          Shadow(
+                                            color: Color(0xB8000000),
+                                            blurRadius: 12,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 36,
+                                    ),
+                                    child: Text(
+                                      _pipelineError ?? _pipelineStatus,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        color: _pipelineError != null
+                                            ? const Color(0xFFFCA5A5)
+                                            : Colors.white
+                                                .withValues(alpha: 0.84),
+                                        fontSize: 12,
+                                        shadows: const [
+                                          Shadow(
+                                            color: Color(0xA0000000),
+                                            blurRadius: 8,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                      ),
+                    ],
+                  ),
+                ),
               ),
-            ],
+            ),
 
             // 点击外部自动收起字幕浮层
             if (_subtitlePopoverOpen)

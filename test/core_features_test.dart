@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:anime_client/app/app_controller.dart';
@@ -13,6 +14,7 @@ import 'package:anime_client/core/network/cached_image_provider.dart';
 import 'package:anime_client/core/network/proxy_http_client.dart';
 import 'package:anime_client/core/services/bangumi_service.dart';
 import 'package:anime_client/core/services/magnet_source_resolver.dart';
+import 'package:anime_client/core/services/player_backdrop_picker.dart';
 import 'package:anime_client/core/streaming/torrserver_manager.dart';
 import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
@@ -1784,6 +1786,69 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       final flat = s0.copyWith(rankingGalleryStyle: 'flat');
       final restored = AppSettings.fromJson(flat.toJson());
       expect(restored.rankingGalleryStyle, 'flat');
+    });
+  });
+
+  group('V3.9 Custom Random Player Backdrop Picker & Anti-Repeat', () {
+    test('filters only supported image formats under assets/player_backdrops/', () {
+      final filtered = PlayerBackdropPicker.filterBackdropAssets([
+        'assets/player_backdrops/backdrop_02.jpg',
+        'assets/player_backdrops/backdrop_01.PNG',
+        'assets/player_backdrops/backdrop_03.webp',
+        'assets/player_backdrops/backdrop_04.jpeg',
+        'assets/player_backdrops/readme.txt',
+        'assets/icons/app_icon.png',
+        'assets/opencc/TSCharacters.txt',
+      ]);
+      expect(filtered, [
+        'assets/player_backdrops/backdrop_01.PNG',
+        'assets/player_backdrops/backdrop_02.jpg',
+        'assets/player_backdrops/backdrop_03.webp',
+        'assets/player_backdrops/backdrop_04.jpeg',
+      ]);
+    });
+
+    test('never repeats two consecutive picks when 2+ images exist and handles empty/single gracefully', () {
+      final picker = PlayerBackdropPicker(random: math.Random(42));
+
+      // 空图库安全回退 null
+      expect(picker.pickNextFromList(const []), isNull);
+
+      // 单图直接返回
+      expect(
+        picker.pickNextFromList(const ['assets/player_backdrops/only.jpg']),
+        'assets/player_backdrops/only.jpg',
+      );
+
+      // 多图连续抽取 200 次：严禁任意相邻两次相同，且所有图片均会被抽到
+      picker.reset();
+      const gallery = [
+        'assets/player_backdrops/backdrop_01.jpg',
+        'assets/player_backdrops/backdrop_02.jpg',
+        'assets/player_backdrops/backdrop_03.jpg',
+        'assets/player_backdrops/backdrop_04.jpg',
+        'assets/player_backdrops/backdrop_05.jpg',
+      ];
+      String? prev;
+      final seen = <String>{};
+      for (int i = 0; i < 200; i++) {
+        final next = picker.pickNextFromList(gallery);
+        expect(next, isNotNull);
+        expect(next, isNot(equals(prev)));
+        seen.add(next!);
+        prev = next;
+      }
+      expect(seen.length, gallery.length);
+
+      // 2 张图边界情况也严格交替，不连抽
+      picker.reset();
+      const pair = ['a.jpg', 'b.jpg'];
+      String? prevPair;
+      for (int i = 0; i < 30; i++) {
+        final next = picker.pickNextFromList(pair);
+        expect(next, isNot(equals(prevPair)));
+        prevPair = next;
+      }
     });
   });
 }
