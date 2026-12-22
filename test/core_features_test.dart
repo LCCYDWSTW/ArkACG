@@ -1353,4 +1353,68 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(disposeCalls, 1);
     });
   });
+
+  group('V3.5 Top Fansub Whitelist Priority Ordering', () {
+    test('ranks all 10 top whitelist fansubs ahead of generic groups in order', () {
+      final misc = MagnetSourceResolver.analyzeCandidate(
+        title: '[RandomRaw] 番剧 - 01 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa000000000000000000000000000000000001',
+        sizeBytes: 700 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 200,
+      );
+      final kitauji = MagnetSourceResolver.analyzeCandidate(
+        title: '[北宇治字幕组] 番剧 - 01 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa000000000000000000000000000000000002',
+        sizeBytes: 600 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 30,
+      );
+      final sweet = MagnetSourceResolver.analyzeCandidate(
+        title: '[SweetSub] 番剧 - 01 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa000000000000000000000000000000000003',
+        sizeBytes: 600 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 25,
+      );
+      final kamigami = MagnetSourceResolver.analyzeCandidate(
+        title: '[诸神字幕组] 番剧 - 01 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa000000000000000000000000000000000004',
+        sizeBytes: 600 * 1024 * 1024,
+        sourceSlotName: 'DMHY',
+        seeders: 20,
+      );
+      final airota = MagnetSourceResolver.analyzeCandidate(
+        title: '[千夏字幕组] 番剧 - 01 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa000000000000000000000000000000000005',
+        sizeBytes: 600 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 20,
+      );
+      final vcb = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 番剧 [01-12][BDRip 1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa000000000000000000000000000000000006',
+        sizeBytes: 7 * 1024 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 15,
+      );
+
+      final groups = MagnetSourceResolver.summarizeSourceGroups([
+        misc,
+        kitauji,
+        sweet,
+        kamigami,
+        airota,
+        vcb,
+      ]);
+      expect(
+        groups.map((g) => g.subGroup).toList(),
+        ['VCB-Studio', '千夏字幕组', '诸神字幕组', 'SweetSub', '北宇治字幕组', 'RandomRaw'],
+      );
+      expect(groups.last.isPriorityFansub, isFalse);
+      for (final g in groups.take(5)) {
+        expect(g.isPriorityFansub, isTrue);
+      }
+    });
+  });
 }

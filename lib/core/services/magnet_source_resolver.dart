@@ -500,31 +500,43 @@ class MagnetSourceResolver {
     return results;
   }
 
-  /// V3.3 优选顶级字幕组关键词（置顶权重拉满）
-  static const _priorityFansubTokens = [
-    '喵萌奶茶屋',
-    '喵萌production',
-    'nekomoe',
-    'vcb-studio',
-    'vcb-s',
-    'lolihouse',
-    '樱都字幕组',
-    '桜都字幕组',
-    'sakurato',
+  /// V3.5 顶级白名单字幕组/压制组（按口碑顺序优先置顶，其余杂牌靠后）
+  static const List<List<String>> _priorityFansubGroups = [
+    ['vcb-studio', 'vcb-s'],
+    ['喵萌奶茶屋', 'nekomoe'],
+    ['喵萌production'],
+    ['lolihouse'],
+    ['樱都字幕组', '桜都字幕组', 'sakurato'],
+    ['千夏字幕组', '千夏字幕社', 'airota'],
+    ['诸神字幕组', '諸神字幕組', 'kamigami'],
+    ['sweetsub'],
+    ['北宇治字幕组', '北宇治字幕社', 'kitauji'],
+    ['ani'],
   ];
 
-  static bool isPriorityFansubName(String subGroup, String fullTitle) {
+  /// 返回顶级白名单顺位（0..9）；非白名单返回 999
+  static int priorityFansubRank(String subGroup, String fullTitle) {
     final gLower = subGroup.trim().toLowerCase();
-    if (gLower == 'ani' || gLower == 'animes' || gLower.startsWith('ani ')) {
-      return true;
-    }
     final hay = '$subGroup $fullTitle'.toLowerCase();
-    if (_priorityFansubTokens.any(hay.contains)) return true;
-    if (RegExp(r'[\[\【\(]\s*ani\s*[\]\】\)]', caseSensitive: false)
-        .hasMatch(fullTitle)) {
-      return true;
+    for (int i = 0; i < _priorityFansubGroups.length; i++) {
+      final aliases = _priorityFansubGroups[i];
+      if (aliases.length == 1 && aliases.first == 'ani') {
+        if (gLower == 'ani' ||
+            gLower == 'animes' ||
+            gLower.startsWith('ani ') ||
+            RegExp(r'[\[\【\(]\s*ani\s*[\]\】\)]', caseSensitive: false)
+                .hasMatch(fullTitle)) {
+          return i;
+        }
+        continue;
+      }
+      if (aliases.any(hay.contains)) return i;
     }
-    return false;
+    return 999;
+  }
+
+  static bool isPriorityFansubName(String subGroup, String fullTitle) {
+    return priorityFansubRank(subGroup, fullTitle) < 999;
   }
 
   /// 将插槽名称映射为简短清晰的索引源徽章（Nyaa / Mikan / DMHY / ACG.RIP）
@@ -977,6 +989,11 @@ class MagnetSourceResolver {
     summaries.sort((a, b) {
       if (a.isPriorityFansub != b.isPriorityFansub) {
         return a.isPriorityFansub ? -1 : 1;
+      }
+      if (a.isPriorityFansub && b.isPriorityFansub) {
+        final rankA = priorityFansubRank(a.subGroup, a.representative.title);
+        final rankB = priorityFansubRank(b.subGroup, b.representative.title);
+        if (rankA != rankB) return rankA.compareTo(rankB);
       }
       final byScore = b.topPriorityScore.compareTo(a.topPriorityScore);
       if (byScore != 0) return byScore;

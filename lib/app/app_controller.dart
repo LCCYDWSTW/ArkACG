@@ -621,16 +621,20 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// 使用清洗后的简中番名（无结果自动用原名回退）在指定 Kazumi 规则中搜索匹配条目
+  /// 使用自定义关键词或清洗后的简中番名（无结果自动用原名回退）在指定 Kazumi 规则中搜索匹配条目
   Future<List<KazumiSearchHit>> searchOnlineWithKazumiRule({
     required KazumiRule rule,
     required Work work,
+    String? customKeyword,
     void Function(String status)? onStatus,
   }) async {
-    final keywords = MagnetSourceResolver.buildSearchKeywords(
-      titleCn: work.title,
-      originalTitle: work.originalTitle,
-    );
+    final trimmedCustom = customKeyword?.trim() ?? '';
+    final keywords = trimmedCustom.isNotEmpty
+        ? [trimmedCustom]
+        : MagnetSourceResolver.buildSearchKeywords(
+            titleCn: work.title,
+            originalTitle: work.originalTitle,
+          );
     for (final kw in keywords) {
       onStatus?.call('正在规则「${rule.name}」中搜索「$kw」...');
       try {
