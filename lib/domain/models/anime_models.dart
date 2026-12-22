@@ -1,0 +1,358 @@
+import 'dart:convert';
+
+/// 1. 作品表 (works)
+class Work {
+  final String id;
+  final String title;
+  final String description;
+  final String score;
+  final List<String> categories; // ['all', 'hot', 'bd']
+  final int airDay; // 0=周日, 1=周一 ... 6=周六
+  final String airTime;
+  final String svgSceneKey;
+  final bool featured;
+  final bool isUserAdded;
+  final int createdAt;
+
+  const Work({
+    required this.id,
+    required this.title,
+    required this.description,
+    required this.score,
+    required this.categories,
+    required this.airDay,
+    required this.airTime,
+    required this.svgSceneKey,
+    required this.featured,
+    this.isUserAdded = false,
+    required this.createdAt,
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'title': title,
+        'description': description,
+        'score': score,
+        'categories': jsonEncode(categories),
+        'air_day': airDay,
+        'air_time': airTime,
+        'svg_scene_key': svgSceneKey,
+        'featured': featured ? 1 : 0,
+        'is_user_added': isUserAdded ? 1 : 0,
+        'created_at': createdAt,
+      };
+
+  factory Work.fromMap(Map<String, Object?> map) {
+    final rawCats = map['categories'] as String? ?? '["all"]';
+    final decoded = (jsonDecode(rawCats) as List).cast<String>();
+    return Work(
+      id: map['id'] as String,
+      title: map['title'] as String,
+      description: map['description'] as String? ?? '',
+      score: map['score'] as String? ?? '9.0',
+      categories: decoded,
+      airDay: map['air_day'] as int? ?? 1,
+      airTime: map['air_time'] as String? ?? '22:00',
+      svgSceneKey: map['svg_scene_key'] as String? ?? 'trainStation',
+      featured: (map['featured'] as int? ?? 0) == 1,
+      isUserAdded: (map['is_user_added'] as int? ?? 0) == 1,
+      createdAt: map['created_at'] as int? ?? 0,
+    );
+  }
+}
+
+/// 2. 集数表 (episodes)
+class Episode {
+  final String id;
+  final String workId;
+  final int episodeNumber;
+  final String title;
+  final int durationSeconds;
+
+  const Episode({
+    required this.id,
+    required this.workId,
+    required this.episodeNumber,
+    required this.title,
+    required this.durationSeconds,
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'work_id': workId,
+        'episode_number': episodeNumber,
+        'title': title,
+        'duration_seconds': durationSeconds,
+      };
+
+  factory Episode.fromMap(Map<String, Object?> map) => Episode(
+        id: map['id'] as String,
+        workId: map['work_id'] as String,
+        episodeNumber: map['episode_number'] as int,
+        title: map['title'] as String? ?? '',
+        durationSeconds: map['duration_seconds'] as int? ?? 1440,
+      );
+}
+
+/// 3. 发行版本表 (releases) — 严格区分 BD 原画 / WEB-DL / TV / LOCAL，不与线路混用
+class Release {
+  final String id;
+  final String workId;
+  final String releaseType; // 'BD 原画' | 'WEB-DL' | 'TV' | 'LOCAL'
+  final String label;
+  final String videoSpec;
+  final String subGroup;
+
+  const Release({
+    required this.id,
+    required this.workId,
+    required this.releaseType,
+    required this.label,
+    required this.videoSpec,
+    required this.subGroup,
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'work_id': workId,
+        'release_type': releaseType,
+        'label': label,
+        'video_spec': videoSpec,
+        'sub_group': subGroup,
+      };
+
+  factory Release.fromMap(Map<String, Object?> map) => Release(
+        id: map['id'] as String,
+        workId: map['work_id'] as String,
+        releaseType: map['release_type'] as String,
+        label: map['label'] as String? ?? '',
+        videoSpec: map['video_spec'] as String? ?? '1080p · HEVC 10bit',
+        subGroup: map['sub_group'] as String? ?? '简中 ASS',
+      );
+}
+
+/// 4. 实际媒体流表 (media_streams)
+class MediaStream {
+  final String id;
+  final String episodeId;
+  final String releaseId;
+  final String sourceSlotId;
+  final String uri;
+  final String streamType; // 'local_file' | 'rss_magnet' | 'official_stream' | 'demo'
+  final bool isLocal;
+  final int createdAt;
+
+  const MediaStream({
+    required this.id,
+    required this.episodeId,
+    required this.releaseId,
+    required this.sourceSlotId,
+    required this.uri,
+    required this.streamType,
+    required this.isLocal,
+    required this.createdAt,
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'episode_id': episodeId,
+        'release_id': releaseId,
+        'source_slot_id': sourceSlotId,
+        'uri': uri,
+        'stream_type': streamType,
+        'is_local': isLocal ? 1 : 0,
+        'created_at': createdAt,
+      };
+
+  factory MediaStream.fromMap(Map<String, Object?> map) => MediaStream(
+        id: map['id'] as String,
+        episodeId: map['episode_id'] as String,
+        releaseId: map['release_id'] as String,
+        sourceSlotId: map['source_slot_id'] as String? ?? 'local_direct',
+        uri: map['uri'] as String,
+        streamType: map['stream_type'] as String? ?? 'local_file',
+        isLocal: (map['is_local'] as int? ?? 1) == 1,
+        createdAt: map['created_at'] as int? ?? 0,
+      );
+}
+
+/// 5. 字幕轨表 (subtitle_tracks)
+class SubtitleTrackModel {
+  final String id;
+  final String episodeId;
+  final String? releaseId;
+  final String label;
+  final String language; // 'chs' | 'cht' | 'bilingual' | 'jp' | 'external'
+  final String format; // 'ass' | 'ssa' | 'srt' | 'vtt' | 'embedded'
+  final String filePath;
+  final bool isEmbedded;
+  final int? embeddedIndex;
+  final bool isConvertedT2s;
+  final String sourceSlotId;
+
+  const SubtitleTrackModel({
+    required this.id,
+    required this.episodeId,
+    this.releaseId,
+    required this.label,
+    required this.language,
+    required this.format,
+    required this.filePath,
+    required this.isEmbedded,
+    this.embeddedIndex,
+    this.isConvertedT2s = false,
+    this.sourceSlotId = 'local_subtitle',
+  });
+
+  Map<String, Object?> toMap() => {
+        'id': id,
+        'episode_id': episodeId,
+        'release_id': releaseId,
+        'label': label,
+        'language': language,
+        'format': format,
+        'file_path': filePath,
+        'is_embedded': isEmbedded ? 1 : 0,
+        'embedded_index': embeddedIndex,
+        'is_converted_t2s': isConvertedT2s ? 1 : 0,
+        'source_slot_id': sourceSlotId,
+      };
+
+  factory SubtitleTrackModel.fromMap(Map<String, Object?> map) =>
+      SubtitleTrackModel(
+        id: map['id'] as String,
+        episodeId: map['episode_id'] as String,
+        releaseId: map['release_id'] as String?,
+        label: map['label'] as String,
+        language: map['language'] as String? ?? 'chs',
+        format: map['format'] as String? ?? 'ass',
+        filePath: map['file_path'] as String? ?? '',
+        isEmbedded: (map['is_embedded'] as int? ?? 0) == 1,
+        embeddedIndex: map['embedded_index'] as int?,
+        isConvertedT2s: (map['is_converted_t2s'] as int? ?? 0) == 1,
+        sourceSlotId: map['source_slot_id'] as String? ?? 'local_subtitle',
+      );
+}
+
+/// 6. 防归零续播进度表 (watch_progress) — 主键为 (work_id, episode_number)，与片源解耦
+class WatchProgress {
+  final String workId;
+  final int episodeNumber;
+  final int positionSeconds;
+  final int durationSeconds;
+  final String lastReleaseType;
+  final int updatedAt;
+
+  const WatchProgress({
+    required this.workId,
+    required this.episodeNumber,
+    required this.positionSeconds,
+    required this.durationSeconds,
+    required this.lastReleaseType,
+    required this.updatedAt,
+  });
+
+  double get progressRatio {
+    if (durationSeconds <= 0) return 0;
+    return (positionSeconds / durationSeconds).clamp(0.0, 1.0);
+  }
+
+  Map<String, Object?> toMap() => {
+        'work_id': workId,
+        'episode_number': episodeNumber,
+        'position_seconds': positionSeconds,
+        'duration_seconds': durationSeconds,
+        'last_release_type': lastReleaseType,
+        'updated_at': updatedAt,
+      };
+
+  factory WatchProgress.fromMap(Map<String, Object?> map) => WatchProgress(
+        workId: map['work_id'] as String,
+        episodeNumber: map['episode_number'] as int,
+        positionSeconds: map['position_seconds'] as int? ?? 0,
+        durationSeconds: map['duration_seconds'] as int? ?? 1440,
+        lastReleaseType: map['last_release_type'] as String? ?? 'BD 原画',
+        updatedAt: map['updated_at'] as int? ?? 0,
+      );
+}
+
+/// 聚合展示对象（首页/排行/周表/续播使用）
+class AnimeShowcaseItem {
+  final Work work;
+  final List<Release> releases;
+  final List<Episode> episodes;
+  final WatchProgress? latestProgress;
+
+  const AnimeShowcaseItem({
+    required this.work,
+    required this.releases,
+    required this.episodes,
+    this.latestProgress,
+  });
+
+  String get primaryEdition {
+    if (latestProgress != null && latestProgress!.lastReleaseType.isNotEmpty) {
+      return latestProgress!.lastReleaseType;
+    }
+    return releases.isNotEmpty ? releases.first.releaseType : 'BD 原画';
+  }
+
+  String get primarySubGroup {
+    return releases.isNotEmpty ? releases.first.subGroup : '简中 ASS';
+  }
+
+  int get lastEpisodeNumber => latestProgress?.episodeNumber ?? 1;
+  int get lastPositionSeconds => latestProgress?.positionSeconds ?? 0;
+  int get lastDurationSeconds => latestProgress?.durationSeconds ?? 1440;
+  double get progressRatio => latestProgress?.progressRatio ?? 0.0;
+}
+
+/// 个人设置
+class AppSettings {
+  final double cacheLimitGb; // 2.0 ~ 5.0, default 4.0
+  final bool autoClearCacheOnExit;
+  final String hwdecMode; // 'd3d11va' | 'd3d11va-copy' | 'auto-safe' | 'no'
+  final String preferredGpuHint; // 'NVIDIA'
+  final bool defaultT2sEnabled;
+
+  const AppSettings({
+    this.cacheLimitGb = 4.0,
+    this.autoClearCacheOnExit = true,
+    this.hwdecMode = 'd3d11va',
+    this.preferredGpuHint = 'NVIDIA',
+    this.defaultT2sEnabled = false,
+  });
+
+  AppSettings copyWith({
+    double? cacheLimitGb,
+    bool? autoClearCacheOnExit,
+    String? hwdecMode,
+    String? preferredGpuHint,
+    bool? defaultT2sEnabled,
+  }) {
+    return AppSettings(
+      cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
+      autoClearCacheOnExit: autoClearCacheOnExit ?? this.autoClearCacheOnExit,
+      hwdecMode: hwdecMode ?? this.hwdecMode,
+      preferredGpuHint: preferredGpuHint ?? this.preferredGpuHint,
+      defaultT2sEnabled: defaultT2sEnabled ?? this.defaultT2sEnabled,
+    );
+  }
+
+  Map<String, Object?> toJson() => {
+        'cacheLimitGb': cacheLimitGb,
+        'autoClearCacheOnExit': autoClearCacheOnExit,
+        'hwdecMode': hwdecMode,
+        'preferredGpuHint': preferredGpuHint,
+        'defaultT2sEnabled': defaultT2sEnabled,
+      };
+
+  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
+        cacheLimitGb: ((json['cacheLimitGb'] as num?)?.toDouble() ?? 4.0)
+            .clamp(2.0, 5.0),
+        autoClearCacheOnExit: json['autoClearCacheOnExit'] as bool? ?? true,
+        hwdecMode: json['hwdecMode'] as String? ?? 'd3d11va',
+        preferredGpuHint: json['preferredGpuHint'] as String? ?? 'NVIDIA',
+        defaultT2sEnabled: json['defaultT2sEnabled'] as bool? ?? false,
+      );
+}
