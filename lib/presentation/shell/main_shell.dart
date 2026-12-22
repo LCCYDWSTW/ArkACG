@@ -14,6 +14,7 @@ import '../pages/me_page.dart';
 import '../pages/ranking_page.dart';
 import '../pages/schedule_page.dart';
 import '../player_modal/player_modal.dart';
+import '../widgets/kazumi_rule_manager_dialog.dart';
 
 /// 主界面壳子（新版罗德岛动态频道 UI）：
 /// - 紧凑 58px 一体化无边框毛玻璃顶栏：56px 吉祥物预留位 +「首页 | 更新表 | 排行」+ 宽敞拖动区 + 搜索框 + 圆形「我」(侧滑个人终端) + 极简窗口按钮
@@ -36,6 +37,8 @@ class _MainShellState extends State<MainShell> {
   final GlobalKey _homeKey = GlobalKey();
   final GlobalKey _scheduleKey = GlobalKey();
   final GlobalKey _rankingKey = GlobalKey();
+  final GlobalKey<PlayerPageState> _playerPageKey =
+      GlobalKey<PlayerPageState>();
 
   String _activeSection = 'home'; // 'home' | 'schedule' | 'ranking'
   int _heroIndex = 0;
@@ -210,7 +213,10 @@ class _MainShellState extends State<MainShell> {
 
     if (event.logicalKey == LogicalKeyboardKey.escape) {
       if (_modalAnime != null) {
-        _closePlayerModal();
+        final handled = _playerPageKey.currentState?.handleEscapeKey() ?? false;
+        if (!handled) {
+          _closePlayerModal();
+        }
         return KeyEventResult.handled;
       }
       if (_showMeDrawer) {
@@ -720,14 +726,30 @@ class _MainShellState extends State<MainShell> {
                     onShowToast: _showToast,
                   ),
 
-                // ==================== PLAY. MODAL + DARK CINEMA ====================
+                // ==================== FULL-WINDOW PLAYER PAGE (上视频、下信息控制) ====================
                 if (_modalAnime != null)
-                  PlayerModalOverlay(
-                    controller: ctrl,
-                    item: _modalAnime!,
-                    initialVideoPath: _modalOverrideVideoPath,
-                    onClose: _closePlayerModal,
-                    onShowToast: _showToast,
+                  Positioned.fill(
+                    child: PlayerPage(
+                      key: _playerPageKey,
+                      controller: ctrl,
+                      item: _modalAnime!,
+                      initialVideoPath: _modalOverrideVideoPath,
+                      onBack: _closePlayerModal,
+                      onOpenRuleManager: () {
+                        showDialog<void>(
+                          context: context,
+                          builder: (_) => KazumiRuleManagerDialog(
+                            controller: ctrl,
+                            onShowToast: _showToast,
+                          ),
+                        );
+                      },
+                      onShowToast: _showToast,
+                      onMinimizeWindow: _minimizeWindow,
+                      onToggleMaximizeWindow: _toggleMaximizeWindow,
+                      onCloseApp: _closeAppCleanly,
+                      isWindowMaximized: _isWindowMaximized,
+                    ),
                   ),
 
                 // ==================== TOAST NOTIFICATION ====================

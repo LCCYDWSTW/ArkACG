@@ -7,6 +7,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../domain/models/anime_models.dart';
 import '../../domain/slots/provider_slots.dart';
+import '../kazumi/kazumi_rule.dart';
 
 /// 本地 SQLite 数据库管理（Schema V2）：
 /// 严格区分 works / episodes / releases / media_streams / subtitle_tracks / watch_progress
@@ -46,7 +47,7 @@ class AppDatabase {
     final db = await databaseFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
-        version: 3,
+        version: 4,
         onConfigure: (db) async {
           await db.execute('PRAGMA foreign_keys = ON');
         },
@@ -65,6 +66,9 @@ class AppDatabase {
               );
             } catch (_) {}
             await _seedDefaultPluginSlots(db);
+          }
+          if (oldVersion < 4) {
+            await _createKazumiRulesTable(db);
           }
         },
       ),
@@ -187,6 +191,22 @@ class AppDatabase {
         enabled INTEGER NOT NULL DEFAULT 1,
         config_json TEXT NOT NULL DEFAULT '{}',
         created_at INTEGER NOT NULL
+      )
+    ''');
+
+    await _createKazumiRulesTable(db);
+  }
+
+  static Future<void> _createKazumiRulesTable(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS kazumi_rules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        base_url TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        rule_json TEXT NOT NULL,
+        updated_at INTEGER NOT NULL
       )
     ''');
   }
@@ -490,6 +510,40 @@ class AppDatabase {
 
   Future<void> deletePluginSlot(String id) async {
     await _db.delete('plugin_slots', where: 'id = ?', whereArgs: [id]);
+  }
+
+  // ==================== Kazumi Online Rules ====================
+
+  Future<List<KazumiRule>> loadKazumiRules() async {
+    final rows = await _db.query(
+      'kazumi_rules',
+      orderBy: 'sort_order ASC, updated_at DESC',
+    );
+    return rows.map(KazumiRule.fromDbMap).toList();
+  }
+
+  Future<void> upsertKazumiRule(KazumiRule rule) async {
+    await _db.insert(
+      'kazumi_rules',
+      rule.toDbMap(),
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  Future<void> upsertKazumiRules(List<KazumiRule> rules) async {
+    final batch = _db.batch();
+    for (final r in rules) {
+      batch.insert(
+        'kazumi_rules',
+        r.toDbMap(),
+        conflictAlgorithm: ConflictAlgorithm.replace,
+      );
+    }
+    await batch.commit(noResult: true);
+  }
+
+  Future<void> deleteKazumiRule(String id) async {
+    await _db.delete('kazumi_rules', where: 'id = ?', whereArgs: [id]);
   }
 
   // ==================== JSON Backup Export / Import ====================

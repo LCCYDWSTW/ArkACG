@@ -86,9 +86,9 @@ class MpvPlayerService {
   double _subDelaySeconds = 0.0;
 
   MpvRuntimeTelemetry _telemetry = const MpvRuntimeTelemetry(
-    activeRendererGpu: '检测中...',
-    hwdecCurrent: 'd3d11va (待播放)',
-    videoSpecSummary: '1080p · HEVC 10bit · FLAC 2.0',
+    activeRendererGpu: 'RTX 4060',
+    hwdecCurrent: '待命',
+    videoSpecSummary: '待命 · 支持 HEVC / AV1 / Hi10P / ASS',
     subDelaySeconds: 0.0,
     isRealMediaLoaded: false,
   );
@@ -141,13 +141,14 @@ class MpvPlayerService {
 
     _telemetry = _telemetry.copyWith(
       activeRendererGpu: gpuInfo.preferredAdapter,
-      hwdecCurrent: _hwdecMode,
+      hwdecCurrent: _telemetry.isRealMediaLoaded ? _telemetry.hwdecCurrent : '待命',
     );
   }
 
-  /// 打开本地 MKV/MP4 或流地址，支持防归零续播起始秒数
+  /// 打开本地 MKV/MP4 或在线纯净流 / TorrServer 流，支持注入 Referer / User-Agent / Origin / Cookie 请求头
   Future<void> openMedia(
     String pathOrUri, {
+    Map<String, String>? httpHeaders,
     int startPositionSeconds = 0,
     bool autoPlay = true,
   }) async {
@@ -157,9 +158,37 @@ class MpvPlayerService {
     _subDelaySeconds = 0.0;
 
     await configureHardwareAndAss();
+
+    // 若为带防盗链请求头的在线纯净流，显式写入 MPV 底层属性，确保 HLS/MP4 分片也携带完整 Headers
+    final platform = player.platform;
+    if (platform is NativePlayer) {
+      try {
+        final ref = httpHeaders?['Referer'] ?? '';
+        final ua = httpHeaders?['User-Agent'] ?? '';
+        await platform.setProperty('referrer', ref);
+        if (ua.isNotEmpty) {
+          await platform.setProperty('user-agent', ua);
+        }
+        final extraFields = <String>[];
+        if (httpHeaders != null) {
+          httpHeaders.forEach((k, v) {
+            final lk = k.toLowerCase();
+            if (lk != 'referer' && lk != 'user-agent' && v.trim().isNotEmpty) {
+              extraFields.add('$k: ${v.trim()}');
+            }
+          });
+        }
+        await platform.setProperty(
+          'http-header-fields',
+          extraFields.join(','),
+        );
+      } catch (_) {}
+    }
+
     await player.open(
       Media(
         pathOrUri,
+        httpHeaders: httpHeaders,
         start: startPositionSeconds > 0
             ? Duration(seconds: startPositionSeconds)
             : null,
@@ -170,11 +199,11 @@ class MpvPlayerService {
     _telemetry = _telemetry.copyWith(
       isRealMediaLoaded: true,
       loadedMediaPath: pathOrUri,
+      hwdecCurrent: '缓冲硬解初始化...',
       subDelaySeconds: 0.0,
     );
 
-    // 延迟读取 MPV 实际解码器与硬件渲染器信息
-    Future.delayed(const Duration(milliseconds: 900), refreshRuntimeTelemetry);
+    Future.delayed(const Duration(milliseconds: 1100), refreshRuntimeTelemetry);
   }
 
   Future<void> stopRealMedia() async {
@@ -185,22 +214,45 @@ class MpvPlayerService {
     _telemetry = _telemetry.copyWith(
       isRealMediaLoaded: false,
       loadedMediaPath: null,
+      hwdecCurrent: '待命',
+      videoSpecSummary: '待命 · 支持 HEVC / AV1 / Hi10P / ASS',
     );
   }
 
+  Future<void> setVolume(double volumePercent) async {
+    await player.setVolume(volumePercent.clamp(0.0, 100.0));
+  }
+
+  Future<void> setRate(double rate) async {
+    await player.setRate(rate.clamp(0.25, 3.0));
+  }
+
   Future<void> refreshRuntimeTelemetry() async {
+    // 未实际加载视频时永远展示“待命”，不显示误导性的 software ()
+    if (!_telemetry.isRealMediaLoaded) {
+      _telemetry = _telemetry.copyWith(
+        activeRendererGpu: gpuInfo.preferredAdapter,
+        hwdecCurrent: '待命',
+      );
+      return;
+    }
+
     final platform = player.platform;
     if (platform is! NativePlayer) return;
     try {
-      final hwdec = await platform.getProperty('hwdec-current');
-      final vCodec = await platform.getProperty('video-format');
-      final width = await platform.getProperty('video-params/w');
-      final height = await platform.getProperty('video-params/h');
-      final pixFmt = await platform.getProperty('video-params/pixelformat');
-      final aCodec = await platform.getProperty('audio-codec-name');
+      final hwdec = (await platform.getProperty('hwdec-current')).trim();
+      final vCodec = (await platform.getProperty('video-format')).trim();
+      final height = (await platform.getProperty('video-params/h')).trim();
+      final pixFmt = (await platform.getProperty('video-params/pixelformat')).trim();
+      final aCodec = (await platform.getProperty('audio-codec-name')).trim();
       final adapter = Platform.isWindows
-          ? await platform.getProperty('d3d11-adapter')
+          ? (await platform.getProperty('d3d11-adapter')).trim()
           : '';
+
+      // 若视频尚未解码出第一帧，不误报 software ()
+      if (vCodec.isEmpty && hwdec.isEmpty) {
+        return;
+      }
 
       final resStr =
           (height.isNotEmpty && height != '0') ? '${height}p' : '原画';
@@ -210,15 +262,21 @@ class MpvPlayerService {
           : '';
       final audioStr = aCodec.isNotEmpty ? aCodec.toUpperCase() : '原声';
 
+      final String hwdecLabel;
+      if (hwdec.isNotEmpty && hwdec != 'no') {
+        hwdecLabel = '$hwdec 硬解';
+      } else if (vCodec.isNotEmpty) {
+        hwdecLabel = '软件解码';
+      } else {
+        hwdecLabel = '待命';
+      }
+
       _telemetry = _telemetry.copyWith(
         activeRendererGpu: adapter.isNotEmpty
             ? adapter
             : gpuInfo.preferredAdapter,
-        hwdecCurrent: hwdec.isNotEmpty && hwdec != 'no'
-            ? hwdec
-            : 'software ($hwdec)',
-        videoSpecSummary:
-            '$resStr${width.isNotEmpty ? '' : ''} · $codecStr$bitStr · $audioStr',
+        hwdecCurrent: hwdecLabel,
+        videoSpecSummary: '$resStr · $codecStr$bitStr · $audioStr',
       );
     } catch (_) {}
   }

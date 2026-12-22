@@ -1,0 +1,634 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:file_selector/file_selector.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../../app/app_controller.dart';
+import '../../app/rhodes_theme.dart';
+import '../../core/kazumi/kazumi_rule.dart';
+
+/// 「在线片源规则管理」弹窗（兼容标准 Kazumi JSON 格式）：
+/// - 一键导入本地 .json / 粘贴规则 JSON / 订阅规则仓库 URL
+/// - 每条规则支持：启停、上下排序、一键改域名（换网址秒修）、连通性测速、删除
+class KazumiRuleManagerDialog extends StatefulWidget {
+  const KazumiRuleManagerDialog({
+    super.key,
+    required this.controller,
+    required this.onShowToast,
+  });
+
+  final AppController controller;
+  final ValueChanged<String> onShowToast;
+
+  @override
+  State<KazumiRuleManagerDialog> createState() =>
+      _KazumiRuleManagerDialogState();
+}
+
+class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
+  final Map<String, KazumiConnectivityReport> _testReports = {};
+  final Set<String> _testingIds = {};
+  bool _importingRepo = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_refresh);
+  }
+
+  void _refresh() {
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_refresh);
+    super.dispose();
+  }
+
+  Future<void> _importLocalJsonFile() async {
+    const group = XTypeGroup(label: 'Kazumi JSON 规则', extensions: ['json']);
+    final files = await openFiles(acceptedTypeGroups: const [group]);
+    if (files.isEmpty) return;
+
+    int total = 0;
+    for (final f in files) {
+      try {
+        final raw = await File(f.path).readAsString();
+        total += await widget.controller.importKazumiRulesFromJson(raw);
+      } catch (e) {
+        widget.onShowToast('解析 ${f.name} 失败：$e');
+      }
+    }
+    if (total > 0) {
+      widget.onShowToast('成功导入 $total 条 Kazumi 在线规则');
+    }
+  }
+
+  Future<void> _showPasteJsonDialog() async {
+    final ctrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFFF4F7FA),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          '粘贴 Kazumi JSON 规则',
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+        ),
+        content: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '支持粘贴单条规则对象 {...} 或多条规则数组 [...]（兼容标准 Kazumi 字段：name、baseURL、searchURL、searchList、chapterRoads 等）。',
+                style: TextStyle(fontSize: 11.5, color: RhodesPalette.textMuted),
+              ),
+              const SizedBox(height: 10),
+              TextField(
+                controller: ctrl,
+                maxLines: 10,
+                style: RhodesPalette.mono(
+                  fontSize: 11.5,
+                  color: RhodesPalette.textMain,
+                ),
+                decoration: const InputDecoration(
+                  hintText: '{\n  "name": "示例纯净站",\n  "baseURL": "https://...",\n  ...\n}',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: RhodesPalette.accentCyan,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('解析并导入'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true && ctrl.text.trim().isNotEmpty) {
+      try {
+        final count =
+            await widget.controller.importKazumiRulesFromJson(ctrl.text);
+        widget.onShowToast('已导入 $count 条 Kazumi 在线规则');
+      } catch (e) {
+        widget.onShowToast('规则 JSON 格式错误：$e');
+      }
+    }
+    ctrl.dispose();
+  }
+
+  Future<void> _showSubscribeRepoDialog() async {
+    final urlCtrl = TextEditingController();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFFF4F7FA),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+        title: const Text(
+          '订阅自定义 Kazumi 规则仓库 URL',
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+        ),
+        content: SizedBox(
+          width: 480,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                '输入指向 Kazumi JSON 规则文件或规则数组清单的 HTTP(S) 地址（软件本体不内置任何外站，完全由你自行订阅）。',
+                style: TextStyle(fontSize: 11.5, color: RhodesPalette.textMuted),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: urlCtrl,
+                decoration: const InputDecoration(
+                  labelText: '规则 JSON / 仓库 URL',
+                  hintText: 'https://raw.githubusercontent.com/.../rules.json',
+                  border: OutlineInputBorder(),
+                  isDense: true,
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('取消'),
+          ),
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: RhodesPalette.accentCyan,
+              foregroundColor: Colors.white,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('立即拉取'),
+          ),
+        ],
+      ),
+    );
+
+    if (ok == true && urlCtrl.text.trim().isNotEmpty) {
+      setState(() => _importingRepo = true);
+      try {
+        final count = await widget.controller
+            .importKazumiRulesFromRepoUrl(urlCtrl.text.trim());
+        widget.onShowToast('已从仓库同步 $count 条 Kazumi 规则');
+      } catch (e) {
+        widget.onShowToast('订阅拉取失败：$e');
+      } finally {
+        if (mounted) setState(() => _importingRepo = false);
+      }
+    }
+    urlCtrl.dispose();
+  }
+
+  Future<void> _showEditDomainDialog(KazumiRule rule) async {
+    final domainCtrl = TextEditingController(text: rule.baseURL);
+    final jsonCtrl = TextEditingController(
+      text: const JsonEncoder.withIndent('  ').convert(rule.toKazumiJson()),
+    );
+    bool advancedJson = false;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setLocal) => AlertDialog(
+          backgroundColor: const Color(0xFFF4F7FA),
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            '编辑规则：${rule.name}',
+            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+          ),
+          content: SizedBox(
+            width: 520,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: domainCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '站点域名 / baseURL（换网址秒修，自动同步更新 searchURL）',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Checkbox(
+                      value: advancedJson,
+                      activeColor: RhodesPalette.accentCyan,
+                      onChanged: (v) =>
+                          setLocal(() => advancedJson = v ?? false),
+                    ),
+                    const Text(
+                      '展开编辑完整 Kazumi JSON（XPath / Referer / UA）',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                  ],
+                ),
+                if (advancedJson)
+                  TextField(
+                    controller: jsonCtrl,
+                    maxLines: 10,
+                    style: RhodesPalette.mono(
+                      fontSize: 11,
+                      color: RhodesPalette.textMain,
+                    ),
+                    decoration: const InputDecoration(
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: RhodesPalette.accentCyan,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存修改'),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (ok == true) {
+      try {
+        if (advancedJson) {
+          final parsed = KazumiRule.fromKazumiJson(
+            jsonDecode(jsonCtrl.text) as Map<String, dynamic>,
+            idOverride: rule.id,
+            enabledOverride: rule.enabled,
+            sortOrderOverride: rule.sortOrder,
+          );
+          await widget.controller.updateKazumiRule(parsed);
+        } else if (domainCtrl.text.trim().isNotEmpty) {
+          await widget.controller
+              .updateKazumiRule(rule.withReplacedDomain(domainCtrl.text));
+        }
+        widget.onShowToast('已更新规则「${rule.name}」');
+      } catch (e) {
+        widget.onShowToast('保存失败：$e');
+      }
+    }
+    domainCtrl.dispose();
+    jsonCtrl.dispose();
+  }
+
+  Future<void> _testSingleRule(KazumiRule rule) async {
+    setState(() => _testingIds.add(rule.id));
+    final report = await widget.controller.testKazumiRule(rule);
+    if (!mounted) return;
+    setState(() {
+      _testingIds.remove(rule.id);
+      _testReports[rule.id] = report;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final rules = widget.controller.kazumiRules;
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 820, maxHeight: 680),
+        child: FrostedGlassBox(
+          blur: 26,
+          borderRadius: BorderRadius.circular(20),
+          color: const Color(0xF0F4F7FA),
+          borderColor: Colors.white,
+          child: Column(
+            children: [
+              // Pure white header bar
+              Container(
+                height: 46,
+                color: Colors.white,
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Row(
+                      children: [
+                        Text(
+                          'Online Rules.',
+                          style: RhodesPalette.mono(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: RhodesPalette.accentCyanDark,
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        const Text(
+                          '在线纯净源规则管理（兼容 Kazumi JSON）',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.w700,
+                            color: RhodesPalette.textMain,
+                          ),
+                        ),
+                      ],
+                    ),
+                    IconButton(
+                      onPressed: () => Navigator.pop(context),
+                      icon: const Icon(Icons.close_rounded, size: 18),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1, color: RhodesPalette.hairline),
+
+              // Import toolbar
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 10),
+                child: Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: RhodesPalette.accentCyan,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _importLocalJsonFile,
+                      icon: const Icon(Icons.file_open_outlined, size: 15),
+                      label: const Text(
+                        '导入本地 .json',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: RhodesPalette.textMain,
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _showPasteJsonDialog,
+                      icon: const Icon(Icons.content_paste_rounded, size: 15),
+                      label: const Text('粘贴规则 JSON', style: TextStyle(fontSize: 12)),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: RhodesPalette.textMain,
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _importingRepo ? null : _showSubscribeRepoDialog,
+                      icon: const Icon(Icons.cloud_download_outlined, size: 15),
+                      label: Text(
+                        _importingRepo ? '正在拉取...' : '订阅规则仓库 URL',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    Text(
+                      '共 ${rules.length} 条（已启用 ${rules.where((r) => r.enabled).length} 条）',
+                      style: RhodesPalette.mono(fontSize: 11),
+                    ),
+                  ],
+                ),
+              ),
+
+              // Rules List
+              Expanded(
+                child: rules.isEmpty
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(32),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.extension_outlined,
+                                size: 42,
+                                color: RhodesPalette.accentCyan
+                                    .withValues(alpha: 0.7),
+                              ),
+                              const SizedBox(height: 12),
+                              const Text(
+                                '尚未导入任何在线规则',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: RhodesPalette.textMain,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              const Text(
+                                '软件本体保持纯净、不内置硬编码站点。\n请点击上方导入你自己的 Kazumi JSON 规则文件，或粘贴/订阅规则仓库即可开启在线纯净线播放。',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  color: RhodesPalette.textMuted,
+                                  height: 1.55,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : ListView.separated(
+                        padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
+                        itemCount: rules.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 8),
+                        itemBuilder: (_, idx) {
+                          final r = rules[idx];
+                          final report = _testReports[r.id];
+                          final testing = _testingIds.contains(r.id);
+
+                          return Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 10,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.88),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: r.enabled
+                                    ? RhodesPalette.accentCyan
+                                        .withValues(alpha: 0.32)
+                                    : Colors.black.withValues(alpha: 0.06),
+                              ),
+                            ),
+                            child: Row(
+                              children: [
+                                // Reorder arrows
+                                Column(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    InkWell(
+                                      onTap: idx > 0
+                                          ? () => widget.controller
+                                              .reorderKazumiRule(idx, -1)
+                                          : null,
+                                      child: Icon(
+                                        Icons.keyboard_arrow_up_rounded,
+                                        size: 16,
+                                        color: idx > 0
+                                            ? RhodesPalette.textSecondary
+                                            : Colors.black12,
+                                      ),
+                                    ),
+                                    InkWell(
+                                      onTap: idx < rules.length - 1
+                                          ? () => widget.controller
+                                              .reorderKazumiRule(idx, 1)
+                                          : null,
+                                      child: Icon(
+                                        Icons.keyboard_arrow_down_rounded,
+                                        size: 16,
+                                        color: idx < rules.length - 1
+                                            ? RhodesPalette.textSecondary
+                                            : Colors.black12,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(width: 10),
+
+                                // Rule info
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                      Row(
+                                        children: [
+                                          Text(
+                                            r.name,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w700,
+                                              color: RhodesPalette.textMain,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 8),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 1.5,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: RhodesPalette.accentCyan
+                                                  .withValues(alpha: 0.14),
+                                              borderRadius:
+                                                  BorderRadius.circular(4),
+                                            ),
+                                            child: Text(
+                                              r.useWebview
+                                                  ? 'WebView2 嗅探'
+                                                  : '直链解析',
+                                              style: const TextStyle(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w600,
+                                                color:
+                                                    RhodesPalette.accentCyanDark,
+                                              ),
+                                            ),
+                                          ),
+                                          if (report != null) ...[
+                                            const SizedBox(width: 8),
+                                            Text(
+                                              report.message,
+                                              style: RhodesPalette.mono(
+                                                fontSize: 10,
+                                                color: report.reachable
+                                                    ? const Color(0xFF059669)
+                                                    : const Color(0xFFDC2626),
+                                              ),
+                                            ),
+                                          ],
+                                        ],
+                                      ),
+                                      const SizedBox(height: 3),
+                                      Text(
+                                        r.baseURL,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: RhodesPalette.mono(fontSize: 11),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+
+                                // Actions: Test / Edit domain / Switch / Delete
+                                TextButton(
+                                  onPressed: testing
+                                      ? null
+                                      : () => _testSingleRule(r),
+                                  child: Text(
+                                    testing ? '测速中...' : '测连通',
+                                    style: const TextStyle(
+                                      fontSize: 11.5,
+                                      color: RhodesPalette.accentCyanDark,
+                                    ),
+                                  ),
+                                ),
+                                IconButton(
+                                  tooltip: '改域名 / 编辑 JSON',
+                                  icon: const Icon(
+                                    Icons.edit_outlined,
+                                    size: 16,
+                                    color: RhodesPalette.textSecondary,
+                                  ),
+                                  onPressed: () => _showEditDomainDialog(r),
+                                ),
+                                Switch(
+                                  value: r.enabled,
+                                  activeThumbColor: RhodesPalette.accentCyan,
+                                  onChanged: (v) => widget.controller
+                                      .updateKazumiRule(r.copyWith(enabled: v)),
+                                ),
+                                IconButton(
+                                  tooltip: '删除规则',
+                                  icon: const Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 17,
+                                    color: RhodesPalette.textMuted,
+                                  ),
+                                  onPressed: () =>
+                                      widget.controller.deleteKazumiRule(r.id),
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}

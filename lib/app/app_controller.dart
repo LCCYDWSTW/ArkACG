@@ -5,6 +5,9 @@ import 'package:path/path.dart' as p;
 
 import '../core/cache/temp_cache_manager.dart';
 import '../core/database/app_database.dart';
+import '../core/kazumi/kazumi_engine.dart';
+import '../core/kazumi/kazumi_rule.dart';
+import '../core/kazumi/webview_sniffer.dart';
 import '../core/network/proxy_http_client.dart';
 import '../core/player/gpu_detector.dart';
 import '../core/player/mpv_player_service.dart';
@@ -34,6 +37,7 @@ class AppController extends ChangeNotifier {
     required this._dbItems,
     required this._cacheStats,
     required this._slots,
+    required this._kazumiRules,
   });
 
   final AppDatabase db;
@@ -48,6 +52,7 @@ class AppController extends ChangeNotifier {
   List<AnimeShowcaseItem> _dbItems;
   CacheStats _cacheStats;
   List<SlotConfig> _slots;
+  List<KazumiRule> _kazumiRules;
   String? _attachedLocalSubPath;
 
   bool _isLoadingCatalog = true;
@@ -67,6 +72,9 @@ class AppController extends ChangeNotifier {
   List<AnimeShowcaseItem> get dbItems => _dbItems;
   CacheStats get cacheStats => _cacheStats;
   List<SlotConfig> get slots => _slots;
+  List<KazumiRule> get kazumiRules => _kazumiRules;
+  List<KazumiRule> get enabledKazumiRules =>
+      _kazumiRules.where((r) => r.enabled).toList();
   String? get attachedLocalSubPath => _attachedLocalSubPath;
 
   bool get isLoadingCatalog => _isLoadingCatalog;
@@ -154,6 +162,7 @@ class AppController extends ChangeNotifier {
     final dbItems = await db.loadShowcaseItems();
     final stats = await cacheManager.inspectStats();
     final slots = await db.loadPluginSlots();
+    final kazumiRules = await db.loadKazumiRules();
 
     final ctrl = AppController._(
       db: db,
@@ -167,6 +176,7 @@ class AppController extends ChangeNotifier {
       dbItems: dbItems,
       cacheStats: stats,
       slots: slots,
+      kazumiRules: kazumiRules,
     );
 
     GpuDetector.detect().then((detected) async {
@@ -497,8 +507,122 @@ class AppController extends ChangeNotifier {
     _dbItems = await db.loadShowcaseItems();
     _cacheStats = await cacheManager.inspectStats();
     _slots = await db.loadPluginSlots();
+    _kazumiRules = await db.loadKazumiRules();
     _settings = await db.loadSettings();
     notifyListeners();
+  }
+
+  // ==================== Kazumi 在线纯净源规则管理与嗅探 ====================
+
+  Future<int> importKazumiRulesFromJson(String rawJson) async {
+    final parsed = KazumiRule.parseRulesPayload(rawJson);
+    final baseOrder = _kazumiRules.length;
+    final indexed = List.generate(
+      parsed.length,
+      (i) => parsed[i].copyWith(
+        sortOrder: baseOrder + i,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    await db.upsertKazumiRules(indexed);
+    _kazumiRules = await db.loadKazumiRules();
+    notifyListeners();
+    return indexed.length;
+  }
+
+  Future<int> importKazumiRulesFromRepoUrl(String repoUrl) async {
+    final fetched = await KazumiRuleEngine.fetchRulesFromRepositoryUrl(repoUrl);
+    final baseOrder = _kazumiRules.length;
+    final indexed = List.generate(
+      fetched.length,
+      (i) => fetched[i].copyWith(
+        sortOrder: baseOrder + i,
+        updatedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+    await db.upsertKazumiRules(indexed);
+    _kazumiRules = await db.loadKazumiRules();
+    notifyListeners();
+    return indexed.length;
+  }
+
+  Future<void> updateKazumiRule(KazumiRule rule) async {
+    await db.upsertKazumiRule(
+      rule.copyWith(updatedAt: DateTime.now().millisecondsSinceEpoch),
+    );
+    _kazumiRules = await db.loadKazumiRules();
+    notifyListeners();
+  }
+
+  Future<void> reorderKazumiRule(int index, int delta) async {
+    final target = index + delta;
+    if (index < 0 ||
+        index >= _kazumiRules.length ||
+        target < 0 ||
+        target >= _kazumiRules.length) {
+      return;
+    }
+    final reordered = List<KazumiRule>.from(_kazumiRules);
+    final item = reordered.removeAt(index);
+    reordered.insert(target, item);
+    final updated = List.generate(
+      reordered.length,
+      (i) => reordered[i].copyWith(sortOrder: i),
+    );
+    await db.upsertKazumiRules(updated);
+    _kazumiRules = await db.loadKazumiRules();
+    notifyListeners();
+  }
+
+  Future<void> deleteKazumiRule(String id) async {
+    await db.deleteKazumiRule(id);
+    _kazumiRules = await db.loadKazumiRules();
+    notifyListeners();
+  }
+
+  Future<KazumiConnectivityReport> testKazumiRule(KazumiRule rule) {
+    return KazumiRuleEngine.testConnectivity(rule);
+  }
+
+  /// 使用清洗后的简中番名（无结果自动用原名回退）在指定 Kazumi 规则中搜索匹配条目
+  Future<List<KazumiSearchHit>> searchOnlineWithKazumiRule({
+    required KazumiRule rule,
+    required Work work,
+    void Function(String status)? onStatus,
+  }) async {
+    final keywords = MagnetSourceResolver.buildSearchKeywords(
+      titleCn: work.title,
+      originalTitle: work.originalTitle,
+    );
+    for (final kw in keywords) {
+      onStatus?.call('正在规则「${rule.name}」中搜索「$kw」...');
+      try {
+        final hits = await KazumiRuleEngine.search(rule, kw);
+        if (hits.isNotEmpty) {
+          return hits;
+        }
+      } catch (_) {}
+    }
+    return const [];
+  }
+
+  Future<List<KazumiChapterRoad>> fetchOnlineRoads({
+    required KazumiRule rule,
+    required String detailUrl,
+  }) {
+    return KazumiRuleEngine.fetchChapterRoads(rule, detailUrl);
+  }
+
+  Future<SniffedStreamResult> sniffOnlineChapter({
+    required KazumiRule rule,
+    required String playPageUrl,
+    void Function(String status)? onStatus,
+  }) {
+    return HiddenWebViewSniffer.sniff(
+      playPageUrl: playPageUrl,
+      rule: rule,
+      onStatus: onStatus,
+    );
   }
 
   Future<void> refreshCacheStats() async {

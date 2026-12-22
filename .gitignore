@@ -63,3 +63,7 @@ backup_*.json
 bin/*.exe
 api_cache/
 torrserver_data/
+
+# User personal Kazumi online rules (never commit personal site rules)
+kazumi_rules*.json
+rules_local/

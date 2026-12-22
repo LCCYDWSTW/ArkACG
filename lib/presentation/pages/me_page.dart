@@ -11,6 +11,7 @@ import '../../core/network/cached_image_provider.dart';
 import '../../core/network/proxy_http_client.dart';
 import '../../domain/models/anime_models.dart';
 import '../../domain/slots/provider_slots.dart';
+import '../widgets/kazumi_rule_manager_dialog.dart';
 
 /// 右侧滑出式「个人终端控制台」(Personal Console. Drawer)
 /// - 1:1 还原新版样板：440px 毛玻璃侧滑抽屉 + 40px 纯白顶栏 + 亮青关闭圆钮
@@ -510,7 +511,81 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                         ),
                         const SizedBox(height: 12),
 
-                        // 2. 本地直读（MPV 内核 + 拖拽支持）
+                        // 2. 在线纯净源规则管理（兼容 Kazumi JSON，支持导入/订阅/改域名/测连通）
+                        _ConsoleCard(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceBetween,
+                                children: [
+                                  const Text(
+                                    '在线片源规则管理（Kazumi JSON）',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    '${ctrl.enabledKazumiRules.length}/${ctrl.kazumiRules.length} 启用',
+                                    style: RhodesPalette.mono(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: RhodesPalette.accentCyan,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 5),
+                              const Text(
+                                '本体零内置外站，支持导入本地 .json、粘贴规则、订阅仓库、换域名秒修与后台隐藏 WebView2 嗅探。',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  color: RhodesPalette.textMuted,
+                                  height: 1.4,
+                                ),
+                              ),
+                              const SizedBox(height: 10),
+                              SizedBox(
+                                width: double.infinity,
+                                child: ElevatedButton.icon(
+                                  style: ElevatedButton.styleFrom(
+                                    backgroundColor: RhodesPalette.accentCyan,
+                                    foregroundColor: Colors.white,
+                                    elevation: 0,
+                                    shape: RoundedRectangleBorder(
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                  ),
+                                  onPressed: () {
+                                    showDialog<void>(
+                                      context: context,
+                                      builder: (_) => KazumiRuleManagerDialog(
+                                        controller: ctrl,
+                                        onShowToast: widget.onShowToast,
+                                      ),
+                                    );
+                                  },
+                                  icon: const Icon(
+                                    Icons.extension_outlined,
+                                    size: 16,
+                                  ),
+                                  label: const Text(
+                                    '打开在线规则管理器（导入 / 编辑域名 / 测速）',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        // 3. 本地直读（MPV 内核 + 拖拽支持）
                         DropTarget(
                           onDragEntered: (_) =>
                               setState(() => _isDragging = true),

@@ -1,8 +1,12 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:anime_client/app/app_controller.dart';
 import 'package:anime_client/core/cache/temp_cache_manager.dart';
 import 'package:anime_client/core/database/app_database.dart';
+import 'package:anime_client/core/kazumi/kazumi_engine.dart';
+import 'package:anime_client/core/kazumi/kazumi_rule.dart';
+import 'package:anime_client/core/kazumi/webview_sniffer.dart';
 import 'package:anime_client/core/network/proxy_http_client.dart';
 import 'package:anime_client/core/services/bangumi_service.dart';
 import 'package:anime_client/core/services/magnet_source_resolver.dart';
@@ -393,6 +397,226 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         MediaFilenameParser.inferReleaseType('Anime.S01E12.1080p.WEB-DL.AAC.mkv'),
         'WEB-DL',
       );
+    });
+  });
+
+  group('V3 Kazumi Rule Engine, XPath Parsing & WebView Sniffer', () {
+    test('parses single/array/wrapped Kazumi JSON rules and hot-swaps domains',
+        () {
+      const payload = '''
+{
+  "rules": [
+    {
+      "api": "1",
+      "type": "anime",
+      "name": "纯净示例站",
+      "version": "1.2",
+      "useWebview": true,
+      "baseURL": "https://old-anime.example.com/",
+      "searchURL": "https://old-anime.example.com/search?wd=@keyword",
+      "searchList": "//ul[@class='results']/li",
+      "searchName": ".//a[@class='title']",
+      "searchResult": ".//a[@class='title']/@href",
+      "chapterRoads": "//div[@class='road']",
+      "chapterResult": ".//a",
+      "referer": "https://old-anime.example.com/"
+    }
+  ]
+}
+''';
+      final rules = KazumiRule.parseRulesPayload(payload);
+      expect(rules.length, 1);
+      final r = rules.first;
+      expect(r.name, '纯净示例站');
+      expect(r.useWebview, isTrue);
+      expect(r.baseURL, 'https://old-anime.example.com');
+
+      final migrated = r.withReplacedDomain('https://new-mirror.example.org/');
+      expect(migrated.baseURL, 'https://new-mirror.example.org');
+      expect(
+        migrated.searchURL,
+        'https://new-mirror.example.org/search?wd=@keyword',
+      );
+      expect(migrated.referer, 'https://new-mirror.example.org/');
+    });
+
+    test('extracts search hits and multi-road chapters using XPath selectors',
+        () {
+      const rule = KazumiRule(
+        id: 'rule_demo',
+        name: '示例规则',
+        baseURL: 'https://demo.example.com',
+        searchURL: 'https://demo.example.com/s?q=@keyword',
+        searchList: "//ul[@id='list']/li",
+        searchName: ".//h3/a",
+        searchResult: ".//h3/a/@href",
+        chapterRoads: "//div[@class='playlist']",
+        chapterResult: ".//a",
+      );
+
+      const searchHtml = '''
+<html><body>
+  <ul id="list">
+    <li><h3><a href="/detail/400602.html">葬送的芙莉莲</a></h3></li>
+    <li><h3><a href="https://demo.example.com/detail/999.html">迷宫饭</a></h3></li>
+  </ul>
+</body></html>
+''';
+      final hits = KazumiRuleEngine.parseSearchHtml(rule, searchHtml);
+      expect(hits.length, 2);
+      expect(hits[0].title, '葬送的芙莉莲');
+      expect(hits[0].detailUrl, 'https://demo.example.com/detail/400602.html');
+      expect(hits[1].title, '迷宫饭');
+
+      const detailHtml = '''
+<html><body>
+  <div class="playlist">
+    <a href="/play/400602-1-1.html">第01集</a>
+    <a href="/play/400602-1-2.html">第02集</a>
+  </div>
+  <div class="playlist">
+    <a href="/play/400602-2-1.html">BD 01</a>
+  </div>
+</body></html>
+''';
+      final roads = KazumiRuleEngine.parseChapterRoadsHtml(rule, detailHtml);
+      expect(roads.length, 2);
+      expect(roads[0].chapters.length, 2);
+      expect(
+        roads[0].chapters[1].playPageUrl,
+        'https://demo.example.com/play/400602-1-2.html',
+      );
+      expect(roads[1].chapters.length, 1);
+      expect(roads[1].chapters[0].title, 'BD 01');
+    });
+
+    test('filters clean video stream URLs, blocks ads/noise, and extracts headers',
+        () {
+      expect(
+        VideoStreamFilter.isCleanVideoStreamUrl(
+          'https://cdn.example.net/hls/ep01/index.m3u8?token=abc',
+        ),
+        isTrue,
+      );
+      expect(
+        VideoStreamFilter.isCleanVideoStreamUrl(
+          'https://cdn.example.net/video/1080p.mp4',
+        ),
+        isTrue,
+      );
+      expect(
+        VideoStreamFilter.isCleanVideoStreamUrl(
+          'https://cdn.example.net/stream?id=123',
+          mimeType: 'application/vnd.apple.mpegurl',
+        ),
+        isTrue,
+      );
+      // 必须拒绝广告、TS 碎片、图片与 JS
+      expect(
+        VideoStreamFilter.isCleanVideoStreamUrl(
+          'https://doubleclick.net/ads/preroll.mp4',
+        ),
+        isFalse,
+      );
+      expect(
+        VideoStreamFilter.isCleanVideoStreamUrl(
+          'https://cdn.example.net/hls/seg_001.ts',
+        ),
+        isFalse,
+      );
+      expect(
+        VideoStreamFilter.isCleanVideoStreamUrl(
+          'https://cdn.example.net/assets/player.js',
+        ),
+        isFalse,
+      );
+
+      final headers = VideoStreamFilter.buildPlaybackHeaders(
+        fallbackReferer: 'https://site.example.com/play/1',
+        fallbackUserAgent: 'FallbackUA/1.0',
+        sniffedReferer: 'https://iframe.example.com/embed/1',
+        sniffedUserAgent: 'Chrome/131',
+        sniffedCookie: 'sid=xyz',
+      );
+      expect(headers['Referer'], 'https://iframe.example.com/embed/1');
+      expect(headers['User-Agent'], 'Chrome/131');
+      expect(headers['Origin'], 'https://iframe.example.com');
+      expect(headers['Cookie'], 'sid=xyz');
+    });
+
+    test('SnifferSessionController disposes immediately once on capture',
+        () async {
+      var disposeCount = 0;
+      final session = SnifferSessionController(
+        timeout: const Duration(seconds: 5),
+        onDisposeBackend: () async {
+          disposeCount++;
+        },
+      );
+      session.start();
+      expect(session.state, SniffSessionState.running);
+
+      const captured = SniffedStreamResult(
+        streamUrl: 'https://cdn.example.net/ep01/index.m3u8',
+        headers: {'Referer': 'https://site.example.com/'},
+        sourcePageUrl: 'https://site.example.com/play/1',
+        elapsedMs: 320,
+      );
+      await session.completeWithResult(captured);
+      await session.completeWithResult(captured); // 重复调用不应二次释放
+
+      final result = await session.future;
+      expect(result.streamUrl, captured.streamUrl);
+      expect(session.state, SniffSessionState.captured);
+      expect(session.isBackendDisposed, isTrue);
+      expect(disposeCount, 1);
+    });
+
+    test('SnifferSessionController times out cleanly and disposes backend',
+        () async {
+      var disposeCount = 0;
+      final session = SnifferSessionController(
+        timeout: const Duration(milliseconds: 60),
+        onDisposeBackend: () async {
+          disposeCount++;
+        },
+      );
+      session.start();
+
+      await expectLater(session.future, throwsA(isA<TimeoutException>()));
+      expect(session.state, SniffSessionState.timedOut);
+      expect(session.isBackendDisposed, isTrue);
+      expect(disposeCount, 1);
+    });
+
+    test('AppDatabase v4 persists Kazumi rules cleanly', () async {
+      final dir = await Directory.systemTemp.createTemp('anime_v3_rules_test_');
+      final db = await AppDatabase.open(customPath: p.join(dir.path, 'v3.db'));
+      try {
+        const rule = KazumiRule(
+          id: 'kazumi_unit_1',
+          name: '单测纯净源',
+          baseURL: 'https://unit.example.com',
+          searchURL: 'https://unit.example.com/search?k=@keyword',
+          searchList: '//li',
+          searchName: './/a',
+          searchResult: './/a/@href',
+          chapterRoads: '//ul',
+          chapterResult: './/a',
+          sortOrder: 0,
+        );
+        await db.upsertKazumiRule(rule);
+        final loaded = await db.loadKazumiRules();
+        expect(loaded.length, 1);
+        expect(loaded.first.name, '单测纯净源');
+        expect(loaded.first.useWebview, isTrue);
+
+        await db.deleteKazumiRule('kazumi_unit_1');
+        expect(await db.loadKazumiRules(), isEmpty);
+      } finally {
+        await db.close();
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      }
     });
   });
 }
