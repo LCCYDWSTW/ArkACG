@@ -28,6 +28,8 @@ class TorrentSourceCandidate {
   final bool isBatchPack;
   final int? episodeRangeStart;
   final int? episodeRangeEnd;
+  final String infoHash; // 规范化 40 位小写十六进制 InfoHash（支持 Hex/Base32/.torrent URL）
+  final List<String> matchedSources; // 合并去重后命中的索引源短名列表（如 ['Nyaa', 'Mikan']）
 
   const TorrentSourceCandidate({
     required this.title,
@@ -50,7 +52,93 @@ class TorrentSourceCandidate {
     this.isBatchPack = false,
     this.episodeRangeStart,
     this.episodeRangeEnd,
+    this.infoHash = '',
+    this.matchedSources = const [],
   });
+
+  /// 合并后的索引源短徽章文本（如 "Nyaa · Mikan"）
+  String get mergedSourcesLabel {
+    if (matchedSources.isNotEmpty) return matchedSources.join(' · ');
+    return MagnetSourceResolver.shortIndexSourceName(sourceSlotName);
+  }
+
+  /// 一眼看懂画质等级徽章
+  ({String tier, String label}) get qualityGrade {
+    final isHighBit = codec.contains('10bit') ||
+        codec == 'Hi10P' ||
+        codec.contains('AV1');
+    if ((releaseType == 'BD 原画' && isHighBit) || resolution == '2160p') {
+      return (tier: 'S', label: 'S级 · BD 10bit 高码率');
+    }
+    if (resolution == '1080p' &&
+        (releaseType == 'WEB-DL' || releaseType == 'BD 原画')) {
+      return (tier: 'A', label: 'A级 · WEB 1080p');
+    }
+    return (tier: 'B', label: 'B级 · 常规压制');
+  }
+
+  /// 清晰体积与预估码率（合集自动折算单集均摊大小）
+  String formatSizeAndBitrate({int fallbackEpisodeCount = 12}) {
+    if (sizeBytes <= 0) return '体积未知';
+    if (isBatchPack) {
+      final epCount = (episodeRangeStart != null && episodeRangeEnd != null)
+          ? (episodeRangeEnd! - episodeRangeStart! + 1).clamp(1, 200)
+          : fallbackEpisodeCount.clamp(2, 200);
+      final perEpMb = (sizeBytes / epCount) / (1024 * 1024);
+      return '$formattedSize（$epCount集 · 均 ${perEpMb.round()} MB/集）';
+    }
+    // 单集默认按 24 分钟（1440s）估算平均码率
+    final mbps = (sizeBytes * 8.0) / (1440.0 * 1000000.0);
+    return '$formattedSize · 约 ${mbps.toStringAsFixed(1)} Mbps';
+  }
+
+  /// 活跃度状态文案与级别（fast / ok / slow / unknown）
+  ({String label, String level}) get seederStatus {
+    final s = seeders;
+    if (s == null) return (label: '活跃度未知', level: 'unknown');
+    if (s <= 0) return (label: '0 做种 · 可能较慢', level: 'slow');
+    if (s >= 20) return (label: '$s 做种 · 极速', level: 'fast');
+    return (label: '$s 做种 · 流畅', level: 'ok');
+  }
+
+  TorrentSourceCandidate copyWith({
+    String? link,
+    int? sizeBytes,
+    int? priorityScore,
+    int? seeders,
+    int? leechers,
+    bool? isPriorityFansub,
+    bool? isSoftSubMkv,
+    bool? isBatchPack,
+    int? episodeRangeStart,
+    int? episodeRangeEnd,
+    String? infoHash,
+    List<String>? matchedSources,
+  }) =>
+      TorrentSourceCandidate(
+        title: title,
+        subGroup: subGroup,
+        releaseType: releaseType,
+        resolution: resolution,
+        codec: codec,
+        subtitleTag: subtitleTag,
+        isSimplified: isSimplified,
+        isTraditional: isTraditional,
+        episodeNumber: episodeNumber,
+        link: link ?? this.link,
+        sizeBytes: sizeBytes ?? this.sizeBytes,
+        sourceSlotName: sourceSlotName,
+        priorityScore: priorityScore ?? this.priorityScore,
+        seeders: seeders ?? this.seeders,
+        leechers: leechers ?? this.leechers,
+        isPriorityFansub: isPriorityFansub ?? this.isPriorityFansub,
+        isSoftSubMkv: isSoftSubMkv ?? this.isSoftSubMkv,
+        isBatchPack: isBatchPack ?? this.isBatchPack,
+        episodeRangeStart: episodeRangeStart ?? this.episodeRangeStart,
+        episodeRangeEnd: episodeRangeEnd ?? this.episodeRangeEnd,
+        infoHash: infoHash ?? this.infoHash,
+        matchedSources: matchedSources ?? this.matchedSources,
+      );
 
   /// 判断当前候选是否包含指定集数（支持单集精确匹配与合集范围覆盖）
   bool matchesEpisode(int ep) {
@@ -110,6 +198,7 @@ class BtSourceGroupSummary {
   final bool hasBatchPack;
   final int topPriorityScore;
   final String sampleSubtitleTag;
+  final TorrentSourceCandidate representative;
 
   const BtSourceGroupSummary({
     required this.subGroup,
@@ -119,6 +208,7 @@ class BtSourceGroupSummary {
     required this.hasBatchPack,
     required this.topPriorityScore,
     required this.sampleSubtitleTag,
+    required this.representative,
   });
 
   bool coversEpisode(int ep) => hasBatchPack && coveredEpisodes.isEmpty
@@ -236,17 +326,11 @@ class MagnetSourceResolver {
       }).toList();
 
       final nested = await Future.wait(futures);
-      final merged = <TorrentSourceCandidate>[];
-      final seenKeys = <String>{};
-
+      final flat = <TorrentSourceCandidate>[];
       for (final list in nested) {
-        for (final item in list) {
-          final dedupeKey = _dedupeKeyForCandidate(item);
-          if (seenKeys.add(dedupeKey)) {
-            merged.add(item);
-          }
-        }
+        flat.addAll(list);
       }
+      final merged = mergeDuplicateCandidates(flat);
 
       if (merged.isNotEmpty) {
         merged.sort((a, b) {
@@ -416,7 +500,7 @@ class MagnetSourceResolver {
     return results;
   }
 
-  /// V3.2 优选顶级字幕组关键词（置顶权重拉满）
+  /// V3.3 优选顶级字幕组关键词（置顶权重拉满）
   static const _priorityFansubTokens = [
     '喵萌奶茶屋',
     '喵萌production',
@@ -430,8 +514,179 @@ class MagnetSourceResolver {
   ];
 
   static bool isPriorityFansubName(String subGroup, String fullTitle) {
+    final gLower = subGroup.trim().toLowerCase();
+    if (gLower == 'ani' || gLower == 'animes' || gLower.startsWith('ani ')) {
+      return true;
+    }
     final hay = '$subGroup $fullTitle'.toLowerCase();
-    return _priorityFansubTokens.any(hay.contains);
+    if (_priorityFansubTokens.any(hay.contains)) return true;
+    if (RegExp(r'[\[\【\(]\s*ani\s*[\]\】\)]', caseSensitive: false)
+        .hasMatch(fullTitle)) {
+      return true;
+    }
+    return false;
+  }
+
+  /// 将插槽名称映射为简短清晰的索引源徽章（Nyaa / Mikan / DMHY / ACG.RIP）
+  static String shortIndexSourceName(String slotName) {
+    final lower = slotName.toLowerCase();
+    if (lower.contains('nyaa')) return 'Nyaa';
+    if (lower.contains('mikan') || slotName.contains('蜜柑')) return 'Mikan';
+    if (lower.contains('dmhy') ||
+        slotName.contains('动漫花园') ||
+        slotName.contains('通用 BT')) {
+      return 'DMHY';
+    }
+    if (lower.contains('acg.rip')) return 'ACG.RIP';
+    return slotName.trim().isEmpty ? 'BT' : slotName.trim();
+  }
+
+  /// 从 magnet 链接（40位 Hex 或 DMHY 32位 Base32）或 .torrent URL 提取规范化 40 位小写十六进制 InfoHash
+  static String extractCanonicalInfoHash(String link) {
+    final s = link.trim();
+    if (s.isEmpty) return '';
+
+    final hexMagnet =
+        RegExp(r'btih:([a-fA-F0-9]{40})(?![a-fA-F0-9])', caseSensitive: false)
+            .firstMatch(s);
+    if (hexMagnet != null) {
+      return hexMagnet.group(1)!.toLowerCase();
+    }
+
+    final b32Magnet =
+        RegExp(r'btih:([A-Z2-7]{32})(?![A-Z2-7])', caseSensitive: false)
+            .firstMatch(s);
+    if (b32Magnet != null) {
+      final decoded = _base32ToHex(b32Magnet.group(1)!.toUpperCase());
+      if (decoded.length == 40) return decoded;
+    }
+
+    final torrentUrlHex =
+        RegExp(r'/([a-fA-F0-9]{40})\.torrent(?:$|\?)', caseSensitive: false)
+            .firstMatch(s);
+    if (torrentUrlHex != null) {
+      return torrentUrlHex.group(1)!.toLowerCase();
+    }
+
+    return '';
+  }
+
+  static String _base32ToHex(String b32) {
+    const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+    int buffer = 0;
+    int bitsLeft = 0;
+    final bytes = <int>[];
+    for (int i = 0; i < b32.length; i++) {
+      final val = alphabet.indexOf(b32[i]);
+      if (val < 0) return '';
+      buffer = (buffer << 5) | val;
+      bitsLeft += 5;
+      if (bitsLeft >= 8) {
+        bitsLeft -= 8;
+        bytes.add((buffer >> bitsLeft) & 0xFF);
+      }
+    }
+    return bytes.map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+  }
+
+  /// 按规范化 InfoHash 严格合并去重：保留最高做种数、最大体积、更优链接，并聚合所有命中的索引源
+  static List<TorrentSourceCandidate> mergeDuplicateCandidates(
+    List<TorrentSourceCandidate> raw,
+  ) {
+    if (raw.isEmpty) return const [];
+    final mergedByKey = <String, TorrentSourceCandidate>{};
+    final sourcesByKey = <String, List<String>>{};
+
+    for (final item in raw) {
+      final canonicalHash = item.infoHash.isNotEmpty
+          ? item.infoHash
+          : extractCanonicalInfoHash(item.link);
+      final normalizedItem =
+          canonicalHash.isNotEmpty && item.infoHash.isEmpty
+              ? item.copyWith(infoHash: canonicalHash)
+              : item;
+
+      final key = canonicalHash.isNotEmpty
+          ? 'hash:$canonicalHash'
+          : _dedupeKeyForCandidate(normalizedItem);
+
+      final srcLabels = normalizedItem.matchedSources.isNotEmpty
+          ? normalizedItem.matchedSources
+          : [shortIndexSourceName(normalizedItem.sourceSlotName)];
+
+      final existing = mergedByKey[key];
+      if (existing == null) {
+        mergedByKey[key] = normalizedItem.copyWith(
+          matchedSources: srcLabels.toSet().toList(),
+        );
+        sourcesByKey[key] = srcLabels.toSet().toList();
+      } else {
+        final mergedSources = sourcesByKey[key]!;
+        for (final lbl in srcLabels) {
+          if (!mergedSources.contains(lbl)) {
+            mergedSources.add(lbl);
+          }
+        }
+        final bestSeeders = _maxNullableInt(existing.seeders, normalizedItem.seeders);
+        final bestLeechers = _maxNullableInt(existing.leechers, normalizedItem.leechers);
+        final bestSize = normalizedItem.sizeBytes > existing.sizeBytes
+            ? normalizedItem.sizeBytes
+            : existing.sizeBytes;
+        final bestScore = normalizedItem.priorityScore > existing.priorityScore
+            ? normalizedItem.priorityScore
+            : existing.priorityScore;
+        final preferMagnet = normalizedItem.link.toLowerCase().startsWith('magnet:?') &&
+            !existing.link.toLowerCase().startsWith('magnet:?');
+
+        // 优先保留字段更全、做种更明确的主条目
+        final base = (normalizedItem.priorityScore > existing.priorityScore ||
+                (normalizedItem.seeders ?? -1) > (existing.seeders ?? -1))
+            ? normalizedItem
+            : existing;
+
+        mergedByKey[key] = base.copyWith(
+          link: preferMagnet ? normalizedItem.link : existing.link,
+          sizeBytes: bestSize,
+          priorityScore: bestScore,
+          seeders: bestSeeders,
+          leechers: bestLeechers,
+          isPriorityFansub: existing.isPriorityFansub || normalizedItem.isPriorityFansub,
+          isSoftSubMkv: existing.isSoftSubMkv || normalizedItem.isSoftSubMkv,
+          isBatchPack: existing.isBatchPack || normalizedItem.isBatchPack,
+          episodeRangeStart: existing.episodeRangeStart ?? normalizedItem.episodeRangeStart,
+          episodeRangeEnd: existing.episodeRangeEnd ?? normalizedItem.episodeRangeEnd,
+          infoHash: existing.infoHash.isNotEmpty ? existing.infoHash : normalizedItem.infoHash,
+          matchedSources: List<String>.from(mergedSources),
+        );
+      }
+    }
+
+    return mergedByKey.values.toList();
+  }
+
+  static int? _maxNullableInt(int? a, int? b) {
+    if (a == null) return b;
+    if (b == null) return a;
+    return a >= b ? a : b;
+  }
+
+  /// V3.3 第一层版本大类筛选：best / bd / webdl / batch
+  static List<TorrentSourceCandidate> filterByCategory(
+    List<TorrentSourceCandidate> candidates,
+    String category,
+  ) {
+    return switch (category) {
+      'bd' => candidates.where((c) => c.releaseType == 'BD 原画').toList(),
+      'webdl' => candidates
+          .where(
+            (c) =>
+                c.releaseType == 'WEB-DL' &&
+                (c.resolution == '1080p' || c.resolution == '2160p'),
+          )
+          .toList(),
+      'batch' => candidates.where((c) => c.isBatchPack).toList(),
+      _ => candidates,
+    };
   }
 
   static TorrentSourceCandidate analyzeCandidate({
@@ -555,6 +810,9 @@ class MagnetSourceResolver {
       score += 36;
     }
 
+    final canonicalHash = extractCanonicalInfoHash(link);
+    final shortSource = shortIndexSourceName(sourceSlotName);
+
     return TorrentSourceCandidate(
       title: title,
       subGroup: subGroup,
@@ -576,6 +834,8 @@ class MagnetSourceResolver {
       isBatchPack: isBatchPack,
       episodeRangeStart: rangeStart,
       episodeRangeEnd: rangeEnd,
+      infoHash: canonicalHash,
+      matchedSources: [shortSource],
     );
   }
 
@@ -675,12 +935,14 @@ class MagnetSourceResolver {
       bool isPriority = false;
       int topScore = -1;
       String sampleSubTag = '';
+      TorrentSourceCandidate representative = list.first;
 
       for (final c in list) {
         if (c.isPriorityFansub) isPriority = true;
         if (c.priorityScore > topScore) {
           topScore = c.priorityScore;
           sampleSubTag = c.subtitleTag;
+          representative = c;
         }
         if (c.isBatchPack) {
           hasBatch = true;
@@ -707,6 +969,7 @@ class MagnetSourceResolver {
           hasBatchPack: hasBatch,
           topPriorityScore: topScore,
           sampleSubtitleTag: sampleSubTag,
+          representative: representative,
         ),
       );
     });

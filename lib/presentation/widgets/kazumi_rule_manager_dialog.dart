@@ -511,19 +511,9 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                       onPressed: _importLocalJsonFile,
                       icon: const Icon(Icons.file_open_outlined, size: 15),
                       label: const Text(
-                        '导入本地 .json',
+                        '① 导入本地规则 .json',
                         style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
                       ),
-                    ),
-                    OutlinedButton.icon(
-                      style: OutlinedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: RhodesPalette.textMain,
-                        shape: const StadiumBorder(),
-                      ),
-                      onPressed: _showPasteJsonDialog,
-                      icon: const Icon(Icons.content_paste_rounded, size: 15),
-                      label: const Text('粘贴规则 JSON', style: TextStyle(fontSize: 12)),
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
@@ -534,8 +524,21 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                       onPressed: _importingRepo ? null : _showSubscribeRepoDialog,
                       icon: const Icon(Icons.cloud_download_outlined, size: 15),
                       label: Text(
-                        _importingRepo ? '正在拉取...' : '订阅规则仓库 URL',
+                        _importingRepo ? '正在拉取...' : '② 订阅规则链接在线拉取',
                         style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        backgroundColor: Colors.white,
+                        foregroundColor: RhodesPalette.textMain,
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _showPasteJsonDialog,
+                      icon: const Icon(Icons.content_paste_rounded, size: 15),
+                      label: const Text(
+                        '③ 粘贴单条规则 JSON',
+                        style: TextStyle(fontSize: 12),
                       ),
                     ),
                     Text(
@@ -572,7 +575,7 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                               ),
                               const SizedBox(height: 6),
                               const Text(
-                                '软件本体保持纯净、不内置硬编码站点。\n请点击上方导入你自己的 Kazumi JSON 规则文件，或粘贴/订阅规则仓库即可开启在线纯净线播放。',
+                                '在线纯净源通过可导入的站点规则文件（JSON）解析干净视频流，无需囤盘即点即看。\n支持上方三种方式快速导入，导入后与 BT 模式一样支持锁定路线点集数直接连播。',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 12,

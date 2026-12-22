@@ -970,4 +970,137 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(pickedEp3, isNull);
     });
   });
+
+  group('V3.3 InfoHash Merge Deduplication, Quality Metrics & 3-Tier Funnel', () {
+    test('extractCanonicalInfoHash normalizes Hex, DMHY Base32, and Mikan .torrent URLs to same hash', () {
+      const hexHash = '6a3777513ba3da947b81b4656936e3a9b224e57a';
+      // RFC 4648 Base32 encoding of 6a3777513ba3da947b81b4656936e3a9b224e57a
+      const b32Hash = 'NI3XOUJ3UPNJI64BWRSWSNXDVGZCJZL2';
+
+      expect(
+        MagnetSourceResolver.extractCanonicalInfoHash(
+          'magnet:?xt=urn:btih:${hexHash.toUpperCase()}&dn=Test',
+        ),
+        hexHash,
+      );
+      expect(
+        MagnetSourceResolver.extractCanonicalInfoHash(
+          'magnet:?xt=urn:btih:$b32Hash&dn=Test',
+        ),
+        hexHash,
+      );
+      expect(
+        MagnetSourceResolver.extractCanonicalInfoHash(
+          'https://mikanani.me/Download/20261201/$hexHash.torrent',
+        ),
+        hexHash,
+      );
+    });
+
+    test('mergeDuplicateCandidates merges Nyaa/Mikan/DMHY duplicates into one item keeping max seeders', () {
+      const hexHash = '6a3777513ba3da947b81b4656936e3a9b224e57a';
+      const b32Hash = 'NI3XOUJ3UPNJI64BWRSWSNXDVGZCJZL2';
+
+      final fromDmhy = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 葬送的芙莉莲 - 01 [WEB-DL 1080p HEVC-10bit][简中].mkv',
+        link: 'magnet:?xt=urn:btih:$b32Hash&dn=Frieren',
+        sizeBytes: 0,
+        sourceSlotName: '动漫花园 DMHY RSS（可改域名）',
+      );
+      final fromMikan = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 葬送的芙莉莲 - 01 [WEB-DL 1080p HEVC-10bit][简中].mkv',
+        link: 'https://mikanani.me/Download/20261201/$hexHash.torrent',
+        sizeBytes: 661 * 1024 * 1024,
+        sourceSlotName: '蜜柑计划 Mikan RSS',
+        seeders: 32,
+      );
+      final fromNyaa = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 葬送的芙莉莲 - 01 [WEB-DL 1080p HEVC-10bit][简中].mkv',
+        link: 'magnet:?xt=urn:btih:$hexHash&dn=Frieren',
+        sizeBytes: 661 * 1024 * 1024,
+        sourceSlotName: 'Nyaa 动漫 RSS',
+        seeders: 96,
+      );
+
+      final merged = MagnetSourceResolver.mergeDuplicateCandidates([
+        fromNyaa,
+        fromMikan,
+        fromDmhy,
+      ]);
+      expect(merged.length, 1);
+      final item = merged.first;
+      expect(item.infoHash, hexHash);
+      expect(item.seeders, 96);
+      expect(item.sizeBytes, 661 * 1024 * 1024);
+      expect(item.mergedSourcesLabel, 'Nyaa · Mikan · DMHY');
+      expect(item.link.startsWith('magnet:?'), isTrue);
+    });
+
+    test('computes human-readable quality grades, bitrate/per-ep size, and seeder status', () {
+      final bdItem = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 示例番 [01-12][Ma10p_1080p][BDRip][简中].mkv',
+        link: 'magnet:?xt=urn:btih:1111111111111111111111111111111111111111',
+        sizeBytes: (7.38 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Nyaa RSS',
+        seeders: 96,
+      );
+      expect(bdItem.qualityGrade.tier, 'S');
+      expect(bdItem.qualityGrade.label, 'S级 · BD 10bit 高码率');
+      expect(bdItem.formatSizeAndBitrate(), contains('12集'));
+      expect(bdItem.formatSizeAndBitrate(), contains('MB/集'));
+      expect(bdItem.seederStatus.label, '96 做种 · 极速');
+
+      final webItem = MagnetSourceResolver.analyzeCandidate(
+        title: '[ANi] 示例番 - 01 [WEB-DL 1080p][简中].mp4',
+        link: 'magnet:?xt=urn:btih:2222222222222222222222222222222222222222',
+        sizeBytes: 661 * 1024 * 1024,
+        sourceSlotName: 'Mikan RSS',
+        seeders: 0,
+      );
+      expect(webItem.isPriorityFansub, isTrue);
+      expect(webItem.qualityGrade.tier, 'A');
+      expect(webItem.qualityGrade.label, 'A级 · WEB 1080p');
+      expect(webItem.formatSizeAndBitrate(), contains('Mbps'));
+      expect(webItem.seederStatus.label, '0 做种 · 可能较慢');
+    });
+
+    test('filterByCategory + locked route automatically matches next episode', () {
+      final ani1 = MagnetSourceResolver.analyzeCandidate(
+        title: '[ANi] 示例番 - 01 [WEB-DL 1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:3333333333333333333333333333333333333333',
+        sizeBytes: 500 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 80,
+      );
+      final ani2 = MagnetSourceResolver.analyzeCandidate(
+        title: '[ANi] 示例番 - 02 [WEB-DL 1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:4444444444444444444444444444444444444444',
+        sizeBytes: 510 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 70,
+      );
+      final vcbBatch = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 示例番 [01-12][BDRip 1080p HEVC-10bit][简中].mkv',
+        link: 'magnet:?xt=urn:btih:5555555555555555555555555555555555555555',
+        sizeBytes: 8 * 1024 * 1024 * 1024,
+        sourceSlotName: 'DMHY',
+        seeders: 40,
+      );
+      final all = [ani1, ani2, vcbBatch];
+
+      final webOnly = MagnetSourceResolver.filterByCategory(all, 'webdl');
+      expect(webOnly.length, 2);
+      final nextEp = MagnetSourceResolver.pickBestFromLockedGroup(
+        webOnly,
+        lockedSubGroup: 'ANi',
+        episode: 2,
+      );
+      expect(nextEp, isNotNull);
+      expect(nextEp!.link, ani2.link);
+
+      final batchOnly = MagnetSourceResolver.filterByCategory(all, 'batch');
+      expect(batchOnly.length, 1);
+      expect(batchOnly.first.subGroup, 'VCB-Studio');
+    });
+  });
 }
