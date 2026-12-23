@@ -15,6 +15,7 @@ import '../core/player/mpv_player_service.dart';
 import '../core/services/anilist_service.dart';
 import '../core/services/bangumi_service.dart';
 import '../core/services/magnet_source_resolver.dart';
+import '../core/storage/user_data_store.dart';
 import '../core/streaming/torrserver_manager.dart';
 import '../domain/models/anime_models.dart';
 import '../domain/slots/provider_slots.dart';
@@ -28,6 +29,7 @@ import '../plugins/builtin_slots.dart';
 class AppController extends ChangeNotifier {
   AppController._({
     required this.db,
+    required this.userDataStore,
     required this.cacheManager,
     required this._gpuInfo,
     required this.mpvService,
@@ -42,6 +44,7 @@ class AppController extends ChangeNotifier {
   });
 
   final AppDatabase db;
+  final UserDataStore userDataStore;
   final TempCacheManager cacheManager;
   GpuEnvironmentInfo _gpuInfo;
   final MpvPlayerService mpvService;
@@ -173,6 +176,7 @@ class AppController extends ChangeNotifier {
 
   static Future<AppController> bootstrap() async {
     final db = await AppDatabase.open();
+    final userDataStore = await UserDataStore.open();
     final settings = await db.loadSettings();
 
     await ProxyHttpClient.applyConfig(
@@ -213,6 +217,7 @@ class AppController extends ChangeNotifier {
 
     final ctrl = AppController._(
       db: db,
+      userDataStore: userDataStore,
       cacheManager: cacheManager,
       gpuInfo: GpuEnvironmentInfo.unknown,
       mpvService: mpvService,
@@ -1053,5 +1058,189 @@ class AppController extends ChangeNotifier {
     }
     await mpvService.dispose();
     await db.close();
+  }
+
+  // ==================== V4.0: 持久化个人资料 / 收藏 / 断点记忆 / 图库 / 分类 / 搜索 / 详情 ====================
+
+  UserProfile get userProfile => userDataStore.profile;
+  List<CollectionEntry> get userCollections => userDataStore.collections;
+  List<PlaybackMemoryEntry> get recentPlaybackHistory =>
+      userDataStore.playbackHistory;
+  List<String> get searchHistory => userDataStore.searchHistory;
+  List<File> get userBackdropFiles => userDataStore.listUserBackdropFiles();
+
+  Future<void> updateUserProfile({String? nickname, String? signature}) async {
+    await userDataStore.updateProfile(nickname: nickname, signature: signature);
+    notifyListeners();
+  }
+
+  Future<void> importUserAvatar(String srcPath) async {
+    await userDataStore.importAvatarFile(srcPath);
+    notifyListeners();
+  }
+
+  Future<void> importUserBanner(String srcPath) async {
+    await userDataStore.importBannerFile(srcPath);
+    notifyListeners();
+  }
+
+  Future<void> clearUserBanner() async {
+    await userDataStore.clearCustomBanner();
+    notifyListeners();
+  }
+
+  Future<int> importUserBackdrops(Iterable<String> srcPaths) async {
+    final files = await userDataStore.importBackdropFiles(srcPaths);
+    if (files.isNotEmpty) notifyListeners();
+    return files.length;
+  }
+
+  Future<void> deleteUserBackdrop(String filePath) async {
+    await userDataStore.deleteBackdropFile(filePath);
+    notifyListeners();
+  }
+
+  Future<File?> captureCleanScreenshot({
+    required String animeTitle,
+    required int episodeNumber,
+  }) async {
+    final bytes = await mpvService.captureCleanFramePng();
+    if (bytes == null || bytes.isEmpty) return null;
+    final saved = await userDataStore.saveScreenshotBytes(
+      Uint8List.fromList(bytes),
+      animeTitle: animeTitle,
+      episodeNumber: episodeNumber,
+    );
+    return saved;
+  }
+
+  Future<File?> promoteScreenshotToBackdrop(String screenshotPath) async {
+    final copied = await userDataStore.copyScreenshotToBackdrops(screenshotPath);
+    if (copied != null) notifyListeners();
+    return copied;
+  }
+
+  CollectionStatus? getCollectionStatus(String subjectId) =>
+      userDataStore.getCollection(subjectId)?.status;
+
+  Future<void> setCollectionStatus(
+    AnimeShowcaseItem item,
+    CollectionStatus? status,
+  ) async {
+    await userDataStore.setCollection(item, status);
+    notifyListeners();
+  }
+
+  Future<void> removeCollectionById(String subjectId) async {
+    await userDataStore.removeCollection(subjectId);
+    notifyListeners();
+  }
+
+  PlaybackMemoryEntry? getPlaybackMemory(String subjectId) =>
+      userDataStore.getPlaybackMemory(subjectId);
+
+  Future<void> savePlaybackMemory(PlaybackMemoryEntry entry) async {
+    await userDataStore.savePlaybackMemory(entry);
+    notifyListeners();
+  }
+
+  Future<void> removePlaybackMemory(String subjectId) async {
+    await userDataStore.removePlaybackMemory(subjectId);
+    notifyListeners();
+  }
+
+  Future<void> addSearchHistory(String keyword) async {
+    await userDataStore.addSearchHistory(keyword);
+    notifyListeners();
+  }
+
+  Future<void> removeSearchHistory(String keyword) async {
+    await userDataStore.removeSearchHistory(keyword);
+    notifyListeners();
+  }
+
+  Future<void> clearSearchHistory() async {
+    await userDataStore.clearSearchHistory();
+    notifyListeners();
+  }
+
+  /// V4.0 播放页下滑：并发获取 Bangumi 官方完整详情 / 角色与 CV / Staff / 系列关联
+  Future<BangumiSubjectBundle> fetchBangumiSubjectBundle(int subjectId) {
+    return bangumiService.fetchSubjectDetailBundle(subjectId);
+  }
+
+  /// V4.0 分类页多维组合筛选
+  Future<({List<AnimeShowcaseItem> items, int total, bool hasMore})>
+      fetchCategoryAnimePage({
+    List<String> tags = const [],
+    String? studio,
+    String yearFilter = '全部',
+    String sortBy = 'heat',
+    bool onlyJapanese = true,
+    int limit = 24,
+    int offset = 0,
+  }) async {
+    final res = await bangumiService.fetchCategoryAnime(
+      tags: tags,
+      studio: studio,
+      yearFilter: yearFilter,
+      sortBy: sortBy,
+      onlyJapanese: onlyJapanese,
+      limit: limit,
+      offset: offset,
+    );
+    return (
+      items: res.items.map(_entryToShowcase).toList(),
+      total: res.total,
+      hasMore: res.hasMore,
+    );
+  }
+
+  /// V4.0 独立搜索结果页分页搜索
+  Future<({List<AnimeShowcaseItem> items, int total, bool hasMore})>
+      searchAnimePage({
+    required String keyword,
+    bool onlyJapanese = true,
+    String yearFilter = '全部',
+    String sortBy = 'match',
+    int limit = 24,
+    int offset = 0,
+  }) async {
+    final res = await bangumiService.searchAnimePaged(
+      keyword: keyword,
+      onlyJapanese: onlyJapanese,
+      yearFilter: yearFilter,
+      sortBy: sortBy,
+      limit: limit,
+      offset: offset,
+    );
+    return (
+      items: res.items.map(_entryToShowcase).toList(),
+      total: res.total,
+      hasMore: res.hasMore,
+    );
+  }
+
+  /// 将关联作品条目快速构造成可打开播放页的 AnimeShowcaseItem
+  AnimeShowcaseItem showcaseFromRelation(BangumiRelationItem rel) {
+    final workId = 'bgm_${rel.id}';
+    final existing = _dbItems.where((e) => e.work.id == workId).firstOrNull;
+    if (existing != null) return existing;
+    return _entryToShowcase(
+      RemoteAnimeEntry(
+        id: workId,
+        bangumiId: rel.id,
+        titleCn: rel.displayTitle,
+        titleOriginal: rel.name,
+        description: '${rel.relation} · 点击加载详情',
+        score: '暂无',
+        year: DateTime.now().year,
+        airDay: 1,
+        airTime: rel.relation,
+        posterUrl: rel.posterUrl,
+        totalEpisodes: 12,
+        categories: ['all', rel.relation],
+      ),
+    );
   }
 }

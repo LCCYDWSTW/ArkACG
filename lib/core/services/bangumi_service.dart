@@ -925,4 +925,635 @@ class BangumiService {
 
   static String cacheKeyForUrl(String url) =>
       md5.convert(utf8.encode(url)).toString();
+
+  // ==================== V4.0: 分类多维检索 / 分页搜索 / 官方详情接口 ====================
+
+  final Map<int, BangumiSubjectBundle> _bundleCache = {};
+
+  /// 分类页多维组合筛选（直连 POST /v0/search/subjects，内置制作公司别名回退与仅日番过滤）
+  Future<BangumiPagedResult> fetchCategoryAnime({
+    List<String> tags = const [],
+    String? studio,
+    String yearFilter = '全部',
+    String sortBy = 'heat', // 'heat' | 'score' | 'latest'
+    bool onlyJapanese = true,
+    int limit = 24,
+    int offset = 0,
+  }) async {
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final apiSort = switch (sortBy) {
+      'score' => 'rank',
+      'latest' => 'heat',
+      _ => 'heat',
+    };
+    final dateRange = _dateRangeForYearFilter(yearFilter);
+    final studioAliases = (studio != null && studio.trim().isNotEmpty && studio != '全部')
+        ? StudioAliasMapper.aliasesFor(studio.trim())
+        : const <String>[];
+
+    Future<({List<RemoteAnimeEntry> items, int total})> queryWithStudioTag(
+      String? studioTag,
+      int reqOffset,
+    ) async {
+      final uri = Uri.parse(
+        '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$limit&offset=$reqOffset',
+      );
+      final tagList = <String>[
+        ...tags.where((t) => t.trim().isNotEmpty && t != '全部'),
+        if (studioTag != null && studioTag.isNotEmpty) studioTag,
+      ];
+      final filter = <String, dynamic>{
+        'type': [2],
+        if (onlyJapanese) 'meta_tags': ['日本'],
+        if (tagList.isNotEmpty) 'tag': tagList,
+        'air_date': ?dateRange,
+      };
+      final payload = jsonEncode({'sort': apiSort, 'filter': filter});
+      final client = ProxyHttpClient.createClient(
+        connectionTimeout: const Duration(seconds: 12),
+      );
+      try {
+        final resp = await client
+            .post(
+              uri,
+              headers: {..._headers, 'Content-Type': 'application/json'},
+              body: payload,
+            )
+            .timeout(const Duration(seconds: 16));
+        if (resp.statusCode != 200) {
+          return (items: const <RemoteAnimeEntry>[], total: 0);
+        }
+        final body = utf8.decode(resp.bodyBytes);
+        final decoded = jsonDecode(body) as Map<String, dynamic>;
+        final total = (decoded['total'] as num?)?.toInt() ?? 0;
+        final parsed = parseSearchSubjectsJson(body, categoryTag: 'category');
+        final cleaned = onlyJapanese
+            ? parsed.where((e) => AnimeContentFilter.isPureJapaneseAnime(e)).toList()
+            : parsed;
+        return (items: cleaned, total: total);
+      } finally {
+        client.close();
+      }
+    }
+
+    if (studioAliases.isEmpty) {
+      final primary = await queryWithStudioTag(null, offset);
+      final items = _applyClientSortIfNeeded(primary.items, sortBy);
+      return BangumiPagedResult(
+        items: items,
+        total: primary.total,
+        hasMore: offset + limit < primary.total && primary.items.isNotEmpty,
+      );
+    }
+
+    // 先查主别名；若首屏命中偏少则自动尝试备选别名并按 id 去重合并
+    final primary = await queryWithStudioTag(studioAliases.first, offset);
+    final merged = <RemoteAnimeEntry>[...primary.items];
+    final seen = merged.map((e) => e.id).toSet();
+    int total = primary.total;
+
+    if (offset == 0 && merged.length < 6 && studioAliases.length > 1) {
+      for (final alt in studioAliases.skip(1)) {
+        final res = await queryWithStudioTag(alt, 0);
+        if (res.total > total) total = res.total;
+        for (final it in res.items) {
+          if (seen.add(it.id)) merged.add(it);
+        }
+        if (merged.length >= limit) break;
+      }
+    }
+
+    final sorted = _applyClientSortIfNeeded(merged, sortBy);
+    return BangumiPagedResult(
+      items: sorted,
+      total: total > sorted.length ? total : sorted.length,
+      hasMore: offset + limit < total && primary.items.isNotEmpty,
+    );
+  }
+
+  /// 搜索结果页分页检索（支持 仅日番/全部、年份快选、相关度/热度/评分/最新）
+  Future<BangumiPagedResult> searchAnimePaged({
+    required String keyword,
+    bool onlyJapanese = true,
+    String yearFilter = '全部',
+    String sortBy = 'match', // 'match' | 'heat' | 'score' | 'latest'
+    int limit = 24,
+    int offset = 0,
+  }) async {
+    final q = keyword.trim();
+    if (q.isEmpty) {
+      return const BangumiPagedResult(items: [], total: 0, hasMore: false);
+    }
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final apiSort = switch (sortBy) {
+      'heat' => 'heat',
+      'score' => 'rank',
+      'latest' => 'match',
+      _ => 'match',
+    };
+    final dateRange = _dateRangeForYearFilter(yearFilter);
+    final uri = Uri.parse(
+      '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$limit&offset=$offset',
+    );
+    final filter = <String, dynamic>{
+      'type': [2],
+      if (onlyJapanese) 'meta_tags': ['日本'],
+      'air_date': ?dateRange,
+    };
+    final payload = jsonEncode({
+      'keyword': q,
+      'sort': apiSort,
+      'filter': filter,
+    });
+    final client = ProxyHttpClient.createClient(
+      connectionTimeout: const Duration(seconds: 12),
+    );
+    try {
+      final resp = await client
+          .post(
+            uri,
+            headers: {..._headers, 'Content-Type': 'application/json'},
+            body: payload,
+          )
+          .timeout(const Duration(seconds: 16));
+      if (resp.statusCode != 200) {
+        return const BangumiPagedResult(items: [], total: 0, hasMore: false);
+      }
+      final body = utf8.decode(resp.bodyBytes);
+      final decoded = jsonDecode(body) as Map<String, dynamic>;
+      final total = (decoded['total'] as num?)?.toInt() ?? 0;
+      final parsed = parseSearchSubjectsJson(body, categoryTag: 'search');
+      final cleaned = onlyJapanese
+          ? parsed.where((e) => AnimeContentFilter.isPureJapaneseAnime(e)).toList()
+          : parsed;
+      final sorted = _applyClientSortIfNeeded(cleaned, sortBy);
+      return BangumiPagedResult(
+        items: sorted,
+        total: total,
+        hasMore: offset + limit < total && parsed.isNotEmpty,
+      );
+    } finally {
+      client.close();
+    }
+  }
+
+  /// V4.0 播放页下滑详细资料（并发直连 Bangumi 官方 4 个 v0 接口，带内存缓存与单接口容错）
+  Future<BangumiSubjectBundle> fetchSubjectDetailBundle(int subjectId) async {
+    if (_bundleCache.containsKey(subjectId)) {
+      return _bundleCache[subjectId]!;
+    }
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final base = _trimSlash(baseUrl);
+
+    Future<dynamic> safeGetJson(String path) async {
+      final client = ProxyHttpClient.createClient(
+        connectionTimeout: const Duration(seconds: 10),
+      );
+      try {
+        final resp = await client
+            .get(Uri.parse('$base$path'), headers: _headers)
+            .timeout(const Duration(seconds: 14));
+        if (resp.statusCode != 200) return null;
+        return jsonDecode(utf8.decode(resp.bodyBytes));
+      } catch (_) {
+        return null;
+      } finally {
+        client.close();
+      }
+    }
+
+    final results = await Future.wait([
+      safeGetJson('/v0/subjects/$subjectId'),
+      safeGetJson('/v0/subjects/$subjectId/characters'),
+      safeGetJson('/v0/subjects/$subjectId/persons'),
+      safeGetJson('/v0/subjects/$subjectId/relations'),
+    ]);
+
+    final detail = results[0] is Map<String, dynamic>
+        ? BangumiSubjectDetail.fromJson(results[0] as Map<String, dynamic>)
+        : null;
+    final characters = results[1] is List
+        ? BangumiCharacterItem.parseList(results[1] as List)
+        : const <BangumiCharacterItem>[];
+    final staff = results[2] is List
+        ? BangumiStaffItem.parseList(results[2] as List)
+        : const <BangumiStaffItem>[];
+    final relations = results[3] is List
+        ? BangumiRelationItem.parseAnimeRelations(results[3] as List)
+        : const <BangumiRelationItem>[];
+
+    final bundle = BangumiSubjectBundle(
+      subjectId: subjectId,
+      detail: detail,
+      characters: characters,
+      staff: staff,
+      relations: relations,
+    );
+    if (detail != null ||
+        characters.isNotEmpty ||
+        staff.isNotEmpty ||
+        relations.isNotEmpty) {
+      _bundleCache[subjectId] = bundle;
+    }
+    return bundle;
+  }
+
+  static List<String>? _dateRangeForYearFilter(String yearFilter) {
+    return switch (yearFilter) {
+      '2026' => ['>=2026-01-01', '<=2026-12-31'],
+      '2025' => ['>=2025-01-01', '<=2025-12-31'],
+      '2024' => ['>=2024-01-01', '<=2024-12-31'],
+      '2020–2024' => ['>=2020-01-01', '<=2024-12-31'],
+      '2015–2019' => ['>=2015-01-01', '<=2019-12-31'],
+      '2010–2014' => ['>=2010-01-01', '<=2014-12-31'],
+      '2010以前' => ['<=2009-12-31'],
+      _ => null,
+    };
+  }
+
+  static List<RemoteAnimeEntry> _applyClientSortIfNeeded(
+    List<RemoteAnimeEntry> list,
+    String sortBy,
+  ) {
+    if (sortBy != 'latest') return list;
+    final copy = List<RemoteAnimeEntry>.from(list);
+    copy.sort((a, b) => b.airDateStr.compareTo(a.airDateStr));
+    return copy;
+  }
+}
+
+/// 分页查询结果模型
+class BangumiPagedResult {
+  const BangumiPagedResult({
+    required this.items,
+    required this.total,
+    required this.hasMore,
+  });
+
+  final List<RemoteAnimeEntry> items;
+  final int total;
+  final bool hasMore;
+}
+
+/// 制作公司中/英/日/昵称智能别名映射表（避免 Bangumi 标签命名差异导致搜空）
+class StudioAliasMapper {
+  static const Map<String, List<String>> _aliasTable = {
+    'MAPPA': ['MAPPA'],
+    '京都动画': ['京都动画', '京阿尼', '京都アニメーション'],
+    'ufotable': ['ufotable', '飞碟社'],
+    'BONES': ['BONES', '骨头社', 'ボンズ'],
+    'WIT STUDIO': ['WIT STUDIO', '霸权社'],
+    'CloverWorks': ['CloverWorks'],
+    'A-1 Pictures': ['A-1 Pictures'],
+    'MADHOUSE': ['MADHOUSE', '疯房子'],
+    '动画工房': ['动画工房', '動画工房'],
+    'SHAFT': ['SHAFT', 'シャフト'],
+    'P.A.WORKS': ['P.A.WORKS', 'PAWORKS'],
+    'Trigger': ['TRIGGER', 'Trigger', '扳机社'],
+    'Production I.G': ['Production I.G', 'Production.I.G'],
+    'SUNRISE': ['SUNRISE', '日升'],
+    'Science SARU': ['Science SARU', '科学猴'],
+  };
+
+  static const List<String> presetStudios = [
+    '全部',
+    'MAPPA',
+    '京都动画',
+    'ufotable',
+    'BONES',
+    'WIT STUDIO',
+    'CloverWorks',
+    'A-1 Pictures',
+    'MADHOUSE',
+    '动画工房',
+    'SHAFT',
+    'P.A.WORKS',
+    'Trigger',
+    'Production I.G',
+    'SUNRISE',
+    'Science SARU',
+  ];
+
+  static List<String> aliasesFor(String studio) {
+    final trimmed = studio.trim();
+    if (trimmed.isEmpty || trimmed == '全部') return const [];
+    for (final entry in _aliasTable.entries) {
+      if (entry.key.toLowerCase() == trimmed.toLowerCase() ||
+          entry.value.any((v) => v.toLowerCase() == trimmed.toLowerCase())) {
+        return List.unmodifiable(entry.value);
+      }
+    }
+    return [trimmed];
+  }
+}
+
+/// Bangumi `/v0/subjects/{id}` 完整详情模型
+class BangumiSubjectDetail {
+  const BangumiSubjectDetail({
+    required this.id,
+    required this.name,
+    required this.nameCn,
+    required this.summary,
+    required this.date,
+    required this.eps,
+    required this.score,
+    required this.ratingTotal,
+    required this.rank,
+    required this.ratingHistogram,
+    required this.tags,
+    required this.infobox,
+    required this.posterUrl,
+  });
+
+  final int id;
+  final String name;
+  final String nameCn;
+  final String summary;
+  final String date;
+  final int eps;
+  final double score;
+  final int ratingTotal;
+  final int rank;
+  final Map<int, int> ratingHistogram; // 1..10 -> count
+  final List<String> tags;
+  final List<({String key, String value})> infobox;
+  final String posterUrl;
+
+  String get displayTitle => nameCn.isNotEmpty ? nameCn : name;
+
+  factory BangumiSubjectDetail.fromJson(Map<String, dynamic> json) {
+    final rating = json['rating'] as Map<String, dynamic>?;
+    final rawCount = rating?['count'] as Map<String, dynamic>?;
+    final histogram = <int, int>{};
+    if (rawCount != null) {
+      for (int s = 1; s <= 10; s++) {
+        histogram[s] = (rawCount['$s'] as num?)?.toInt() ?? 0;
+      }
+    }
+
+    final tags = <String>[];
+    final seenTags = <String>{};
+    for (final t in (json['meta_tags'] as List?) ?? const []) {
+      final s = t.toString().trim();
+      if (s.isNotEmpty && seenTags.add(s)) tags.add(s);
+    }
+    for (final t in (json['tags'] as List?) ?? const []) {
+      if (t is Map<String, dynamic>) {
+        final s = (t['name'] as String? ?? '').trim();
+        if (s.isNotEmpty && seenTags.add(s)) tags.add(s);
+      }
+      if (tags.length >= 16) break;
+    }
+
+    final info = <({String key, String value})>[];
+    for (final item in (json['infobox'] as List?) ?? const []) {
+      if (item is! Map<String, dynamic>) continue;
+      final k = (item['key'] as String? ?? '').trim();
+      final rawV = item['value'];
+      String vStr = '';
+      if (rawV is String) {
+        vStr = rawV.trim();
+      } else if (rawV is List) {
+        vStr = rawV
+            .map((e) => e is Map ? (e['v']?.toString() ?? '') : e.toString())
+            .where((e) => e.trim().isNotEmpty)
+            .take(4)
+            .join(' / ');
+      }
+      if (k.isNotEmpty && vStr.isNotEmpty) {
+        info.add((key: k, value: vStr));
+      }
+    }
+
+    final images = json['images'] as Map<String, dynamic>?;
+    final poster = RhodesImageLoader.normalizeImageUrl(
+      (images?['large'] ?? images?['common'] ?? images?['medium'] ?? '')
+          .toString(),
+    );
+
+    return BangumiSubjectDetail(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      name: (json['name'] as String? ?? '').trim(),
+      nameCn: (json['name_cn'] as String? ?? '').trim(),
+      summary: (json['summary'] as String? ?? '').trim(),
+      date: (json['date'] as String? ?? '').trim(),
+      eps: (json['eps'] as num?)?.toInt() ??
+          (json['total_episodes'] as num?)?.toInt() ??
+          12,
+      score: (rating?['score'] as num?)?.toDouble() ?? 0.0,
+      ratingTotal: (rating?['total'] as num?)?.toInt() ?? 0,
+      rank: (rating?['rank'] as num?)?.toInt() ?? 0,
+      ratingHistogram: histogram,
+      tags: tags,
+      infobox: info,
+      posterUrl: poster,
+    );
+  }
+}
+
+/// Bangumi `/v0/subjects/{id}/characters` 角色与 CV 模型
+class BangumiCharacterItem {
+  const BangumiCharacterItem({
+    required this.id,
+    required this.name,
+    required this.nameCn,
+    required this.relation,
+    required this.avatarUrl,
+    required this.cvName,
+    required this.cvNameCn,
+    required this.cvAvatarUrl,
+  });
+
+  final int id;
+  final String name;
+  final String nameCn;
+  final String relation;
+  final String avatarUrl;
+  final String cvName;
+  final String cvNameCn;
+  final String cvAvatarUrl;
+
+  String get displayName => nameCn.isNotEmpty ? nameCn : name;
+  String get displayCv => cvNameCn.isNotEmpty ? cvNameCn : cvName;
+
+  static List<BangumiCharacterItem> parseList(List<dynamic> list) {
+    final out = <BangumiCharacterItem>[];
+    for (final raw in list) {
+      if (raw is! Map<String, dynamic>) continue;
+      final images = raw['images'] as Map<String, dynamic>?;
+      final avatar = RhodesImageLoader.normalizeImageUrl(
+        (images?['medium'] ?? images?['grid'] ?? images?['large'] ?? '')
+            .toString(),
+      );
+      final actors = (raw['actors'] as List?) ?? const [];
+      String cvName = '';
+      String cvCn = '';
+      String cvAvatar = '';
+      if (actors.isNotEmpty && actors.first is Map<String, dynamic>) {
+        final actor = actors.first as Map<String, dynamic>;
+        cvName = (actor['name'] as String? ?? '').trim();
+        cvCn = (actor['short_summary'] as String? ?? '').trim().isNotEmpty
+            ? ''
+            : '';
+        // Bangumi actors 字段中中文名有时放在 name，原名或无 name_cn 时直接用 name
+        cvCn = (actor['name_cn'] as String? ?? '').trim();
+        final aImg = actor['images'] as Map<String, dynamic>?;
+        cvAvatar = RhodesImageLoader.normalizeImageUrl(
+          (aImg?['medium'] ?? aImg?['grid'] ?? aImg?['large'] ?? '').toString(),
+        );
+      }
+
+      out.add(
+        BangumiCharacterItem(
+          id: (raw['id'] as num?)?.toInt() ?? 0,
+          name: (raw['name'] as String? ?? '').trim(),
+          nameCn: (raw['name_cn'] as String? ?? '').trim(),
+          relation: (raw['relation'] as String? ?? '角色').trim(),
+          avatarUrl: avatar,
+          cvName: cvName,
+          cvNameCn: cvCn,
+          cvAvatarUrl: cvAvatar,
+        ),
+      );
+    }
+    // 主角优先排在前面
+    out.sort((a, b) {
+      final aMain = a.relation == '主角' ? 0 : 1;
+      final bMain = b.relation == '主角' ? 0 : 1;
+      return aMain.compareTo(bMain);
+    });
+    return out;
+  }
+}
+
+/// Bangumi `/v0/subjects/{id}/persons` 制作阵容（Staff）模型
+class BangumiStaffItem {
+  const BangumiStaffItem({
+    required this.id,
+    required this.name,
+    required this.relation,
+    required this.avatarUrl,
+  });
+
+  final int id;
+  final String name;
+  final String relation;
+  final String avatarUrl;
+
+  static const List<String> _priorityRoles = [
+    '导演',
+    '监督',
+    '总导演',
+    '动画制作',
+    '原作',
+    '系列构成',
+    '脚本',
+    '人物设定',
+    '总作画监督',
+    '音乐',
+    '美术监督',
+    '音响监督',
+    '摄影监督',
+    '制片人',
+  ];
+
+  static List<BangumiStaffItem> parseList(List<dynamic> list) {
+    final out = <BangumiStaffItem>[];
+    final seen = <String>{};
+    for (final raw in list) {
+      if (raw is! Map<String, dynamic>) continue;
+      final id = (raw['id'] as num?)?.toInt() ?? 0;
+      final name = (raw['name'] as String? ?? '').trim();
+      final relation = (raw['relation'] as String? ?? '').trim();
+      if (name.isEmpty || relation.isEmpty) continue;
+      if (!seen.add('$relation::$name')) continue;
+      final images = raw['images'] as Map<String, dynamic>?;
+      final avatar = RhodesImageLoader.normalizeImageUrl(
+        (images?['medium'] ?? images?['grid'] ?? '').toString(),
+      );
+      out.add(
+        BangumiStaffItem(
+          id: id,
+          name: name,
+          relation: relation,
+          avatarUrl: avatar,
+        ),
+      );
+    }
+    out.sort((a, b) {
+      final ia = _priorityRoles.indexOf(a.relation);
+      final ib = _priorityRoles.indexOf(b.relation);
+      final ra = ia < 0 ? 999 : ia;
+      final rb = ib < 0 ? 999 : ib;
+      return ra.compareTo(rb);
+    });
+    return out;
+  }
+}
+
+/// Bangumi `/v0/subjects/{id}/relations` 系列关联动画条目模型
+class BangumiRelationItem {
+  const BangumiRelationItem({
+    required this.id,
+    required this.name,
+    required this.nameCn,
+    required this.relation,
+    required this.posterUrl,
+  });
+
+  final int id;
+  final String name;
+  final String nameCn;
+  final String relation;
+  final String posterUrl;
+
+  String get displayTitle => nameCn.isNotEmpty ? nameCn : name;
+
+  static List<BangumiRelationItem> parseAnimeRelations(List<dynamic> list) {
+    final out = <BangumiRelationItem>[];
+    final seen = <int>{};
+    for (final raw in list) {
+      if (raw is! Map<String, dynamic>) continue;
+      // 仅保留动画条目（type == 2）
+      final type = (raw['type'] as num?)?.toInt() ?? 0;
+      if (type != 2) continue;
+      final id = (raw['id'] as num?)?.toInt() ?? 0;
+      if (id == 0 || !seen.add(id)) continue;
+      final images = raw['images'] as Map<String, dynamic>?;
+      final poster = RhodesImageLoader.normalizeImageUrl(
+        (images?['large'] ?? images?['common'] ?? images?['medium'] ?? '')
+            .toString(),
+      );
+      out.add(
+        BangumiRelationItem(
+          id: id,
+          name: (raw['name'] as String? ?? '').trim(),
+          nameCn: (raw['name_cn'] as String? ?? '').trim(),
+          relation: (raw['relation'] as String? ?? '相关').trim(),
+          posterUrl: poster,
+        ),
+      );
+    }
+    return out;
+  }
+}
+
+/// 并发聚合后的番剧详细资料包
+class BangumiSubjectBundle {
+  const BangumiSubjectBundle({
+    required this.subjectId,
+    this.detail,
+    this.characters = const [],
+    this.staff = const [],
+    this.relations = const [],
+  });
+
+  final int subjectId;
+  final BangumiSubjectDetail? detail;
+  final List<BangumiCharacterItem> characters;
+  final List<BangumiStaffItem> staff;
+  final List<BangumiRelationItem> relations;
+
+  bool get isEmpty =>
+      detail == null && characters.isEmpty && staff.isEmpty && relations.isEmpty;
 }

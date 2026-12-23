@@ -1,0 +1,1493 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:path/path.dart' as p;
+
+import '../../app/app_controller.dart';
+import '../../app/rhodes_theme.dart';
+import '../../core/network/cached_image_provider.dart';
+import '../../core/services/player_backdrop_picker.dart';
+import '../../core/storage/user_data_store.dart';
+import '../../domain/models/anime_models.dart';
+import '../widgets/anime_grid_card.dart';
+
+/// 模块 C：全新「我的」独立全宽个人主页
+/// 1. 个性化资料横幅（支持换背景、换头像、行内编辑昵称/签名、快捷统计 + 唤起系统控制台）
+/// 2. 最近观看（断点续播横向卡片 + 路线徽章 + 底部进度条）
+/// 3. 我的收藏与快速分类（全部/在看/想看/看过 + 按收藏时间 / 按放送季度双维度分组 + 密度 & 羽化卡片）
+/// 4. 随机起播加载封面图库管理（多选导入 + 拖拽导入 + 预览 + 单张删除）
+class ProfileHomePage extends StatefulWidget {
+  const ProfileHomePage({
+    super.key,
+    required this.controller,
+    required this.onBackHome,
+    required this.onOpenPlayer,
+    required this.onOpenSystemConsole,
+    required this.onShowToast,
+  });
+
+  final AppController controller;
+  final VoidCallback onBackHome;
+  final void Function(AnimeShowcaseItem item, {String? overrideVideoPath})
+      onOpenPlayer;
+  final VoidCallback onOpenSystemConsole;
+  final ValueChanged<String> onShowToast;
+
+  @override
+  State<ProfileHomePage> createState() => _ProfileHomePageState();
+}
+
+class _ProfileHomePageState extends State<ProfileHomePage> {
+  bool _editingNickname = false;
+  bool _editingSignature = false;
+  late final TextEditingController _nickCtrl;
+  late final TextEditingController _sigCtrl;
+  final FocusNode _nickFocus = FocusNode();
+  final FocusNode _sigFocus = FocusNode();
+
+  String _collectionStatusFilter = 'all'; // 'all' | 'watching' | 'wish' | 'watched'
+  String _collectionGroupMode = 'time'; // 'time' | 'season'
+  bool _isDraggingBackdrops = false;
+  List<String> _bundledBackdrops = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    final p = widget.controller.userProfile;
+    _nickCtrl = TextEditingController(text: p.nickname);
+    _sigCtrl = TextEditingController(text: p.signature);
+    unawaited(_loadBundledBackdrops());
+  }
+
+  Future<void> _loadBundledBackdrops() async {
+    final list = await PlayerBackdropPicker.shared.discoverAssets();
+    if (mounted) setState(() => _bundledBackdrops = list);
+  }
+
+  @override
+  void dispose() {
+    _nickCtrl.dispose();
+    _sigCtrl.dispose();
+    _nickFocus.dispose();
+    _sigFocus.dispose();
+    super.dispose();
+  }
+
+  Future<void> _saveNickname() async {
+    setState(() => _editingNickname = false);
+    final v = _nickCtrl.text.trim();
+    if (v.isNotEmpty) {
+      await widget.controller.updateUserProfile(nickname: v);
+      widget.onShowToast('已更新昵称');
+    } else {
+      _nickCtrl.text = widget.controller.userProfile.nickname;
+    }
+  }
+
+  Future<void> _saveSignature() async {
+    setState(() => _editingSignature = false);
+    final v = _sigCtrl.text.trim();
+    if (v.isNotEmpty) {
+      await widget.controller.updateUserProfile(signature: v);
+      widget.onShowToast('已更新个性签名');
+    } else {
+      _sigCtrl.text = widget.controller.userProfile.signature;
+    }
+  }
+
+  Future<void> _pickAvatar() async {
+    const group = XTypeGroup(
+      label: '头像图片',
+      extensions: ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    final file = await openFile(acceptedTypeGroups: const [group]);
+    if (file == null) return;
+    await widget.controller.importUserAvatar(file.path);
+    widget.onShowToast('已更新个人头像');
+  }
+
+  Future<void> _pickBanner() async {
+    const group = XTypeGroup(
+      label: '横幅背景图',
+      extensions: ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    final file = await openFile(acceptedTypeGroups: const [group]);
+    if (file == null) return;
+    await widget.controller.importUserBanner(file.path);
+    widget.onShowToast('已更新个人横幅背景');
+  }
+
+  Future<void> _pickBackdropImages() async {
+    const group = XTypeGroup(
+      label: '播放页加载封面',
+      extensions: ['png', 'jpg', 'jpeg', 'webp'],
+    );
+    final files = await openFiles(acceptedTypeGroups: const [group]);
+    if (files.isEmpty) return;
+    final added =
+        await widget.controller.importUserBackdrops(files.map((e) => e.path));
+    if (added > 0) {
+      widget.onShowToast('已导入 $added 张随机加载封面');
+    }
+  }
+
+  Future<void> _openBackdropsDir() async {
+    final dirPath = widget.controller.userDataStore.backdropsDir.path;
+    try {
+      if (Platform.isWindows) {
+        await Process.run('explorer', [dirPath]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [dirPath]);
+      } else {
+        await Process.run('xdg-open', [dirPath]);
+      }
+    } catch (_) {}
+  }
+
+  void _previewBackdrop({required String path, required bool isFile}) {
+    showDialog<void>(
+      context: context,
+      barrierColor: const Color(0xBF0A0E16),
+      builder: (ctx) => Dialog(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        insetPadding: const EdgeInsets.all(36),
+        child: Stack(
+          alignment: Alignment.topRight,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(18),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(
+                  maxWidth: 960,
+                  maxHeight: 580,
+                ),
+                child: isFile
+                    ? Image.file(File(path), fit: BoxFit.contain)
+                    : Image.asset(path, fit: BoxFit.contain),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(10),
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => Navigator.of(ctx).pop(),
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: const BoxDecoration(
+                      color: Color(0xCC0F172A),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      Icons.close_rounded,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  String _fmt(int sec) {
+    final s = sec < 0 ? 0 : sec;
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final ctrl = widget.controller;
+    final profile = ctrl.userProfile;
+    final recent = ctrl.recentPlaybackHistory;
+    final allCollections = ctrl.userCollections;
+    final userBackdrops = ctrl.userBackdropFiles;
+    final totalGalleryCount = userBackdrops.length + _bundledBackdrops.length;
+
+    final filteredCollections = _collectionStatusFilter == 'all'
+        ? allCollections
+        : allCollections
+            .where((e) => e.status.key == _collectionStatusFilter)
+            .toList();
+
+    final groupedCollections = _collectionGroupMode == 'season'
+        ? CollectionEntry.groupBySeason(filteredCollections)
+        : CollectionEntry.groupByTime(filteredCollections);
+
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          // 1. 个性化资料横幅
+          _buildProfileBanner(
+            profile: profile,
+            watchingCount:
+                ctrl.userDataStore.countByStatus(CollectionStatus.watching),
+            wishCount: ctrl.userDataStore.countByStatus(CollectionStatus.wish),
+            watchedCount:
+                ctrl.userDataStore.countByStatus(CollectionStatus.watched),
+            galleryCount: totalGalleryCount,
+          ),
+          const SizedBox(height: 22),
+
+          // 2. 最近观看（断点续播）
+          _buildRecentSection(recent),
+          const SizedBox(height: 22),
+
+          // 3. 我的收藏与快速分类（按收藏时间 / 按放送季度）
+          _buildCollectionsSection(
+            ctrl: ctrl,
+            grouped: groupedCollections,
+            totalFiltered: filteredCollections.length,
+          ),
+          const SizedBox(height: 22),
+
+          // 4. 随机起播加载封面图库管理
+          _buildBackdropGallerySection(
+            userBackdrops: userBackdrops,
+            bundledBackdrops: _bundledBackdrops,
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildProfileBanner({
+    required UserProfile profile,
+    required int watchingCount,
+    required int wishCount,
+    required int watchedCount,
+    required int galleryCount,
+  }) {
+    return Container(
+      height: 226,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white, width: 1.2),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x181C242B),
+            blurRadius: 28,
+            offset: Offset(0, 10),
+          ),
+        ],
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(19),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            // 自定义横幅背景 or 罗德岛浅灰青渐变纹理
+            if (profile.hasCustomBanner)
+              Image.file(
+                File(profile.bannerPath),
+                fit: BoxFit.cover,
+                width: double.infinity,
+                height: double.infinity,
+              )
+            else
+              Container(
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topLeft,
+                    end: Alignment.bottomRight,
+                    colors: [
+                      Color(0xFF1C2938),
+                      Color(0xFF23384C),
+                      Color(0xFF186A74),
+                    ],
+                  ),
+                ),
+              ),
+
+            // 保护文字可读性的轻暗渐变蒙版
+            Positioned.fill(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      const Color(0xFF0F172A).withValues(alpha: 0.25),
+                      const Color(0xFF0F172A).withValues(alpha: 0.56),
+                      const Color(0xFF0F172A).withValues(alpha: 0.78),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+
+            // 左上角返回首页按钮
+            Positioned(
+              top: 14,
+              left: 16,
+              child: _bannerActionPill(
+                icon: Icons.arrow_back_rounded,
+                label: '返回首页',
+                onTap: widget.onBackHome,
+              ),
+            ),
+
+            // 右上角：更换背景 + 终端控制台设置（保留全部代理/TorrServer/Kazumi/备份入口）
+            Positioned(
+              top: 14,
+              right: 16,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  _bannerActionPill(
+                    icon: Icons.wallpaper_rounded,
+                    label: '更换背景',
+                    onTap: _pickBanner,
+                  ),
+                  if (profile.hasCustomBanner) ...[
+                    const SizedBox(width: 8),
+                    _bannerActionPill(
+                      icon: Icons.restore_rounded,
+                      label: '默认背景',
+                      onTap: () async {
+                        await widget.controller.clearUserBanner();
+                        widget.onShowToast('已恢复默认横幅背景');
+                      },
+                    ),
+                  ],
+                  const SizedBox(width: 8),
+                  _bannerActionPill(
+                    icon: Icons.tune_rounded,
+                    label: '系统与片源设置',
+                    highlight: true,
+                    onTap: widget.onOpenSystemConsole,
+                  ),
+                ],
+              ),
+            ),
+
+            // 底部主体：圆形大头像 + 行内编辑昵称与签名 + 统计胶囊
+            Positioned(
+              left: 26,
+              right: 26,
+              bottom: 22,
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  // 圆形大头像（点击更换头像）
+                  Tooltip(
+                    message: '点击更换本地头像',
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: _pickAvatar,
+                        child: Stack(
+                          children: [
+                            Container(
+                              width: 88,
+                              height: 88,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                border: Border.all(
+                                  color: Colors.white,
+                                  width: 2.5,
+                                ),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x45000000),
+                                    blurRadius: 16,
+                                    offset: Offset(0, 6),
+                                  ),
+                                ],
+                              ),
+                              child: ClipOval(
+                                child: profile.hasCustomAvatar
+                                    ? Image.file(
+                                        File(profile.avatarPath),
+                                        fit: BoxFit.cover,
+                                      )
+                                    : Image.asset(
+                                        'assets/icons/app_icon.png',
+                                        fit: BoxFit.cover,
+                                      ),
+                              ),
+                            ),
+                            Positioned(
+                              right: 0,
+                              bottom: 0,
+                              child: Container(
+                                width: 26,
+                                height: 26,
+                                decoration: BoxDecoration(
+                                  color: RhodesPalette.accentCyan,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(
+                                    color: Colors.white,
+                                    width: 1.5,
+                                  ),
+                                ),
+                                child: const Icon(
+                                  Icons.camera_alt_rounded,
+                                  size: 13,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 18),
+
+                  // 可行内编辑的昵称 & 个性签名
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_editingNickname)
+                          SizedBox(
+                            width: 260,
+                            child: TextField(
+                              controller: _nickCtrl,
+                              focusNode: _nickFocus,
+                              autofocus: true,
+                              style: const TextStyle(
+                                fontSize: 22,
+                                fontWeight: FontWeight.w800,
+                                color: Colors.white,
+                              ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                contentPadding:
+                                    EdgeInsets.symmetric(vertical: 4),
+                                enabledBorder: UnderlineInputBorder(
+                                  borderSide: BorderSide(
+                                    color: RhodesPalette.accentCyan,
+                                  ),
+                                ),
+                                focusedBorder: UnderlineInputBorder(
+                                  borderSide: BorderSide(
+                                    color: RhodesPalette.accentCyan,
+                                    width: 2,
+                                  ),
+                                ),
+                              ),
+                              onSubmitted: (_) => _saveNickname(),
+                              onTapOutside: (_) => _saveNickname(),
+                            ),
+                          )
+                        else
+                          Tooltip(
+                            message: '点击行内编辑昵称',
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () {
+                                  _nickCtrl.text = profile.nickname;
+                                  setState(() => _editingNickname = true);
+                                },
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      profile.nickname,
+                                      style: const TextStyle(
+                                        fontSize: 24,
+                                        fontWeight: FontWeight.w800,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Icon(
+                                      Icons.edit_rounded,
+                                      size: 14,
+                                      color:
+                                          Colors.white.withValues(alpha: 0.7),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 5),
+                        if (_editingSignature)
+                          SizedBox(
+                            width: 420,
+                            child: TextField(
+                              controller: _sigCtrl,
+                              focusNode: _sigFocus,
+                              autofocus: true,
+                              style: const TextStyle(
+                                fontSize: 13,
+                                color: Colors.white,
+                              ),
+                              decoration: const InputDecoration(
+                                isDense: true,
+                                contentPadding:
+                                    EdgeInsets.symmetric(vertical: 3),
+                                enabledBorder: UnderlineInputBorder(
+                                  borderSide: BorderSide(
+                                    color: RhodesPalette.accentCyan,
+                                  ),
+                                ),
+                                focusedBorder: UnderlineInputBorder(
+                                  borderSide: BorderSide(
+                                    color: RhodesPalette.accentCyan,
+                                    width: 1.5,
+                                  ),
+                                ),
+                              ),
+                              onSubmitted: (_) => _saveSignature(),
+                              onTapOutside: (_) => _saveSignature(),
+                            ),
+                          )
+                        else
+                          Tooltip(
+                            message: '点击行内编辑个性签名',
+                            child: MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () {
+                                  _sigCtrl.text = profile.signature;
+                                  setState(() => _editingSignature = true);
+                                },
+                                child: Text(
+                                  profile.signature,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 13,
+                                    color: Colors.white.withValues(alpha: 0.84),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 16),
+
+                  // 右侧统计数据胶囊
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      _statBadge('在看', watchingCount),
+                      _statBadge('想看', wishCount),
+                      _statBadge('看过', watchedCount),
+                      _statBadge('图库', galleryCount, unit: '张'),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _bannerActionPill({
+    required IconData icon,
+    required String label,
+    bool highlight = false,
+    required VoidCallback onTap,
+  }) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          decoration: BoxDecoration(
+            color: highlight
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.92)
+                : const Color(0x8A0F172A),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(
+              color: highlight
+                  ? RhodesPalette.accentCyan
+                  : Colors.white.withValues(alpha: 0.24),
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 14, color: Colors.white),
+              const SizedBox(width: 5),
+              Text(
+                label,
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _statBadge(String label, int value, {String unit = ''}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.14),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            '$value$unit',
+            style: RhodesPalette.mono(
+              fontSize: 15,
+              fontWeight: FontWeight.w800,
+              color: Colors.white,
+            ),
+          ),
+          const SizedBox(height: 1),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              color: Colors.white.withValues(alpha: 0.8),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRecentSection(List<PlaybackMemoryEntry> recent) {
+    return FrostedGlassBox(
+      blur: 22,
+      borderRadius: BorderRadius.circular(20),
+      color: const Color(0xCCFFFFFF),
+      borderColor: Colors.white,
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                Icons.history_rounded,
+                size: 18,
+                color: RhodesPalette.accentCyanDark,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                '最近观看（断点续播）',
+                style: TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.textMain,
+                ),
+              ),
+              const SizedBox(width: 8),
+              Text(
+                '${recent.length} 部',
+                style: RhodesPalette.mono(
+                  fontSize: 11.5,
+                  color: RhodesPalette.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          if (recent.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Text(
+                '暂无观看记录。开始播放任意番剧后，将自动记录集数、秒数与所选片源路线。',
+                style: TextStyle(fontSize: 13, color: RhodesPalette.textMuted),
+              ),
+            )
+          else
+            SizedBox(
+              height: 138,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: recent.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 14),
+                itemBuilder: (_, idx) {
+                  final mem = recent[idx];
+                  return _RecentPlaybackCard(
+                    memory: mem,
+                    cacheManager: widget.controller.cacheManager,
+                    timeText: _fmt(mem.positionSeconds),
+                    onTap: () => widget.onOpenPlayer(
+                      mem.toShowcaseItem(),
+                      overrideVideoPath: mem.localVideoPath.isNotEmpty &&
+                              File(mem.localVideoPath).existsSync()
+                          ? mem.localVideoPath
+                          : null,
+                    ),
+                    onDelete: () =>
+                        widget.controller.removePlaybackMemory(mem.subjectId),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCollectionsSection({
+    required AppController ctrl,
+    required Map<String, List<CollectionEntry>> grouped,
+    required int totalFiltered,
+  }) {
+    return FrostedGlassBox(
+      blur: 22,
+      borderRadius: BorderRadius.circular(20),
+      color: const Color(0xCCFFFFFF),
+      borderColor: Colors.white,
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(
+                    Icons.star_rounded,
+                    size: 19,
+                    color: RhodesPalette.accentCyanDark,
+                  ),
+                  const SizedBox(width: 7),
+                  const Text(
+                    '我的收藏',
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: RhodesPalette.textMain,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  // 状态筛选胶囊：全部 / 在看 / 想看 / 看过
+                  ...[
+                    ('all', '全部'),
+                    ('watching', '在看'),
+                    ('wish', '想看'),
+                    ('watched', '看过'),
+                  ].map((opt) {
+                    final active = _collectionStatusFilter == opt.$1;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => setState(
+                            () => _collectionStatusFilter = opt.$1,
+                          ),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 160),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 12,
+                              vertical: 5,
+                            ),
+                            decoration: BoxDecoration(
+                              color: active
+                                  ? RhodesPalette.accentCyan
+                                  : const Color(0xFFF1F5F9),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                            child: Text(
+                              opt.$2,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                                color: active
+                                    ? Colors.white
+                                    : RhodesPalette.textSecondary,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ],
+              ),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  // 双维度分组切换：按收藏时间 / 按放送季度
+                  Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFEDF2F7),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        _groupToggleChip('按收藏时间', 'time'),
+                        _groupToggleChip('按放送季度', 'season'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  GridDensitySelector(
+                    preferredColumns: ctrl.settings.scheduleColumns,
+                    onChangeColumns: (cols) => unawaited(
+                      ctrl.updateScheduleAndCardLabSettings(
+                        scheduleColumns: cols,
+                        persist: true,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          if (totalFiltered == 0)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: Text(
+                  '当前分类下暂无收藏番剧，可在播放页顶栏点击「收藏」一键加入追番清单。',
+                  style: TextStyle(fontSize: 13, color: RhodesPalette.textMuted),
+                ),
+              ),
+            )
+          else
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: grouped.entries.map((group) {
+                final showcaseList =
+                    group.value.map((e) => e.toShowcaseItem()).toList();
+                final entryMap = {
+                  for (final e in group.value) e.subjectId: e,
+                };
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 22),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Container(
+                            width: 3,
+                            height: 14,
+                            decoration: BoxDecoration(
+                              color: RhodesPalette.accentCyan,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            group.key,
+                            style: const TextStyle(
+                              fontSize: 14,
+                              fontWeight: FontWeight.w700,
+                              color: RhodesPalette.textMain,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Text(
+                            '${group.value.length} 部',
+                            style: RhodesPalette.mono(
+                              fontSize: 11,
+                              color: RhodesPalette.textMuted,
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      ResponsiveAnimePosterGrid(
+                        items: showcaseList,
+                        cacheManager: ctrl.cacheManager,
+                        preferredColumns: ctrl.settings.scheduleColumns,
+                        seamlessFadeCardEnabled:
+                            ctrl.settings.seamlessFadeCardEnabled,
+                        seamlessFadeHeightRatio:
+                            ctrl.settings.seamlessFadeHeightRatio,
+                        badgeBuilder: (item) =>
+                            entryMap[item.work.id]?.status.label,
+                        topRightOverlayBuilder: (item, hovered) {
+                          if (!hovered) return null;
+                          final entry = entryMap[item.work.id];
+                          if (entry == null) return null;
+                          return _CollectionCardQuickMenu(
+                            entry: entry,
+                            onChangeStatus: (st) =>
+                                ctrl.setCollectionStatus(item, st),
+                            onRemove: () =>
+                                ctrl.removeCollectionById(entry.subjectId),
+                          );
+                        },
+                        onTapItem: (item) => widget.onOpenPlayer(item),
+                      ),
+                    ],
+                  ),
+                );
+              }).toList(),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _groupToggleChip(String label, String mode) {
+    final active = _collectionGroupMode == mode;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: () => setState(() => _collectionGroupMode = mode),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
+          decoration: BoxDecoration(
+            color: active ? RhodesPalette.textMain : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+          ),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11.5,
+              fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+              color: active ? Colors.white : RhodesPalette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildBackdropGallerySection({
+    required List<File> userBackdrops,
+    required List<String> bundledBackdrops,
+  }) {
+    final total = userBackdrops.length + bundledBackdrops.length;
+    return DropTarget(
+      onDragEntered: (_) => setState(() => _isDraggingBackdrops = true),
+      onDragExited: (_) => setState(() => _isDraggingBackdrops = false),
+      onDragDone: (detail) async {
+        setState(() => _isDraggingBackdrops = false);
+        final added = await widget.controller
+            .importUserBackdrops(detail.files.map((e) => e.path));
+        if (added > 0) {
+          widget.onShowToast('已拖入导入 $added 张加载封面');
+        } else {
+          widget.onShowToast('请拖入 .png / .jpg / .jpeg / .webp 图片文件');
+        }
+      },
+      child: FrostedGlassBox(
+        blur: 22,
+        borderRadius: BorderRadius.circular(20),
+        color: _isDraggingBackdrops
+            ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
+            : const Color(0xCCFFFFFF),
+        borderColor: _isDraggingBackdrops
+            ? RhodesPalette.accentCyan
+            : Colors.white,
+        padding: const EdgeInsets.all(20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 10,
+              children: [
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.photo_library_outlined,
+                      size: 18,
+                      color: RhodesPalette.accentCyanDark,
+                    ),
+                    const SizedBox(width: 8),
+                    const Text(
+                      '随机起播加载封面图库',
+                      style: TextStyle(
+                        fontSize: 16,
+                        fontWeight: FontWeight.w700,
+                        color: RhodesPalette.textMain,
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      '自定义 ${userBackdrops.length} 张 · 内置 ${bundledBackdrops.length} 张',
+                      style: RhodesPalette.mono(
+                        fontSize: 11,
+                        color: RhodesPalette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    OutlinedButton.icon(
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: RhodesPalette.textMain,
+                        side: const BorderSide(color: Color(0xFFD5E0EC)),
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _openBackdropsDir,
+                      icon: const Icon(Icons.folder_open_rounded, size: 16),
+                      label: const Text('打开目录', style: TextStyle(fontSize: 12)),
+                    ),
+                    const SizedBox(width: 8),
+                    ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: RhodesPalette.accentCyan,
+                        foregroundColor: Colors.white,
+                        elevation: 0,
+                        shape: const StadiumBorder(),
+                      ),
+                      onPressed: _pickBackdropImages,
+                      icon: const Icon(Icons.add_photo_alternate_rounded,
+                          size: 16),
+                      label: const Text(
+                        '添加本地图片（支持多选）',
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+            const SizedBox(height: 14),
+            if (total == 0)
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(vertical: 34),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF8FAFC),
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: const Color(0xFFDDE5EE)),
+                ),
+                child: const Column(
+                  children: [
+                    Icon(
+                      Icons.cloud_upload_outlined,
+                      size: 32,
+                      color: RhodesPalette.textPlaceholder,
+                    ),
+                    SizedBox(height: 8),
+                    Text(
+                      '点击右上角添加图片，或直接将本地壁纸拖拽到此处导入',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: RhodesPalette.textMuted,
+                      ),
+                    ),
+                  ],
+                ),
+              )
+            else
+              Wrap(
+                spacing: 12,
+                runSpacing: 12,
+                children: [
+                  ...userBackdrops.map(
+                    (f) => _BackdropThumbTile(
+                      path: f.path,
+                      isFile: true,
+                      label: p.basename(f.path),
+                      onPreview: () =>
+                          _previewBackdrop(path: f.path, isFile: true),
+                      onDelete: () async {
+                        await widget.controller.deleteUserBackdrop(f.path);
+                        widget.onShowToast('已删除该加载封面');
+                      },
+                    ),
+                  ),
+                  ...bundledBackdrops.map(
+                    (assetPath) => _BackdropThumbTile(
+                      path: assetPath,
+                      isFile: false,
+                      label: '内置默认',
+                      onPreview: () =>
+                          _previewBackdrop(path: assetPath, isFile: false),
+                    ),
+                  ),
+                ],
+              ),
+            const SizedBox(height: 12),
+            Text(
+              '每次打开播放页随机展示，至少 2 张时自动防连抽 · 也可直接拖拽图片文件到此区域导入（当前共 $total 张生效）。',
+              style: const TextStyle(
+                fontSize: 11.5,
+                color: RhodesPalette.textMuted,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _RecentPlaybackCard extends StatefulWidget {
+  const _RecentPlaybackCard({
+    required this.memory,
+    required this.cacheManager,
+    required this.timeText,
+    required this.onTap,
+    required this.onDelete,
+  });
+
+  final PlaybackMemoryEntry memory;
+  final dynamic cacheManager;
+  final String timeText;
+  final VoidCallback onTap;
+  final VoidCallback onDelete;
+
+  @override
+  State<_RecentPlaybackCard> createState() => _RecentPlaybackCardState();
+}
+
+class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final m = widget.memory;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: 304,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color: _hovered
+                  ? RhodesPalette.accentCyan.withValues(alpha: 0.6)
+                  : const Color(0xFFE4ECF4),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _hovered
+                    ? const Color(0x1E1C242B)
+                    : const Color(0x0D1C242B),
+                blurRadius: _hovered ? 16 : 8,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(13),
+            child: Column(
+              children: [
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.all(10),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(9),
+                          child: SizedBox(
+                            width: 74,
+                            height: double.infinity,
+                            child: RhodesCachedImage(
+                              url: m.posterUrl.isNotEmpty
+                                  ? m.posterUrl
+                                  : m.bannerUrl,
+                              cacheManager: widget.cacheManager,
+                              fit: BoxFit.cover,
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      m.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: _hovered
+                                            ? RhodesPalette.accentCyanDark
+                                            : RhodesPalette.textMain,
+                                      ),
+                                    ),
+                                  ),
+                                  if (_hovered)
+                                    GestureDetector(
+                                      onTap: widget.onDelete,
+                                      child: const Icon(
+                                        Icons.close_rounded,
+                                        size: 15,
+                                        color: RhodesPalette.textMuted,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '看到 EP.${m.episodeNumber.toString().padLeft(2, '0')} · ${widget.timeText}',
+                                style: RhodesPalette.mono(
+                                  fontSize: 11.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: RhodesPalette.accentCyanDark,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 7,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFF1F5F9),
+                                  borderRadius: BorderRadius.circular(6),
+                                ),
+                                child: Text(
+                                  m.sourceRouteBadge,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    fontSize: 10.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: RhodesPalette.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                SizedBox(
+                  height: 3.5,
+                  child: LinearProgressIndicator(
+                    value: m.progressRatio.clamp(0.02, 1.0),
+                    backgroundColor: const Color(0xFFEAF0F6),
+                    valueColor: const AlwaysStoppedAnimation(
+                      RhodesPalette.accentCyan,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _CollectionCardQuickMenu extends StatelessWidget {
+  const _CollectionCardQuickMenu({
+    required this.entry,
+    required this.onChangeStatus,
+    required this.onRemove,
+  });
+
+  final CollectionEntry entry;
+  final ValueChanged<CollectionStatus> onChangeStatus;
+  final VoidCallback onRemove;
+
+  @override
+  Widget build(BuildContext context) {
+    return PopupMenuButton<String>(
+      tooltip: '调整收藏状态',
+      onSelected: (v) {
+        if (v == 'remove') {
+          onRemove();
+        } else {
+          onChangeStatus(CollectionStatus.fromKey(v));
+        }
+      },
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+      itemBuilder: (_) => const [
+        PopupMenuItem(value: 'watching', height: 34, child: Text('标为「在看」')),
+        PopupMenuItem(value: 'wish', height: 34, child: Text('标为「想看」')),
+        PopupMenuItem(value: 'watched', height: 34, child: Text('标为「看过」')),
+        PopupMenuItem(
+          value: 'remove',
+          height: 34,
+          child: Text('移出收藏', style: TextStyle(color: Color(0xFFDC2626))),
+        ),
+      ],
+      child: Container(
+        width: 26,
+        height: 26,
+        decoration: const BoxDecoration(
+          color: Color(0xBA0F172A),
+          shape: BoxShape.circle,
+        ),
+        child: const Icon(
+          Icons.more_horiz_rounded,
+          size: 15,
+          color: Colors.white,
+        ),
+      ),
+    );
+  }
+}
+
+class _BackdropThumbTile extends StatefulWidget {
+  const _BackdropThumbTile({
+    required this.path,
+    required this.isFile,
+    required this.label,
+    required this.onPreview,
+    this.onDelete,
+  });
+
+  final String path;
+  final bool isFile;
+  final String label;
+  final VoidCallback onPreview;
+  final VoidCallback? onDelete;
+
+  @override
+  State<_BackdropThumbTile> createState() => _BackdropThumbTileState();
+}
+
+class _BackdropThumbTileState extends State<_BackdropThumbTile> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onPreview,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 160),
+          width: 204,
+          height: 116,
+          decoration: BoxDecoration(
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: _hovered
+                  ? RhodesPalette.accentCyan
+                  : const Color(0xFFDDE5EE),
+              width: _hovered ? 1.5 : 1.0,
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: _hovered
+                    ? const Color(0x221C242B)
+                    : const Color(0x101C242B),
+                blurRadius: _hovered ? 14 : 6,
+                offset: const Offset(0, 4),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(11),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                widget.isFile
+                    ? Image.file(File(widget.path), fit: BoxFit.cover)
+                    : Image.asset(widget.path, fit: BoxFit.cover),
+                if (_hovered)
+                  Container(
+                    color: const Color(0x450F172A),
+                    alignment: Alignment.center,
+                    child: const Icon(
+                      Icons.zoom_in_rounded,
+                      color: Colors.white,
+                      size: 26,
+                    ),
+                  ),
+                Positioned(
+                  left: 7,
+                  bottom: 6,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xAD0F172A),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 140),
+                      child: Text(
+                        widget.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 10,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                if (widget.onDelete != null && _hovered)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: widget.onDelete,
+                        child: Container(
+                          width: 24,
+                          height: 24,
+                          decoration: const BoxDecoration(
+                            color: Color(0xD9DC2626),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            Icons.close_rounded,
+                            size: 14,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

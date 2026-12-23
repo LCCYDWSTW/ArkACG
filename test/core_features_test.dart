@@ -15,11 +15,13 @@ import 'package:anime_client/core/network/proxy_http_client.dart';
 import 'package:anime_client/core/services/bangumi_service.dart';
 import 'package:anime_client/core/services/magnet_source_resolver.dart';
 import 'package:anime_client/core/services/player_backdrop_picker.dart';
+import 'package:anime_client/core/storage/user_data_store.dart';
 import 'package:anime_client/core/streaming/torrserver_manager.dart';
 import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
+import 'package:anime_client/presentation/player_modal/player_shortcut_guard.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
@@ -1849,6 +1851,151 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         expect(next, isNot(equals(prevPair)));
         prevPair = next;
       }
+    });
+  });
+
+  group('V4.0 Persistent Store, Collection Grouping, Studio Aliases & Shortcut Guard', () {
+    test('groups collections cleanly by bookmark time (今天/近 7 天/更早) and by air season', () {
+      final refNow = DateTime(2026, 12, 23, 18, 0);
+      final entries = [
+        CollectionEntry(
+          subjectId: 'bgm_1',
+          title: '今天收藏的秋番',
+          airDate: '2026-10-05',
+          status: CollectionStatus.watching,
+          bookmarkedAt: DateTime(2026, 12, 23, 10, 0).millisecondsSinceEpoch,
+        ),
+        CollectionEntry(
+          subjectId: 'bgm_2',
+          title: '三天前收藏的夏番',
+          airDate: '2026-07-12',
+          status: CollectionStatus.wish,
+          bookmarkedAt: DateTime(2026, 12, 20, 12, 0).millisecondsSinceEpoch,
+        ),
+        CollectionEntry(
+          subjectId: 'bgm_3',
+          title: '很久前收藏的经典老番',
+          airDate: '2011-04-06',
+          status: CollectionStatus.watched,
+          bookmarkedAt: DateTime(2026, 11, 01, 9, 0).millisecondsSinceEpoch,
+        ),
+        CollectionEntry(
+          subjectId: 'bgm_4',
+          title: '无日期收藏番',
+          airDate: '',
+          status: CollectionStatus.wish,
+          bookmarkedAt: DateTime(2026, 10, 01, 9, 0).millisecondsSinceEpoch,
+        ),
+      ];
+
+      final byTime = CollectionEntry.groupByTime(entries, now: refNow);
+      expect(byTime.keys.toList(), ['今天', '近 7 天', '更早']);
+      expect(byTime['今天']!.map((e) => e.subjectId), ['bgm_1']);
+      expect(byTime['近 7 天']!.map((e) => e.subjectId), ['bgm_2']);
+      expect(byTime['更早']!.map((e) => e.subjectId), ['bgm_3', 'bgm_4']);
+
+      final bySeason = CollectionEntry.groupBySeason(entries);
+      expect(bySeason.keys.toList(), ['2026年秋', '2026年夏', '更早', '未知季度']);
+      expect(bySeason['2026年秋']!.single.subjectId, 'bgm_1');
+      expect(bySeason['2026年夏']!.single.subjectId, 'bgm_2');
+      expect(bySeason['更早']!.single.subjectId, 'bgm_3');
+      expect(bySeason['未知季度']!.single.subjectId, 'bgm_4');
+    });
+
+    test('StudioAliasMapper resolves Japanese/Chinese/nickname aliases cleanly', () {
+      expect(
+        StudioAliasMapper.aliasesFor('京都动画'),
+        containsAll(['京都动画', '京阿尼', '京都アニメーション']),
+      );
+      expect(
+        StudioAliasMapper.aliasesFor('ufotable'),
+        containsAll(['ufotable', '飞碟社']),
+      );
+      expect(
+        StudioAliasMapper.aliasesFor('BONES'),
+        containsAll(['BONES', '骨头社']),
+      );
+      expect(
+        StudioAliasMapper.aliasesFor('WIT STUDIO'),
+        containsAll(['WIT STUDIO', '霸权社']),
+      );
+      expect(
+        StudioAliasMapper.aliasesFor('Trigger'),
+        containsAll(['TRIGGER', 'Trigger', '扳机社']),
+      );
+      expect(StudioAliasMapper.aliasesFor('自定义工作室X'), ['自定义工作室X']);
+    });
+
+    test('UserDataStore persists profile, collections, playback resume memory & search history', () async {
+      final tmpDir = await Directory.systemTemp.createTemp('arkacg_v40_store_');
+      try {
+        final store = await UserDataStore.open(customRootDir: tmpDir);
+        await store.updateProfile(nickname: '阿米娅', signature: '高清追番中');
+        await store.savePlaybackMemory(
+          const PlaybackMemoryEntry(
+            subjectId: 'bgm_400602',
+            bangumiId: 400602,
+            title: '葬送的芙莉莲',
+            episodeNumber: 7,
+            positionSeconds: 425,
+            durationSeconds: 1440,
+            sourceMode: 'online',
+            routeName: '稀饭动漫',
+            roadIndex: 1,
+            updatedAt: 1700000000000,
+          ),
+        );
+        await store.addSearchHistory('芙莉莲');
+        await store.addSearchHistory('京阿尼');
+        await store.addSearchHistory('芙莉莲'); // 去重置顶
+
+        // 重新打开目录验证 JSON 持久化不丢数据
+        final reopened = await UserDataStore.open(customRootDir: tmpDir);
+        expect(reopened.profile.nickname, '阿米娅');
+        expect(reopened.profile.signature, '高清追番中');
+        expect(reopened.searchHistory, ['芙莉莲', '京阿尼']);
+
+        final mem = reopened.getPlaybackMemory('bgm_400602');
+        expect(mem, isNotNull);
+        expect(mem!.episodeNumber, 7);
+        expect(mem.positionSeconds, 425);
+        expect(mem.sourceMode, 'online');
+        expect(mem.routeName, '稀饭动漫');
+        expect(mem.roadIndex, 1);
+        expect(mem.shouldAutoResume, isTrue);
+
+        // 接近片尾 (<30s 剩余) 或开局 (<10s) 不触发自动续播
+        const nearEnd = PlaybackMemoryEntry(
+          subjectId: 'bgm_end',
+          title: '片尾测试',
+          episodeNumber: 1,
+          positionSeconds: 1420,
+          durationSeconds: 1440,
+          sourceMode: 'bt',
+          updatedAt: 1,
+        );
+        expect(nearEnd.shouldAutoResume, isFalse);
+      } finally {
+        if (tmpDir.existsSync()) await tmpDir.delete(recursive: true);
+      }
+    });
+
+    test('PlayerShortcutGuard blocks shortcuts whenever EditableText or modal is focused', () {
+      expect(
+        PlayerShortcutGuard.shouldHandleShortcut(isEditableTextFocused: true),
+        isFalse,
+      );
+      expect(
+        PlayerShortcutGuard.shouldHandleShortcut(
+          isEditableTextFocused: false,
+          isModalDialogOpen: true,
+        ),
+        isFalse,
+      );
+      expect(
+        PlayerShortcutGuard.shouldHandleShortcut(isEditableTextFocused: false),
+        isTrue,
+      );
     });
   });
 }

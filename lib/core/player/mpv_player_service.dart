@@ -258,6 +258,21 @@ class MpvPlayerService {
     await player.setRate(rate.clamp(0.25, 3.0));
   }
 
+  /// V4.0 截取当前无 UI 干扰的纯净视频帧（PNG 无损字节）
+  Future<List<int>?> captureCleanFramePng() async {
+    if (!_telemetry.isRealMediaLoaded) return null;
+    try {
+      final bytes = await player.screenshot(
+        format: 'image/png',
+        includeLibassSubtitles: false,
+      );
+      if (bytes == null || bytes.isEmpty) return null;
+      return bytes;
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> refreshRuntimeTelemetry() async {
     // 未实际加载视频时永远展示“待命”，不显示误导性的 software ()
     if (!_telemetry.isRealMediaLoaded) {
