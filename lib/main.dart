@@ -7,47 +7,23 @@ import 'package:window_manager/window_manager.dart';
 
 import 'app/app_controller.dart';
 import 'app/rhodes_theme.dart';
-import 'core/diagnostics/v32_e2e_runner.dart';
 import 'core/kazumi/webview_sniffer.dart';
 import 'presentation/shell/main_shell.dart';
 
-void main(List<String> args) {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
 
-  String? e2eLogPath;
-  String? kazumiLogPath;
-  String? kazumiRepoUrl;
-  final idx = args.indexOf('--self-test-e2e');
-  if (idx >= 0 && idx + 1 < args.length) {
-    e2eLogPath = args[idx + 1];
-  }
-  final kIdx = args.indexOf('--self-test-kazumi');
-  if (kIdx >= 0 && kIdx + 1 < args.length) {
-    kazumiLogPath = args[kIdx + 1];
-    if (kIdx + 2 < args.length && !args[kIdx + 2].startsWith('--')) {
-      kazumiRepoUrl = args[kIdx + 2];
-    }
-  }
-  runApp(
-    _BootstrapApp(
-      e2eLogPath: e2eLogPath,
-      kazumiLogPath: kazumiLogPath,
-      kazumiRepoUrl: kazumiRepoUrl,
-    ),
-  );
+  // 收敛解码位图缓存上限（最多 180 张 / 48 MB），确保长时间浏览海量封面依然轻巧省内存
+  PaintingBinding.instance.imageCache
+    ..maximumSize = 180
+    ..maximumSizeBytes = 48 << 20;
+
+  runApp(const _BootstrapApp());
 }
 
 class _BootstrapApp extends StatefulWidget {
-  const _BootstrapApp({
-    this.e2eLogPath,
-    this.kazumiLogPath,
-    this.kazumiRepoUrl,
-  });
-
-  final String? e2eLogPath;
-  final String? kazumiLogPath;
-  final String? kazumiRepoUrl;
+  const _BootstrapApp();
 
   @override
   State<_BootstrapApp> createState() => _BootstrapAppState();
@@ -65,7 +41,6 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   }
 
   Future<void> _init() async {
-    // 首帧后立即隐藏 Windows 原生黑色标题栏，实现真正一体化无边框罗德岛窗口
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _configureFramelessWindow();
     });
@@ -94,7 +69,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     try {
       final win = WindowManager.instance.getCurrent();
       if (win != null) {
-        win.title = '私人高清动漫终端 · Rhodes Island Terminal';
+        win.title = 'ArkACG · 私人高清动漫终端';
         win.titleBarStyle = TitleBarStyle.hidden;
         win.isWindowControlButtonsVisible = false;
         win.minimumSize = const Size(980, 640).toNative();
@@ -112,7 +87,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: '私人高清动漫终端',
+      title: 'ArkACG',
       debugShowCheckedModeBanner: false,
       theme: RhodesPalette.buildLightTheme(),
       builder: (_, child) => HiddenWebViewOverlayHost(
@@ -131,42 +106,68 @@ class _BootstrapAppState extends State<_BootstrapApp> {
                 ),
               ),
             )
-          : _controller == null
-              ? const Scaffold(
-                  backgroundColor: RhodesPalette.bgCanvas,
-                  body: Center(
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        CircularProgressIndicator(
-                          color: RhodesPalette.accentCyan,
+          : AnimatedSwitcher(
+              duration: const Duration(milliseconds: 260),
+              child: _controller == null
+                  ? Scaffold(
+                      key: const ValueKey('splash'),
+                      backgroundColor: RhodesPalette.bgCanvas,
+                      body: Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Container(
+                              width: 68,
+                              height: 68,
+                              decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(18),
+                                boxShadow: const [
+                                  BoxShadow(
+                                    color: Color(0x2818C8C4),
+                                    blurRadius: 24,
+                                    offset: Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(18),
+                                child: Image.asset(
+                                  'assets/icons/app_icon.png',
+                                  width: 68,
+                                  height: 68,
+                                  cacheWidth: 136,
+                                  fit: BoxFit.cover,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 18),
+                            const SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.4,
+                                color: RhodesPalette.accentCyan,
+                              ),
+                            ),
+                            const SizedBox(height: 14),
+                            Text(
+                              'ARKACG // INITIALIZING HD TERMINAL',
+                              style: RhodesPalette.mono(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                letterSpacing: 1.8,
+                                color: RhodesPalette.textMuted,
+                              ),
+                            ),
+                          ],
                         ),
-                        SizedBox(height: 16),
-                        Text(
-                          'RHODES TERMINAL // SYNCING ANIME CATALOG...',
-                          style: TextStyle(
-                            fontFamily: 'Consolas',
-                            fontSize: 12,
-                            letterSpacing: 2,
-                            color: RhodesPalette.textMuted,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                )
-              : widget.kazumiLogPath != null
-                  ? V34KazumiLiveTestScreen(
-                      controller: _controller!,
-                      logFilePath: widget.kazumiLogPath!,
-                      repoIndexUrl: widget.kazumiRepoUrl,
+                      ),
                     )
-                  : widget.e2eLogPath != null
-                      ? V32LiveE2eScreen(
-                          controller: _controller!,
-                          logFilePath: widget.e2eLogPath!,
-                        )
-                      : MainShell(controller: _controller!),
+                  : MainShell(
+                      key: const ValueKey('shell'),
+                      controller: _controller!,
+                    ),
+            ),
     );
   }
 }

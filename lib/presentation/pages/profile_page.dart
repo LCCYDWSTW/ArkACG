@@ -409,10 +409,12 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                 child: profile.hasCustomAvatar
                                     ? Image.file(
                                         File(profile.avatarPath),
+                                        cacheWidth: 192,
                                         fit: BoxFit.cover,
                                       )
                                     : Image.asset(
                                         'assets/icons/app_icon.png',
+                                        cacheWidth: 192,
                                         fit: BoxFit.cover,
                                       ),
                               ),
@@ -1220,6 +1222,7 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
                                   ? m.posterUrl
                                   : m.bannerUrl,
                               cacheManager: widget.cacheManager,
+                              width: 74,
                               fit: BoxFit.cover,
                             ),
                           ),
@@ -1421,8 +1424,18 @@ class _BackdropThumbTileState extends State<_BackdropThumbTile> {
               fit: StackFit.expand,
               children: [
                 widget.isFile
-                    ? Image.file(File(widget.path), fit: BoxFit.cover)
-                    : Image.asset(widget.path, fit: BoxFit.cover),
+                    ? Image.file(
+                        File(widget.path),
+                        cacheWidth: 420,
+                        filterQuality: FilterQuality.medium,
+                        fit: BoxFit.cover,
+                      )
+                    : Image.asset(
+                        widget.path,
+                        cacheWidth: 420,
+                        filterQuality: FilterQuality.medium,
+                        fit: BoxFit.cover,
+                      ),
                 if (_hovered)
                   Container(
                     color: const Color(0x450F172A),

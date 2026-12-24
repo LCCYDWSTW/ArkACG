@@ -32,12 +32,32 @@ class ValidatedImageResult {
 /// 统一缓存下载 + 魔法字节校验 + 并发队列 + 失效通知工具（支持网络图缓存与本地自定义壁纸文件）
 class RhodesImageLoader {
   static const int _maxConcurrentDownloads = 6;
+  static const int _maxFileCacheEntries = 360;
+  static const int _maxDimCacheEntries = 180;
   static const String _browserUserAgent =
       'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
   static final Map<String, Future<File?>> _inFlight = {};
-  static final Map<String, File> _fileCache = {};
-  static final Map<String, ValidatedImageResult> _dimCache = {};
+  static final LinkedHashMap<String, File> _fileCache =
+      LinkedHashMap<String, File>();
+  static final LinkedHashMap<String, ValidatedImageResult> _dimCache =
+      LinkedHashMap<String, ValidatedImageResult>();
+
+  static void _putFileCache(String key, File file) {
+    _fileCache.remove(key);
+    _fileCache[key] = file;
+    while (_fileCache.length > _maxFileCacheEntries) {
+      _fileCache.remove(_fileCache.keys.first);
+    }
+  }
+
+  static void _putDimCache(String key, ValidatedImageResult value) {
+    _dimCache.remove(key);
+    _dimCache[key] = value;
+    while (_dimCache.length > _maxDimCacheEntries) {
+      _dimCache.remove(_dimCache.keys.first);
+    }
+  }
 
   static final Queue<Completer<void>> _waitQueue = Queue<Completer<void>>();
   static int _activeDownloads = 0;
@@ -182,7 +202,7 @@ class RhodesImageLoader {
       if (!forceRefresh && cached.existsSync()) {
         final valid = await _hasValidFileHeader(cached);
         if (valid) {
-          _fileCache[normalized] = cached;
+          _putFileCache(normalized, cached);
           return cached;
         }
         try {
@@ -202,7 +222,7 @@ class RhodesImageLoader {
     }
 
     if (targetFile != null && targetFile.existsSync()) {
-      _fileCache[normalized] = targetFile;
+      _putFileCache(normalized, targetFile);
       return targetFile;
     }
     return null;
@@ -259,7 +279,7 @@ class RhodesImageLoader {
       );
       desc.dispose();
       buffer.dispose();
-      _dimCache[normalized] = res;
+      _putDimCache(normalized, res);
       return res;
     } catch (_) {
       return null;
@@ -310,13 +330,10 @@ class RhodesImageLoader {
     final headers = buildRequestHeaders(url);
 
     for (int attempt = 0; attempt <= backoffs.length; attempt++) {
-      final client = ProxyHttpClient.createClient(
-        connectionTimeout: const Duration(seconds: 12),
-      );
       File? partFile;
       try {
         await cacheManager.ensureSubDirs();
-        final resp = await client
+        final resp = await ProxyHttpClient.sharedClient
             .get(Uri.parse(url), headers: headers)
             .timeout(const Duration(seconds: 16));
         if (resp.statusCode == 200 &&
@@ -338,16 +355,11 @@ class RhodesImageLoader {
         if (kDebugMode) {
           debugPrint('[RhodesImageLoader] download error ($url): $e\n$st');
         }
-        if (kDebugMode) {
-          debugPrint('[RhodesImageLoader] download error ($url): $e\n$st');
-        }
         if (partFile != null && partFile.existsSync()) {
           try {
             await partFile.delete();
           } catch (_) {}
         }
-      } finally {
-        client.close();
       }
 
       if (attempt < backoffs.length) {
@@ -369,7 +381,7 @@ class RhodesCachedImage extends StatefulWidget {
     this.width,
     this.height,
     this.fallbackColor = const Color(0xFF151E2E),
-    this.cacheWidth = 720,
+    this.cacheWidth,
   });
 
   final String url;
@@ -498,8 +510,19 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
     );
   }
 
+  int _effectiveDecodeWidth(BuildContext context) {
+    if (widget.cacheWidth != null) return widget.cacheWidth!;
+    final w = widget.width;
+    if (w != null && w.isFinite && w > 0) {
+      final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.5);
+      return (w * dpr * 1.35).round().clamp(96, 960);
+    }
+    return 640;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final decodeWidth = _effectiveDecodeWidth(context);
     final local = _localFile;
     if (local != null && local.existsSync()) {
       return Image.file(
@@ -508,7 +531,7 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
         height: widget.height,
         fit: widget.fit,
         alignment: widget.alignment,
-        cacheWidth: widget.cacheWidth,
+        cacheWidth: decodeWidth,
         filterQuality: FilterQuality.medium,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) {
@@ -527,7 +550,7 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
         height: widget.height,
         fit: widget.fit,
         alignment: widget.alignment,
-        cacheWidth: widget.cacheWidth,
+        cacheWidth: decodeWidth,
         filterQuality: FilterQuality.medium,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => ColoredBox(color: widget.fallbackColor),

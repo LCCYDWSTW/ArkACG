@@ -1,12 +1,10 @@
-import 'dart:math' as math;
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/rhodes_theme.dart';
 import '../../core/cache/temp_cache_manager.dart';
-import '../../core/network/cached_image_provider.dart';
 import '../../core/services/bangumi_service.dart';
 import '../../domain/models/anime_models.dart';
+import '../widgets/anime_grid_card.dart';
 
 /// SECTION 2: V3.8 更新表 — 全历史季度选择器（2010年至今）+ 全部/周一～周日 + 仅日番/全部开关 + 5/6/7/8 列密度切换
 class ScheduleSection extends StatefulWidget {
@@ -50,12 +48,6 @@ class _ScheduleSectionState extends State<ScheduleSection> {
     (5, '周五'),
     (6, '周六'),
     (0, '周日'),
-  ];
-  static const _densityOptions = [
-    (5, '大'),
-    (6, '中'),
-    (7, '小'),
-    (8, '紧凑'),
   ];
 
   AnimeSeasonQuarter? _selectedQuarter; // null = 当季新番
@@ -647,72 +639,16 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                       ),
                       const SizedBox(width: 8),
 
-                      // V3.6.2 排版密度选择器：大(5列) / 中(6列) / 小(7列) / 紧凑(8列)
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFEDF2F7),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: const Color(0xFFE2E8F0),
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: _densityOptions.map((opt) {
-                            final colsVal = opt.$1;
-                            final active = widget.preferredColumns == colsVal;
-                            return Tooltip(
-                              message: '${opt.$2}尺寸 · 每行 $colsVal 列',
-                              child: MouseRegion(
-                                cursor: SystemMouseCursors.click,
-                                child: GestureDetector(
-                                  onTap: () => widget.onChangeColumns(colsVal),
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 160),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 10,
-                                      vertical: 4.5,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color: active
-                                          ? RhodesPalette.accentCyan
-                                          : Colors.transparent,
-                                      borderRadius: BorderRadius.circular(999),
-                                      boxShadow: active
-                                          ? const [
-                                              BoxShadow(
-                                                color: Color(0x2618C8C4),
-                                                blurRadius: 6,
-                                                offset: Offset(0, 2),
-                                              ),
-                                            ]
-                                          : null,
-                                    ),
-                                    child: Text(
-                                      '${opt.$2} $colsVal',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: active
-                                            ? FontWeight.w700
-                                            : FontWeight.w600,
-                                        color: active
-                                            ? Colors.white
-                                            : RhodesPalette.textSecondary,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
+                      // 复用统一排版密度选择器：大(5列) / 中(6列) / 小(7列) / 紧凑(8列)
+                      GridDensitySelector(
+                        preferredColumns: widget.preferredColumns,
+                        onChangeColumns: widget.onChangeColumns,
                       ),
                     ],
                   ),
                 ),
 
-                // Responsive 5/6/7/8-Column Poster Grid with Generous Breathing Space
+                // Responsive 5/6/7/8-Column Poster Grid (Unified Component)
                 Padding(
                   padding: const EdgeInsets.all(22),
                   child: _loadingSeason
@@ -739,49 +675,17 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                 ),
                               ),
                             )
-                          : LayoutBuilder(
-                              builder: (context, constraints) {
-                                const crossSpacing = 22.0; // 20–24px
-                                const mainSpacing = 26.0; // 24–28px
-
-                                // 桌面宽屏严格按用户选择的 5/6/7/8 列排布，小窗优雅降级防挤压
-                                final maxFitCols = math.max(
-                                  2,
-                                  ((constraints.maxWidth + crossSpacing) /
-                                          (140.0 + crossSpacing))
-                                      .floor(),
-                                );
-                                final cols = math.min(
-                                  widget.preferredColumns.clamp(5, 8),
-                                  maxFitCols,
-                                );
-                                final cardW = (constraints.maxWidth -
-                                        (cols - 1) * crossSpacing) /
-                                    cols;
-                                final isDense = cols >= 7;
-                                final displayCount =
-                                    _selectedDay == -1 ? 48 : 24;
-
-                                return Wrap(
-                                  spacing: crossSpacing,
-                                  runSpacing: mainSpacing,
-                                  children: items.take(displayCount).map((item) {
-                                    return SizedBox(
-                                      width: cardW,
-                                      child: _SchedulePosterCard(
-                                        item: item,
-                                        cacheManager: widget.cacheManager,
-                                        seamlessFade:
-                                            widget.seamlessFadeCardEnabled,
-                                        fadeHeightRatio:
-                                            widget.seamlessFadeHeightRatio,
-                                        isDense: isDense,
-                                        onTap: () => widget.onOpenPlayer(item),
-                                      ),
-                                    );
-                                  }).toList(),
-                                );
-                              },
+                          : ResponsiveAnimePosterGrid(
+                              items: items
+                                  .take(_selectedDay == -1 ? 48 : 24)
+                                  .toList(),
+                              cacheManager: widget.cacheManager,
+                              preferredColumns: widget.preferredColumns,
+                              seamlessFadeCardEnabled:
+                                  widget.seamlessFadeCardEnabled,
+                              seamlessFadeHeightRatio:
+                                  widget.seamlessFadeHeightRatio,
+                              onTapItem: widget.onOpenPlayer,
                             ),
                 ),
               ],
@@ -822,391 +726,4 @@ class _ScheduleSectionState extends State<ScheduleSection> {
 class _QuarterPickResult {
   const _QuarterPickResult(this.quarter);
   final AnimeSeasonQuarter? quarter;
-}
-
-class _SchedulePosterCard extends StatefulWidget {
-  const _SchedulePosterCard({
-    required this.item,
-    required this.cacheManager,
-    required this.seamlessFade,
-    required this.fadeHeightRatio,
-    required this.isDense,
-    required this.onTap,
-  });
-
-  final AnimeShowcaseItem item;
-  final TempCacheManager cacheManager;
-  final bool seamlessFade;
-  final double fadeHeightRatio;
-  final bool isDense;
-  final VoidCallback onTap;
-
-  @override
-  State<_SchedulePosterCard> createState() => _SchedulePosterCardState();
-}
-
-class _SchedulePosterCardState extends State<_SchedulePosterCard> {
-  bool _hovered = false;
-
-  @override
-  Widget build(BuildContext context) {
-    final work = widget.item.work;
-    if (widget.seamlessFade) {
-      return _buildSeamlessFadeCard(work);
-    }
-    return _buildStandardSeparatedCard(work);
-  }
-
-  /// 实验性功能 #2：「羽化融合卡片（Seamless Fade Card）」
-  /// - 纯白圆角统一实体卡片 (radius 16 + 极细 1px 描边 + 柔和多层阴影 + 悬浮上浮 4px)
-  /// - 上方 ~76% 封面铺满顶部与左右，底部 10%–35%（默认 22%）叠加多段纯白羽化渐变，像水彩般自然消融进底部纯白信息区
-  Widget _buildSeamlessFadeCard(Work work) {
-    final titleFontSize = widget.isDense ? 13.0 : 14.0;
-    final metaFontSize = widget.isDense ? 10.5 : 11.5;
-    final badgeText = work.airTime.trim().isNotEmpty
-        ? work.airTime.trim()
-        : '全${work.totalEpisodes}集';
-    final hasScore = work.score.trim().isNotEmpty &&
-        work.score.trim() != '0' &&
-        work.score.trim() != '0.0';
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          transform: Matrix4.translationValues(0, _hovered ? -4.0 : 0.0, 0),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: _hovered
-                  ? RhodesPalette.accentCyan.withValues(alpha: 0.42)
-                  : const Color(0x0F0F172A), // rgba(15,23,42,0.06)
-              width: 1.0,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: _hovered
-                    ? const Color(0x220F172A)
-                    : const Color(0x100F172A),
-                blurRadius: _hovered ? 26 : 16,
-                offset: Offset(0, _hovered ? 12 : 6),
-              ),
-              BoxShadow(
-                color: _hovered
-                    ? const Color(0x1218C8C4)
-                    : const Color(0x080F172A),
-                blurRadius: _hovered ? 10 : 4,
-                offset: const Offset(0, 2),
-              ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(15),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                // 上方封面区（约占整体 76% 高度）
-                AspectRatio(
-                  aspectRatio: 0.74,
-                  child: LayoutBuilder(
-                    builder: (_, box) {
-                      final fadeH = (box.maxHeight *
-                              widget.fadeHeightRatio.clamp(0.10, 0.35))
-                          .clamp(24.0, box.maxHeight * 0.45);
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          RhodesCachedImage(
-                            url: work.hasPoster
-                                ? work.posterUrl
-                                : work.bannerUrl,
-                            cacheManager: widget.cacheManager,
-                            width: double.infinity,
-                            height: double.infinity,
-                            fit: BoxFit.cover,
-                            alignment: const Alignment(0, -0.15),
-                          ),
-
-                          // 左上角极简半透明更新日期/集数小角标
-                          Positioned(
-                            top: 9,
-                            left: 9,
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 8,
-                                vertical: 2.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: const Color(0x9E0F172A),
-                                borderRadius: BorderRadius.circular(999),
-                              ),
-                              child: Text(
-                                badgeText,
-                                style: RhodesPalette.mono(
-                                  fontSize: 9.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                          ),
-
-                          // 核心衔接：多段纵向羽化渐变遮罩，自然消融进底部纯白区
-                          Positioned(
-                            left: 0,
-                            right: 0,
-                            bottom: -1,
-                            height: fadeH + 1,
-                            child: IgnorePointer(
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  gradient: LinearGradient(
-                                    begin: Alignment.topCenter,
-                                    end: Alignment.bottomCenter,
-                                    colors: const [
-                                      Color.fromRGBO(255, 255, 255, 0.0),
-                                      Color.fromRGBO(255, 255, 255, 0.45),
-                                      Color.fromRGBO(255, 255, 255, 0.92),
-                                      Color.fromRGBO(255, 255, 255, 1.0),
-                                    ],
-                                    stops: const [0.0, 0.42, 0.80, 1.0],
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      );
-                    },
-                  ),
-                ),
-
-                // 下方纯白文字信息区（约占 24% 高度）
-                Container(
-                  color: Colors.white,
-                  padding: EdgeInsets.fromLTRB(
-                    widget.isDense ? 10 : 12,
-                    4,
-                    widget.isDense ? 10 : 12,
-                    widget.isDense ? 10 : 12,
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SizedBox(
-                        height: titleFontSize * 1.38 * 2,
-                        child: Text(
-                          work.title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: titleFontSize,
-                            fontWeight: FontWeight.w700,
-                            height: 1.35,
-                            color: _hovered
-                                ? RhodesPalette.accentCyanDark
-                                : const Color(0xFF1E293B),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 6),
-                      Row(
-                        children: [
-                          if (hasScore) ...[
-                            Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 6,
-                                vertical: 1.5,
-                              ),
-                              decoration: BoxDecoration(
-                                color: RhodesPalette.accentCyan
-                                    .withValues(alpha: 0.12),
-                                borderRadius: BorderRadius.circular(5),
-                              ),
-                              child: Text(
-                                '★ ${work.score}',
-                                style: RhodesPalette.mono(
-                                  fontSize: metaFontSize - 0.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.accentCyanDark,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 6),
-                          ],
-                          Expanded(
-                            child: Text(
-                              '全${work.totalEpisodes}集',
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: metaFontSize,
-                                fontWeight: FontWeight.w500,
-                                color: RhodesPalette.textMuted,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  /// 标准分离式番剧卡片（关闭实验室 #2 开关时回退）
-  Widget _buildStandardSeparatedCard(Work work) {
-    final titleFontSize = widget.isDense ? 12.5 : 13.5;
-    final subFontSize = widget.isDense ? 10.5 : 11.0;
-
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              transform: Matrix4.translationValues(0, _hovered ? -5.0 : 0.0, 0),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: _hovered
-                      ? RhodesPalette.accentCyan.withValues(alpha: 0.75)
-                      : Colors.white.withValues(alpha: 0.88),
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: _hovered
-                        ? const Color(0x2E1C242B)
-                        : const Color(0x161C242B),
-                    blurRadius: _hovered ? 24 : 12,
-                    offset: Offset(0, _hovered ? 12 : 6),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(13.5),
-                child: AspectRatio(
-                  aspectRatio: 3 / 4,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      RhodesCachedImage(
-                        url: work.hasPoster ? work.posterUrl : work.bannerUrl,
-                        cacheManager: widget.cacheManager,
-                        width: double.infinity,
-                        height: double.infinity,
-                        fit: BoxFit.cover,
-                        alignment: const Alignment(0, -0.15),
-                      ),
-                      Positioned(
-                        top: 9,
-                        left: 9,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: const Color(0xBF1C242B),
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            work.airTime,
-                            style: RhodesPalette.mono(
-                              fontSize: 9.5,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                      Positioned(
-                        left: 9,
-                        bottom: 9,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 2.5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan,
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                          child: Text(
-                            '全 ${work.totalEpisodes} 集',
-                            style: const TextStyle(
-                              fontSize: 9.5,
-                              fontWeight: FontWeight.w600,
-                              color: Colors.white,
-                            ),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    work.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: titleFontSize,
-                      fontWeight: FontWeight.w700,
-                      color: _hovered
-                          ? RhodesPalette.accentCyan
-                          : RhodesPalette.textMain,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  '★ ${work.score}',
-                  style: RhodesPalette.mono(
-                    fontSize: subFontSize,
-                    fontWeight: FontWeight.w700,
-                    color: RhodesPalette.accentGold,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 2),
-            Text(
-              work.originalTitle.isNotEmpty
-                  ? work.originalTitle
-                  : work.description,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: subFontSize,
-                color: RhodesPalette.textMuted,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
 }

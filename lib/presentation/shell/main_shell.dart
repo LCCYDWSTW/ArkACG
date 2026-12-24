@@ -239,6 +239,16 @@ class _MainShellState extends State<MainShell> {
       return KeyEventResult.ignored;
     }
 
+    final isCtrl = HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed;
+    if (_modalAnime == null &&
+        isCtrl &&
+        (event.logicalKey == LogicalKeyboardKey.keyK ||
+            event.logicalKey == LogicalKeyboardKey.keyF)) {
+      _openSubPage('search');
+      return KeyEventResult.handled;
+    }
+
     if (_modalAnime == null &&
         !_showMeDrawer &&
         _activePage == 'feed' &&
@@ -310,112 +320,131 @@ class _MainShellState extends State<MainShell> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // ==================== MAIN ACTIVE VIEW (FEED / CATEGORY / SEARCH / PROFILE) ====================
-                if (_activePage == 'category')
-                  CategoryPage(
-                    controller: ctrl,
-                    onOpenPlayer: (item) => _openPlayerModal(item),
-                  )
-                else if (_activePage == 'search')
-                  SearchPage(
-                    controller: ctrl,
-                    initialQuery: _pendingSearchQuery,
-                    onBack: () => setState(() {
-                      _activePage =
-                          _previousPage == 'search' ? 'feed' : _previousPage;
-                    }),
-                    onGoCategory: () => _openSubPage('category'),
-                    onOpenPlayer: (item) => _openPlayerModal(item),
-                  )
-                else if (_activePage == 'profile')
-                  ProfileHomePage(
-                    controller: ctrl,
-                    onBackHome: () => _scrollToSection('home'),
-                    onOpenPlayer: (item, {overrideVideoPath}) =>
-                        _openPlayerModal(
-                      item,
-                      overrideVideoPath: overrideVideoPath,
-                    ),
-                    onOpenSystemConsole: () =>
-                        setState(() => _showMeDrawer = true),
-                    onShowToast: _showToast,
-                  )
-                else
-                  SingleChildScrollView(
-                    controller: _scrollController,
-                    padding: const EdgeInsets.only(bottom: 64),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        // SECTION 1: V3.6.1 极简高定首页 Hero（全幅氛围模糊背景自然延伸至半透明顶栏背后）
-                        KeyedSubtree(
-                          key: _homeKey,
-                          child: HeroSection(
-                            featuredItems: ctrl.featuredItems,
-                            heroIndex: _heroIndex,
-                            cacheManager: ctrl.cacheManager,
-                            isLoading: ctrl.isLoadingCatalog,
-                            sourceStatus: ctrl.catalogSourceStatus,
-                            topInset: 58,
-                            ambientBlurEnabled:
-                                ctrl.settings.heroAmbientBlurEnabled,
-                            ambientBlurSigma:
-                                ctrl.settings.heroAmbientBlurSigma,
-                            ambientOpacity: ctrl.settings.heroAmbientOpacity,
-                            onPrevHero: _prevHero,
-                            onNextHero: _nextHero,
-                            onOpenPlayer: (item) => _openPlayerModal(item),
-                            onRefreshCatalog: () => ctrl.refreshRemoteCatalog(),
-                          ),
-                        ),
-
-                        // SECTION 2: V3.8 更新表（全历史季度选择器 + 全部/周一～周日 + 仅日番/全部开关 + 5/6/7/8 列密度切换）
-                        KeyedSubtree(
-                          key: _scheduleKey,
-                          child: ScheduleSection(
-                            calendarItems: ctrl.calendarItems,
-                            calendarItemsAll: ctrl.calendarItemsAll,
-                            cacheManager: ctrl.cacheManager,
-                            preferredColumns: ctrl.settings.scheduleColumns,
-                            seamlessFadeCardEnabled:
-                                ctrl.settings.seamlessFadeCardEnabled,
-                            seamlessFadeHeightRatio:
-                                ctrl.settings.seamlessFadeHeightRatio,
-                            onChangeColumns: (cols) => unawaited(
-                              ctrl.updateScheduleAndCardLabSettings(
-                                scheduleColumns: cols,
-                                persist: true,
-                              ),
-                            ),
-                            onLoadSeason: (quarter, {required onlyJapanese}) =>
-                                ctrl.loadSeasonSchedule(
-                              quarter,
-                              onlyJapanese: onlyJapanese,
-                            ),
-                            onOpenPlayer: (item) => _openPlayerModal(item),
-                          ),
-                        ),
-
-                        // SECTION 3: V3.8 排行（纯正日番榜单 + 过去季度选择器 + 层叠/平铺无限循环画廊）
-                        KeyedSubtree(
-                          key: _rankingKey,
-                          child: RankingSection(
-                            seasonItems: ctrl.rankingForTab('season'),
-                            pastItems: ctrl.rankingForTab('past'),
-                            allItems: ctrl.rankingForTab('all'),
-                            movieItems: ctrl.rankingForTab('movie'),
-                            selectedPastQuarter: ctrl.selectedPastQuarter,
-                            isLoadingPastQuarter: ctrl.isLoadingPastQuarter,
-                            onSelectPastQuarter: (q) =>
-                                ctrl.loadPastQuarterRanking(q),
-                            galleryStyle: ctrl.settings.rankingGalleryStyle,
-                            cacheManager: ctrl.cacheManager,
-                            onOpenPlayer: (item) => _openPlayerModal(item),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+                // ==================== MAIN ACTIVE VIEW (丝滑 220ms 淡入切换) ====================
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 220),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: _activePage == 'category'
+                      ? CategoryPage(
+                          key: const ValueKey('page_category'),
+                          controller: ctrl,
+                          onOpenPlayer: (item) => _openPlayerModal(item),
+                        )
+                      : _activePage == 'search'
+                          ? SearchPage(
+                              key: const ValueKey('page_search'),
+                              controller: ctrl,
+                              initialQuery: _pendingSearchQuery,
+                              onBack: () => setState(() {
+                                _activePage = _previousPage == 'search'
+                                    ? 'feed'
+                                    : _previousPage;
+                              }),
+                              onGoCategory: () => _openSubPage('category'),
+                              onOpenPlayer: (item) => _openPlayerModal(item),
+                            )
+                          : _activePage == 'profile'
+                              ? ProfileHomePage(
+                                  key: const ValueKey('page_profile'),
+                                  controller: ctrl,
+                                  onBackHome: () => _scrollToSection('home'),
+                                  onOpenPlayer: (item, {overrideVideoPath}) =>
+                                      _openPlayerModal(
+                                    item,
+                                    overrideVideoPath: overrideVideoPath,
+                                  ),
+                                  onOpenSystemConsole: () =>
+                                      setState(() => _showMeDrawer = true),
+                                  onShowToast: _showToast,
+                                )
+                              : SingleChildScrollView(
+                                  key: const ValueKey('page_feed'),
+                                  controller: _scrollController,
+                                  padding: const EdgeInsets.only(bottom: 64),
+                                  child: Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.stretch,
+                                    children: [
+                                      KeyedSubtree(
+                                        key: _homeKey,
+                                        child: HeroSection(
+                                          featuredItems: ctrl.featuredItems,
+                                          heroIndex: _heroIndex,
+                                          cacheManager: ctrl.cacheManager,
+                                          isLoading: ctrl.isLoadingCatalog,
+                                          sourceStatus:
+                                              ctrl.catalogSourceStatus,
+                                          topInset: 58,
+                                          ambientBlurEnabled: ctrl.settings
+                                              .heroAmbientBlurEnabled,
+                                          ambientBlurSigma: ctrl.settings
+                                              .heroAmbientBlurSigma,
+                                          ambientOpacity:
+                                              ctrl.settings.heroAmbientOpacity,
+                                          onPrevHero: _prevHero,
+                                          onNextHero: _nextHero,
+                                          onOpenPlayer: (item) =>
+                                              _openPlayerModal(item),
+                                          onRefreshCatalog: () =>
+                                              ctrl.refreshRemoteCatalog(),
+                                        ),
+                                      ),
+                                      KeyedSubtree(
+                                        key: _scheduleKey,
+                                        child: ScheduleSection(
+                                          calendarItems: ctrl.calendarItems,
+                                          calendarItemsAll:
+                                              ctrl.calendarItemsAll,
+                                          cacheManager: ctrl.cacheManager,
+                                          preferredColumns:
+                                              ctrl.settings.scheduleColumns,
+                                          seamlessFadeCardEnabled: ctrl.settings
+                                              .seamlessFadeCardEnabled,
+                                          seamlessFadeHeightRatio: ctrl.settings
+                                              .seamlessFadeHeightRatio,
+                                          onChangeColumns: (cols) => unawaited(
+                                            ctrl.updateScheduleAndCardLabSettings(
+                                              scheduleColumns: cols,
+                                              persist: true,
+                                            ),
+                                          ),
+                                          onLoadSeason: (quarter,
+                                                  {required onlyJapanese}) =>
+                                              ctrl.loadSeasonSchedule(
+                                            quarter,
+                                            onlyJapanese: onlyJapanese,
+                                          ),
+                                          onOpenPlayer: (item) =>
+                                              _openPlayerModal(item),
+                                        ),
+                                      ),
+                                      KeyedSubtree(
+                                        key: _rankingKey,
+                                        child: RankingSection(
+                                          seasonItems:
+                                              ctrl.rankingForTab('season'),
+                                          pastItems: ctrl.rankingForTab('past'),
+                                          allItems: ctrl.rankingForTab('all'),
+                                          movieItems:
+                                              ctrl.rankingForTab('movie'),
+                                          selectedPastQuarter:
+                                              ctrl.selectedPastQuarter,
+                                          isLoadingPastQuarter:
+                                              ctrl.isLoadingPastQuarter,
+                                          onSelectPastQuarter: (q) =>
+                                              ctrl.loadPastQuarterRanking(q),
+                                          galleryStyle: ctrl.settings
+                                              .rankingGalleryStyle,
+                                          cacheManager: ctrl.cacheManager,
+                                          onOpenPlayer: (item) =>
+                                              _openPlayerModal(item),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                ),
 
                 // ==================== FIXED COMPACT 58PX TOP NAV BAR (V4.0 居中搜索栏 + 分类导航) ====================
                 Positioned(
@@ -450,35 +479,67 @@ class _MainShellState extends State<MainShell> {
 
                           return Row(
                             children: [
-                              // 1. 最左侧吉祥物预留位 (56px, 可拖动窗口)
+                              // 1. 最左侧 ArkACG 吉祥物徽标位 (点击回到首页首屏，按住亦可拖动窗口)
                               DragToMoveArea(
                                 child: Tooltip(
-                                  message: '吉祥物预留位（按住可拖动窗口）',
+                                  message: 'ArkACG · 点击返回首屏',
                                   child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
                                     onEnter: (_) =>
                                         setState(() => _mascotHovered = true),
                                     onExit: (_) =>
                                         setState(() => _mascotHovered = false),
-                                    child: AnimatedContainer(
-                                      duration:
-                                          const Duration(milliseconds: 180),
-                                      width: 56,
-                                      height: 36,
-                                      decoration: BoxDecoration(
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: _mascotHovered
-                                              ? RhodesPalette.textPlaceholder
-                                                  .withValues(alpha: 0.5)
-                                              : Colors.transparent,
+                                    child: GestureDetector(
+                                      onTap: () => _scrollToSection('home'),
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 180),
+                                        width: 44,
+                                        height: 36,
+                                        alignment: Alignment.center,
+                                        child: AnimatedScale(
+                                          scale: _mascotHovered ? 1.07 : 1.0,
+                                          duration:
+                                              const Duration(milliseconds: 160),
+                                          child: Container(
+                                            width: 32,
+                                            height: 32,
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
+                                              border: Border.all(
+                                                color: _mascotHovered
+                                                    ? RhodesPalette.accentCyan
+                                                    : Colors.white,
+                                                width: 1.3,
+                                              ),
+                                              boxShadow: const [
+                                                BoxShadow(
+                                                  color: Color(0x141C242B),
+                                                  blurRadius: 8,
+                                                  offset: Offset(0, 2),
+                                                ),
+                                              ],
+                                            ),
+                                            child: ClipRRect(
+                                              borderRadius:
+                                                  BorderRadius.circular(8.8),
+                                              child: Image.asset(
+                                                'assets/icons/app_icon.png',
+                                                width: 32,
+                                                height: 32,
+                                                cacheWidth: 72,
+                                                fit: BoxFit.cover,
+                                              ),
+                                            ),
+                                          ),
                                         ),
                                       ),
                                     ),
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 6),
+                              const SizedBox(width: 8),
 
                               // 2. 主导航胶囊：首页 | 更新表 | 排行 | 分类
                               _TopNavPill(
@@ -570,6 +631,25 @@ class _MainShellState extends State<MainShell> {
                                                 fontSize: 13,
                                                 color: RhodesPalette
                                                     .textPlaceholder,
+                                              ),
+                                            ),
+                                          ),
+                                          Container(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 6,
+                                              vertical: 2,
+                                            ),
+                                            decoration: BoxDecoration(
+                                              color: const Color(0xFFF1F5F9),
+                                              borderRadius:
+                                                  BorderRadius.circular(6),
+                                            ),
+                                            child: Text(
+                                              'Ctrl K',
+                                              style: RhodesPalette.mono(
+                                                fontSize: 9.5,
+                                                fontWeight: FontWeight.w700,
+                                                color: RhodesPalette.textMuted,
                                               ),
                                             ),
                                           ),
@@ -709,6 +789,7 @@ class _MainShellState extends State<MainShell> {
                                                 File(profile.avatarPath),
                                                 width: 34,
                                                 height: 34,
+                                                cacheWidth: 80,
                                                 fit: BoxFit.cover,
                                               ),
                                             )

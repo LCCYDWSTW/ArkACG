@@ -21,23 +21,74 @@ class NetworkProxyConfig {
 class ProxyHttpClient {
   static String? _cachedSystemProxy;
   static NetworkProxyConfig _activeConfig = const NetworkProxyConfig();
+  static DateTime? _lastSystemProxyCheckAt;
+  static Future<void>? _refreshInFlight;
+  static http.Client? _sharedPooledClient;
+
+  static const Duration _systemProxyCacheTtl = Duration(seconds: 15);
 
   static NetworkProxyConfig get activeConfig => _activeConfig;
   static String? get detectedSystemProxy => _cachedSystemProxy;
 
+  /// 全局连接池复用的 Keep-Alive HTTP 客户端（代理配置变更时自动平滑重建，避免每次请求重复握手）
+  static http.Client get sharedClient {
+    return _sharedPooledClient ??= _buildPooledClient();
+  }
+
+  static http.Client _buildPooledClient() {
+    final raw = createDartHttpClient(
+      connectionTimeout: const Duration(seconds: 12),
+    )
+      ..idleTimeout = const Duration(seconds: 25)
+      ..maxConnectionsPerHost = 8;
+    return IOClient(raw);
+  }
+
+  static void _resetSharedClient() {
+    final old = _sharedPooledClient;
+    _sharedPooledClient = null;
+    if (old != null) {
+      // 延迟释放旧连接池，避免正在传输的并发流被中断
+      Future<void>.delayed(const Duration(seconds: 10), old.close);
+    }
+  }
+
   static Future<void> applyConfig(NetworkProxyConfig config) async {
+    final changed = config.mode != _activeConfig.mode ||
+        config.customProxyUrl != _activeConfig.customProxyUrl;
     _activeConfig = config;
     if (config.mode == 'system') {
       _cachedSystemProxy = await detectWindowsSystemProxy();
+      _lastSystemProxyCheckAt = DateTime.now();
     }
     HttpOverrides.global = _RhodesHttpOverrides();
+    if (changed) {
+      _resetSharedClient();
+    }
   }
 
-  /// 刷新 Windows 系统代理（在刷新番剧库或检索片源前自动调用，实时感知代理开关变化）
-  static Future<void> refreshSystemProxyIfNeeded() async {
-    if (_activeConfig.mode == 'system') {
-      _cachedSystemProxy = await detectWindowsSystemProxy();
+  /// 刷新 Windows 系统代理（内置 15s TTL 与并发合并，避免并发请求重复拉起多个 reg.exe 子进程）
+  static Future<void> refreshSystemProxyIfNeeded({bool force = false}) async {
+    if (_activeConfig.mode != 'system') return;
+    final now = DateTime.now();
+    if (!force &&
+        _lastSystemProxyCheckAt != null &&
+        now.difference(_lastSystemProxyCheckAt!) < _systemProxyCacheTtl) {
+      return;
     }
+    await (_refreshInFlight ??= () async {
+      try {
+        final next = await detectWindowsSystemProxy();
+        final proxyChanged = next != _cachedSystemProxy;
+        _cachedSystemProxy = next;
+        _lastSystemProxyCheckAt = DateTime.now();
+        if (proxyChanged) {
+          _resetSharedClient();
+        }
+      } finally {
+        _refreshInFlight = null;
+      }
+    }());
   }
 
   /// 获取当前生效的外网代理 URL（用于需要传给子进程如 TorrServer tracker 代理的场景）

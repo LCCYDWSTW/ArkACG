@@ -1998,4 +1998,44 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       );
     });
   });
+
+  group('V4.1 Slim WebP Assets & Pooled HTTP Client', () {
+    test('ProxyHttpClient reuses pooled sharedClient and rotates cleanly on proxy change', () async {
+      await ProxyHttpClient.applyConfig(
+        const NetworkProxyConfig(mode: 'direct'),
+      );
+      final c1 = ProxyHttpClient.sharedClient;
+      final c2 = ProxyHttpClient.sharedClient;
+      expect(identical(c1, c2), isTrue);
+
+      await ProxyHttpClient.applyConfig(
+        const NetworkProxyConfig(
+          mode: 'custom',
+          customProxyUrl: 'http://127.0.0.1:7890',
+        ),
+      );
+      final c3 = ProxyHttpClient.sharedClient;
+      expect(identical(c1, c3), isFalse);
+
+      // Reset to direct so subsequent tests stay offline-clean
+      await ProxyHttpClient.applyConfig(
+        const NetworkProxyConfig(mode: 'direct'),
+      );
+    });
+
+    test('bundled player_backdrops use optimized WebP format with valid RIFF/WEBP magic bytes', () {
+      final dir = Directory('assets/player_backdrops');
+      expect(dir.existsSync(), isTrue);
+      final files = dir
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.toLowerCase().endsWith('.webp'))
+          .toList();
+      expect(files.length, 5);
+      for (final f in files) {
+        final head = Uint8List.fromList(f.readAsBytesSync().take(16).toList());
+        expect(RhodesImageLoader.hasValidImageMagicBytes(head), isTrue);
+      }
+    });
+  });
 }

@@ -1,17 +1,53 @@
-# anime_client
+# ArkACG · 私人高清动漫桌面客户端
 
-A new Flutter project.
+> **小而美 · 零广告 · 原画直出 · 特效字幕**  
+> 基于 Flutter Desktop + `media_kit` (`libmpv`) 打造的本地原生动漫播放器，采用罗德岛冷调浅灰毛玻璃视觉美学。
 
-## Getting Started
+---
 
-This project is a starting point for a Flutter application.
+## 核心特性
 
-A few resources to get you started if this is your first Flutter project:
+- **原画硬解播放内核**：内嵌 `libmpv`，Windows 端默认导出 `NvOptimusEnablement = 1` 并优先调度独显 `D3D11VA` 硬件解码（异常自动安全回退），原生支持 `MKV / MP4`、`HEVC / AV1 / Hi10P` 与多音轨。
+- **独立特效字幕与繁转简**：完整保留 `[V4+ Styles]` 及 `{\pos\fad\fn...}` 等 ASS 特效标签，内置 OpenCC 词典实现一键保留特效繁转简与 `sub-delay` 时间轴微调。
+- **可插拔双轨片源架构（本体零硬编码站点）**：
+  - **在线纯净源**：兼容标准 Kazumi JSON 规则导入/订阅，通过离屏 WebView2 自动嗅探纯净视频流并销毁页面释放内存。
+  - **高清 BT 边下边播**：多源 RSS 聚合按 `InfoHash` 去重、顶级字幕组优先置顶，联动仅绑定 `127.0.0.1` 的受控 TorrServer 流式播放，支持 2–5 GB 临时缓存自动清理。
+  - **本地原画直读**：支持拖拽 `MKV / MP4` 与 `ASS / SRT` 即放即看。
+- **纯净日番番剧库与多维探索**：
+  - 直连 Bangumi 官方公开 API，内置「纯正日番精选过滤器」自动过滤非日番杂项与冷门低分条目。
+  - **首页 Hero**：动态氛围模糊背景 + 右侧满高高清海报。
+  - **更新表 & 排行**：支持 `2010` 年至今全历史季度回溯、3D 层叠 / 平铺无限循环画廊、`5 / 6 / 7 / 8 列` 密度切换与羽化融合卡片（Labs）。
+  - **分类 & 搜索**：题材多选交集、制作公司中英日别名智能映射、独立搜索页（`Ctrl + K` 秒开）。
+  - **播放页下滑详情**：并发展示 Bangumi 剧情简介、评分分布、角色与声优（CV）、制作阵容（Staff）及系列关联动画。
+- **独立持久化个人主页**：头像、横幅、昵称签名、断点续播与路线记忆、收藏双维度分组（按收藏时间 / 按放送季度）、无损截帧与随机起播加载封面图库全部独立存储在系统 `ApplicationSupportDirectory/ArkACG/`，重编译升级不丢数据。
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+---
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+## 快捷键一览
+
+| 快捷键 | 功能 |
+| :--- | :--- |
+| `Ctrl + K` / `Ctrl + F` | 全局直达独立搜索页 |
+| `Space` | 播放 / 暂停 |
+| `长按 →`（> 250ms） | `2.0x` 倍速播放，松开恢复原倍速 |
+| `短按 ← / →` | 快退 / 快进 `5 秒` |
+| `↑ / ↓` | 音量 `-5% / +5%` |
+| `P` 或 `]` | 跳过 OP / ED（`+85 秒`） |
+| `S` | MPV 无损纯净截帧（支持一键设为随机加载封面） |
+| `F` / 双击画面 | 进入 / 退出纯黑全屏影院模式 |
+| `Esc` | 收起浮层 → 退出全屏 → 返回上一页 |
+
+---
+
+## 本地开发与构建（Windows x64）
+
+```powershell
+# 1. 静态检查与单元测试
+flutter analyze
+flutter test
+
+# 2. 编译精简版 Windows x64 Release（自动处理中文路径映射、图标摇树优化与符号剥离）
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build_windows.ps1
+```
+
+编译产物位于 `build\windows\x64\runner\Release\anime_client.exe`。

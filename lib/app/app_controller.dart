@@ -12,7 +12,6 @@ import '../core/network/cached_image_provider.dart';
 import '../core/network/proxy_http_client.dart';
 import '../core/player/gpu_detector.dart';
 import '../core/player/mpv_player_service.dart';
-import '../core/services/anilist_service.dart';
 import '../core/services/bangumi_service.dart';
 import '../core/services/magnet_source_resolver.dart';
 import '../core/storage/user_data_store.dart';
@@ -34,7 +33,6 @@ class AppController extends ChangeNotifier {
     required this._gpuInfo,
     required this.mpvService,
     required this.bangumiService,
-    required this.anilistService,
     required this.torrServer,
     required this._settings,
     required this._dbItems,
@@ -49,7 +47,6 @@ class AppController extends ChangeNotifier {
   GpuEnvironmentInfo _gpuInfo;
   final MpvPlayerService mpvService;
   final BangumiService bangumiService;
-  final AniListService anilistService;
   final TorrServerManager torrServer;
 
   AppSettings _settings;
@@ -175,45 +172,53 @@ class AppController extends ChangeNotifier {
   }
 
   static Future<AppController> bootstrap() async {
-    final db = await AppDatabase.open();
-    final userDataStore = await UserDataStore.open();
+    // 1. 并发打开 SQLite 与独立用户数据底座，显著缩短冷启动耗时
+    final (db, userDataStore) = await (
+      AppDatabase.open(),
+      UserDataStore.open(),
+    ).wait;
     final settings = await db.loadSettings();
 
-    await ProxyHttpClient.applyConfig(
-      NetworkProxyConfig(
-        mode: settings.proxyMode,
-        customProxyUrl: settings.customProxyUrl,
+    final (_, cacheManager) = await (
+      ProxyHttpClient.applyConfig(
+        NetworkProxyConfig(
+          mode: settings.proxyMode,
+          customProxyUrl: settings.customProxyUrl,
+        ),
       ),
-    );
-
-    final cacheManager = await TempCacheManager.init(
-      limitGb: settings.cacheLimitGb,
-    );
+      TempCacheManager.init(limitGb: settings.cacheLimitGb),
+    ).wait;
     await cacheManager.cleanupOrphanedOnStartup();
 
     final bangumiService = BangumiService(
       cacheManager: cacheManager,
       baseUrl: settings.bangumiBaseUrl,
     );
-    final anilistService = AniListService(
-      cacheManager: cacheManager,
-      endpoint: settings.anilistEndpoint,
-    );
     final torrServer = TorrServerManager(cacheManager: cacheManager)
       ..setCustomBinaryPath(settings.torrServerCustomPath);
-    await torrServer.detectBinary();
 
     final mpvService = MpvPlayerService(
       cacheManager: cacheManager,
       gpuInfo: GpuEnvironmentInfo.unknown,
       hwdecMode: settings.hwdecMode,
     );
-    await mpvService.configureHardwareAndAss();
 
-    final dbItems = await db.loadShowcaseItems();
-    final stats = await cacheManager.inspectStats();
-    final slots = await db.loadPluginSlots();
-    final kazumiRules = await db.loadKazumiRules();
+    // 2. 并发执行硬件渲染初始化与数据库全表预载
+    final (
+      _,
+      _,
+      dbItems,
+      stats,
+      slots,
+      kazumiRules,
+    ) = await (
+      torrServer.detectBinary(),
+      mpvService.configureHardwareAndAss(),
+      db.loadShowcaseItems(),
+      cacheManager.inspectStats(),
+      db.loadPluginSlots(),
+      db.loadKazumiRules(),
+    ).wait;
 
     final ctrl = AppController._(
       db: db,
@@ -222,7 +227,6 @@ class AppController extends ChangeNotifier {
       gpuInfo: GpuEnvironmentInfo.unknown,
       mpvService: mpvService,
       bangumiService: bangumiService,
-      anilistService: anilistService,
       torrServer: torrServer,
       settings: settings,
       dbItems: dbItems,
@@ -1012,13 +1016,11 @@ class AppController extends ChangeNotifier {
   Future<void> updateSettings(AppSettings updated) async {
     final networkChanged = updated.proxyMode != _settings.proxyMode ||
         updated.customProxyUrl != _settings.customProxyUrl ||
-        updated.bangumiBaseUrl != _settings.bangumiBaseUrl ||
-        updated.anilistEndpoint != _settings.anilistEndpoint;
+        updated.bangumiBaseUrl != _settings.bangumiBaseUrl;
 
     _settings = updated;
     cacheManager.updateLimitGb(updated.cacheLimitGb);
     bangumiService.baseUrl = updated.bangumiBaseUrl;
-    anilistService.endpoint = updated.anilistEndpoint;
     torrServer.setCustomBinaryPath(updated.torrServerCustomPath);
 
     await ProxyHttpClient.applyConfig(

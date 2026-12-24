@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "dev.private.anime" "\0"
-            VALUE "FileDescription", "anime_client" "\0"
+            VALUE "CompanyName", "ArkACG Studio" "\0"
+            VALUE "FileDescription", "ArkACG Private HD Anime Client" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
-            VALUE "InternalName", "anime_client" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 dev.private.anime. All rights reserved." "\0"
+            VALUE "InternalName", "ArkACG" "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 ArkACG. All rights reserved." "\0"
             VALUE "OriginalFilename", "anime_client.exe" "\0"
-            VALUE "ProductName", "anime_client" "\0"
+            VALUE "ProductName", "ArkACG" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

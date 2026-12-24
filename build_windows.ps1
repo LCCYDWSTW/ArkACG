@@ -26,8 +26,16 @@ try {
       Remove-Item (Join-Path $mappedProject "build\windows") -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
+  $staleAssets = Join-Path $mappedProject "build\windows\x64\runner\Release\data\flutter_assets"
+  if (Test-Path $staleAssets) {
+    Remove-Item $staleAssets -Recurse -Force -ErrorAction SilentlyContinue
+  }
+  $staleRes = Join-Path $mappedProject "build\windows\x64\runner\anime_client.dir\Release\Runner.res"
+  if (Test-Path $staleRes) {
+    Remove-Item $staleRes -Force -ErrorAction SilentlyContinue
+  }
   flutter pub get
-  flutter build windows --release
+  flutter build windows --release --tree-shake-icons --split-debug-info=build\symbols
   if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
   }
@@ -37,6 +45,13 @@ try {
 }
 
 $releaseDir = Join-Path $projectDir "build\windows\x64\runner\Release"
+
+# 移除桌面端无用的 Web 播放器脚本资源（如 media_kit web hls.js），保持产物干净精简
+$unusedWebAssets = Join-Path $releaseDir "data\flutter_assets\packages\media_kit\assets\web"
+if (Test-Path $unusedWebAssets) {
+  Remove-Item $unusedWebAssets -Recurse -Force -ErrorAction SilentlyContinue
+}
+
 $tsSrc = Join-Path $projectDir "bin\TorrServer-windows-amd64.exe"
 if (Test-Path $tsSrc) {
   $tsDestDir = Join-Path $releaseDir "bin"
@@ -45,6 +60,10 @@ if (Test-Path $tsSrc) {
   Write-Host "Bundled TorrServer-windows-amd64.exe into Release\bin\"
 }
 
+$allFiles = Get-ChildItem $releaseDir -Recurse -File
+$totalMb = [math]::Round(($allFiles | Measure-Object Length -Sum).Sum / 1MB, 2)
+$coreMb = [math]::Round((($allFiles | Where-Object { $_.Name -ne "TorrServer-windows-amd64.exe" }) | Measure-Object Length -Sum).Sum / 1MB, 2)
+
 Write-Host ""
-Write-Host "Build complete! Output directory:"
+Write-Host "Build complete! Core App: $coreMb MB (Total with optional TorrServer: $totalMb MB)"
 Write-Host $releaseDir

@@ -53,11 +53,20 @@ app.*.map.json
 *.sqlite3
 cache/
 local_data/
+user_data/
+ArkACG/
+screenshots/
 *.env
 *secret*
 *cookie*
+*token*
+*hosts.yml*
 user_slots.local.json
 backup_*.json
+profile.json
+collections.json
+playback_history.json
+search_history.json
 
 # Local TorrServer binary & runtime API cache (do not commit binaries or local cache)
 bin/*.exe
