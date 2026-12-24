@@ -2038,4 +2038,239 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       }
     });
   });
+
+  group('V4.1.1 Regressions: Legacy Data Migration, Ma10p/10bit Batch & HTTP Pool Retry', () {
+    test('[VCB-Studio] Chainsaw Man [Ma10p_1080p] (28.90 GB) is recognized as full batch pack (not EP.10) with per-episode bitrate', () {
+      final vcbChainsaw = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] Chainsaw Man [Ma10p_1080p][x265_flac]',
+        link: 'magnet:?xt=urn:btih:c0a1b2c3d4e5f60718293a4b5c6d7e8f90123456',
+        sizeBytes: (28.90 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Nyaa RSS',
+        seeders: 45,
+      );
+
+      expect(vcbChainsaw.isBatchPack, isTrue);
+      expect(vcbChainsaw.episodeNumber, isNull); // 绝不能把 Ma10p 误判成 EP.10
+      expect(vcbChainsaw.matchesEpisode(1), isTrue);
+      expect(vcbChainsaw.matchesEpisode(12), isTrue);
+
+      final formatted = vcbChainsaw.formatSizeAndBitrate(
+        fallbackEpisodeCount: 12,
+      );
+      expect(formatted, contains('12集'));
+      expect(formatted, contains('MB/集'));
+      expect(formatted, contains('14.4 Mbps'));
+      expect(formatted, isNot(contains('172.4 Mbps')));
+
+      // 带 10-bit / Main10 / Hi10P / 60fps 的单集也绝不误判为 EP.10 或 EP.60
+      final ep01With10bit = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] Chainsaw Man - 01 [WebRip 1080p HEVC-10bit AAC 60fps][简繁内封].mkv',
+        link: 'magnet:?xt=urn:btih:1111222233334444555566667777888899990000',
+        sizeBytes: 680 * 1024 * 1024,
+        sourceSlotName: 'Mikan RSS',
+        seeders: 68,
+      );
+      expect(ep01With10bit.isBatchPack, isFalse);
+      expect(ep01With10bit.episodeNumber, 1);
+
+      final finNoSize = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] Chainsaw Man / 链锯人 10-bit 1080p HEVC BDRip [Fin]',
+        link: 'magnet:?xt=urn:btih:2222333344445555666677778888999900001111',
+        sizeBytes: 0,
+        sourceSlotName: 'DMHY RSS',
+        seeders: 22,
+      );
+      expect(finNoSize.isBatchPack, isTrue);
+      expect(finNoSize.episodeNumber, isNull);
+    });
+
+    test('pickRecommendedGroup falls back to #2 whitelist group when #1 lacks target episode or has 0 seeders', () {
+      // 场景 1：第 1 顺位喵萌奶茶屋仅有 EP.02，第 2 顺位 LoliHouse 有 EP.01
+      final nekoEp2Only = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 链锯人 - 02 [1080p][简日双语].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa111122223333444455556666777788889901',
+        sizeBytes: 620 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 90,
+      );
+      final loliEp1 = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 链锯人 - 01 [WebRip 1080p HEVC-10bit][简繁内封].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa111122223333444455556666777788889902',
+        sizeBytes: 640 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 52,
+      );
+
+      final pickedMissing = MagnetSourceResolver.pickRecommendedGroup(
+        [nekoEp2Only, loliEp1],
+        targetEpisode: 1,
+      );
+      expect(pickedMissing, isNotNull);
+      expect(pickedMissing!.subGroup, 'LoliHouse');
+
+      // 场景 2：第 1 顺位 VCB-Studio 虽然包含 EP.01 但为 0 做种死种，自动顺延到有活跃做种的桜都字幕组
+      final vcbDead = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 测试番 [01-12][Ma10p_1080p]',
+        link: 'magnet:?xt=urn:btih:aaaa111122223333444455556666777788889903',
+        sizeBytes: 12 * 1024 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 0,
+      );
+      final sakuraAlive = MagnetSourceResolver.analyzeCandidate(
+        title: '[桜都字幕组] 测试番 - 01 [1080p][简中].mkv',
+        link: 'magnet:?xt=urn:btih:aaaa111122223333444455556666777788889904',
+        sizeBytes: 580 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 38,
+      );
+
+      final pickedDeadFallback = MagnetSourceResolver.pickRecommendedGroup(
+        [vcbDead, sakuraAlive],
+        targetEpisode: 1,
+      );
+      expect(pickedDeadFallback, isNotNull);
+      expect(pickedDeadFallback!.subGroup, '桜都字幕组');
+    });
+
+    test('ProxyHttpClient.getWithRetry resets shared pool on broken socket and succeeds on retry', () async {
+      await ProxyHttpClient.applyConfig(
+        const NetworkProxyConfig(mode: 'direct'),
+      );
+      final rawServer = await ServerSocket.bind(
+        InternetAddress.loopbackIPv4,
+        0,
+      );
+      int connections = 0;
+      rawServer.listen((socket) async {
+        connections++;
+        if (connections == 1) {
+          // 模拟半开/被代理强行掐断的僵死连接（不返回任何 HTTP 响应头直接销毁）
+          socket.destroy();
+          return;
+        }
+        // 第二次重连正常返回 HTTP 200 JSON
+        await socket.first.timeout(
+          const Duration(seconds: 2),
+          onTimeout: () => Uint8List(0),
+        );
+        const body = '{"ok":true,"source":"retry"}';
+        final bodyBytes = utf8.encode(body);
+        final header = 'HTTP/1.1 200 OK\r\n'
+            'Content-Type: application/json\r\n'
+            'Content-Length: ${bodyBytes.length}\r\n'
+            'Connection: close\r\n\r\n';
+        socket.add(utf8.encode(header));
+        socket.add(bodyBytes);
+        await socket.flush();
+        await socket.close();
+      });
+
+      try {
+        final resetsBefore = ProxyHttpClient.poolResetCount;
+        final uri = Uri.parse('http://127.0.0.1:${rawServer.port}/v0/subjects/1');
+        final resp = await ProxyHttpClient.getWithRetry(
+          uri,
+          timeout: const Duration(seconds: 4),
+        );
+        expect(resp.statusCode, 200);
+        expect(resp.body, contains('"retry"'));
+        expect(connections, 2);
+        expect(ProxyHttpClient.poolResetCount, greaterThan(resetsBefore));
+      } finally {
+        await rawServer.close();
+      }
+    });
+
+    test('LegacyDataMigrator losslessly restores Kazumi rules & user profile/banner into new ArkACG directory', () async {
+      final rootTmp = await Directory.systemTemp.createTemp('arkacg_v411_mig_');
+      try {
+        final legacySupport =
+            Directory(p.join(rootTmp.path, 'dev.private.anime', 'anime_client'));
+        final newSupport =
+            Directory(p.join(rootTmp.path, 'ArkACG Studio', 'ArkACG'));
+        await Directory(p.join(legacySupport.path, 'local_data'))
+            .create(recursive: true);
+        await Directory(p.join(newSupport.path, 'local_data'))
+            .create(recursive: true);
+
+        // 1. 构造旧目录数据库（含「稀饭动漫」和「giriGiriLove」两条规则）
+        final legacyDb = await AppDatabase.open(
+          customPath:
+              p.join(legacySupport.path, 'local_data', 'anime_client_v1.db'),
+        );
+        await legacyDb.upsertKazumiRules([
+          KazumiRule.fromKazumiJson({
+            'name': '稀饭动漫',
+            'baseURL': 'https://xifan.example.org',
+            'searchURL': 'https://xifan.example.org/search?wd=@keyword',
+          }),
+          KazumiRule.fromKazumiJson({
+            'name': 'giriGiriLove',
+            'baseURL': 'https://girigiri.example.org',
+            'searchURL': 'https://girigiri.example.org/search?wd=@keyword',
+          }),
+        ]);
+        await legacyDb.close();
+
+        // 2. 构造旧目录 UserDataStore（含自定义横幅文件与历史观看记录）
+        final legacyArkDir = Directory(p.join(legacySupport.path, 'ArkACG'));
+        final legacyStore =
+            await UserDataStore.open(customRootDir: legacyArkDir);
+        final fakeBannerSrc = File(p.join(rootTmp.path, 'src_banner.jpg'));
+        await fakeBannerSrc.writeAsBytes([0xFF, 0xD8, 0xFF, 0xE0, 1, 2, 3, 4]);
+        await legacyStore.importBannerFile(fakeBannerSrc.path);
+        await legacyStore.updateProfile(
+          nickname: '资深博士',
+          signature: '原画收藏家',
+        );
+        await legacyStore.savePlaybackMemory(
+          const PlaybackMemoryEntry(
+            subjectId: 'bgm_400602',
+            title: '葬送的芙莉莲',
+            episodeNumber: 5,
+            positionSeconds: 610,
+            durationSeconds: 1440,
+            sourceMode: 'online',
+            routeName: '稀饭动漫',
+            updatedAt: 1000,
+          ),
+        );
+
+        // 3. 模拟 V4.1 已在新目录初始化过空数据库与 1 条新观看记录，随后 V4.1.1 启动执行无损合并迁移
+        final preExistingNewDb = await AppDatabase.open(
+          customPath: p.join(newSupport.path, 'local_data', 'anime_client_v1.db'),
+        );
+        expect(await preExistingNewDb.loadKazumiRules(), isEmpty);
+        await preExistingNewDb.close();
+
+        final migratedDb = await AppDatabase.open(
+          customPath: p.join(newSupport.path, 'local_data', 'anime_client_v1.db'),
+          legacySupportDirs: [legacySupport],
+        );
+        final restoredRules = await migratedDb.loadKazumiRules();
+        expect(
+          restoredRules.map((r) => r.name).toSet(),
+          containsAll(['稀饭动漫', 'giriGiriLove']),
+        );
+        await migratedDb.close();
+
+        final newArkDir = Directory(p.join(newSupport.path, 'ArkACG'));
+        final migratedStore = await UserDataStore.open(
+          customRootDir: newArkDir,
+          legacySupportDirs: [legacySupport],
+        );
+        expect(migratedStore.profile.nickname, '资深博士');
+        expect(migratedStore.profile.hasCustomBanner, isTrue);
+        expect(
+          p.isWithin(newArkDir.path, migratedStore.profile.bannerPath),
+          isTrue,
+        );
+        expect(migratedStore.getPlaybackMemory('bgm_400602')?.routeName, '稀饭动漫');
+        // 旧目录原文件完好保留，绝不误删
+        expect(legacyArkDir.existsSync(), isTrue);
+      } finally {
+        if (rootTmp.existsSync()) await rootTmp.delete(recursive: true);
+      }
+    });
+  });
 }

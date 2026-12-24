@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../cache/temp_cache_manager.dart';
 import '../network/proxy_http_client.dart';
+import '../services/magnet_source_resolver.dart';
 
 class TorrServerVideoFile {
   final int id;
@@ -608,6 +609,8 @@ class TorrServerManager {
   }
 
   static bool _fileNameMatchesEpisode(String name, int episode) {
+    final cleaned =
+        MagnetSourceResolver.stripTechnicalSpecsForEpisodeParsing(name);
     final epNum = episode.toString();
     final ep2 = epNum.padLeft(2, '0');
     final alt = epNum == ep2 ? ep2 : '(?:$ep2|$epNum)';
@@ -620,10 +623,12 @@ class TorrServerManager {
         caseSensitive: false,
       ),
     ];
-    return patterns.any((reg) => reg.hasMatch(name));
+    return patterns.any((reg) => reg.hasMatch(cleaned));
   }
 
   static int? _parseEpisodeFromFileName(String name) {
+    final cleaned =
+        MagnetSourceResolver.stripTechnicalSpecsForEpisodeParsing(name);
     final patterns = [
       RegExp(r'S\d{1,2}E(\d{1,3})(?!\d)', caseSensitive: false),
       RegExp(r'(?:^|[^A-Za-z0-9])EP?\.?\s*(\d{1,3})(?!\d)', caseSensitive: false),
@@ -632,10 +637,10 @@ class TorrServerManager {
           caseSensitive: false),
     ];
     for (final reg in patterns) {
-      final m = reg.firstMatch(name);
+      final m = reg.firstMatch(cleaned);
       if (m != null) {
         final n = int.tryParse(m.group(1)!);
-        if (n != null && n > 0 && n < 2000) return n;
+        if (n != null && n > 0 && n < 1900) return n;
       }
     }
     return null;

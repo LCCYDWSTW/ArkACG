@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/cached_image_provider.dart';
+import '../../core/network/proxy_http_client.dart';
 import '../../core/services/bangumi_service.dart';
 import '../../domain/models/anime_models.dart';
 
@@ -36,7 +37,9 @@ class BangumiDetailSection extends StatefulWidget {
 class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   BangumiSubjectBundle? _bundle;
   bool _loading = false;
+  String? _loadError;
   int? _loadedSubjectId;
+  int _requestToken = 0;
 
   @override
   void initState() {
@@ -63,27 +66,49 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
     return null;
   }
 
-  Future<void> _loadBundleIfNeeded() async {
+  Future<void> _loadBundleIfNeeded({bool forceReload = false}) async {
     final subjectId = _resolveBangumiId();
     if (subjectId == null) {
       setState(() {
         _bundle = null;
         _loadedSubjectId = null;
         _loading = false;
+        _loadError = null;
       });
       return;
     }
-    if (_loadedSubjectId == subjectId && _bundle != null) return;
+    if (!forceReload &&
+        _loadedSubjectId == subjectId &&
+        _bundle != null &&
+        !_bundle!.isEmpty) {
+      return;
+    }
+    if (forceReload) {
+      ProxyHttpClient.resetSharedClient();
+    }
+    final token = ++_requestToken;
     setState(() {
       _loading = true;
+      _loadError = null;
       _loadedSubjectId = subjectId;
     });
-    final bundle = await widget.controller.fetchBangumiSubjectBundle(subjectId);
-    if (!mounted || _loadedSubjectId != subjectId) return;
-    setState(() {
-      _bundle = bundle;
-      _loading = false;
-    });
+    try {
+      final bundle = await widget.controller
+          .fetchBangumiSubjectBundle(subjectId, forceRefresh: forceReload)
+          .timeout(const Duration(seconds: 13));
+      if (!mounted || token != _requestToken) return;
+      setState(() {
+        _bundle = bundle;
+        _loading = false;
+        _loadError = bundle.isEmpty ? '详细资料加载超时或网络波动' : null;
+      });
+    } catch (_) {
+      if (!mounted || token != _requestToken) return;
+      setState(() {
+        _loading = false;
+        _loadError = '详细资料加载超时，请点击重新加载';
+      });
+    }
   }
 
   Future<void> _openMoegirlWiki(String title) async {
@@ -174,6 +199,62 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                           strokeWidth: 2,
                           color: RhodesPalette.accentCyan,
                         ),
+                      )
+                    else if (_loadError != null)
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            _loadError!,
+                            style: const TextStyle(
+                              fontSize: 11.5,
+                              color: Color(0xFFB45309),
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () =>
+                                  _loadBundleIfNeeded(forceReload: true),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 3.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: RhodesPalette.accentCyan
+                                      .withValues(alpha: 0.14),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: RhodesPalette.accentCyan
+                                        .withValues(alpha: 0.45),
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      Icons.refresh_rounded,
+                                      size: 12.5,
+                                      color: RhodesPalette.accentCyanDark,
+                                    ),
+                                    SizedBox(width: 3),
+                                    Text(
+                                      '重新加载',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       )
                     else if (detail != null && detail.rank > 0)
                       Container(

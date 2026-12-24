@@ -77,15 +77,17 @@ class TorrentSourceCandidate {
     return (tier: 'B', label: 'B级 · 常规压制');
   }
 
-  /// 清晰体积与预估码率（合集自动折算单集均摊大小）
+  /// 清晰体积与预估码率（合集自动折算单集均摊大小与单集真实均摊码率）
   String formatSizeAndBitrate({int fallbackEpisodeCount = 12}) {
     if (sizeBytes <= 0) return '体积未知';
     if (isBatchPack) {
       final epCount = (episodeRangeStart != null && episodeRangeEnd != null)
           ? (episodeRangeEnd! - episodeRangeStart! + 1).clamp(1, 200)
           : fallbackEpisodeCount.clamp(2, 200);
-      final perEpMb = (sizeBytes / epCount) / (1024 * 1024);
-      return '$formattedSize（$epCount集 · 均 ${perEpMb.round()} MB/集）';
+      final perEpBytes = sizeBytes / epCount;
+      final perEpMb = perEpBytes / (1024 * 1024);
+      final perEpMbps = (perEpBytes * 8.0) / (1440.0 * 1000000.0);
+      return '$formattedSize（$epCount集 · 均 ${perEpMb.round()} MB/集 · 约 ${perEpMbps.toStringAsFixed(1)} Mbps）';
     }
     // 单集默认按 24 分钟（1440s）估算平均码率
     final mbps = (sizeBytes * 8.0) / (1440.0 * 1000000.0);
@@ -196,6 +198,8 @@ class BtSourceGroupSummary {
   final int itemCount;
   final Set<int> coveredEpisodes;
   final bool hasBatchPack;
+  final bool hasUnrangedBatchPack;
+  final int? maxSeeders;
   final int topPriorityScore;
   final String sampleSubtitleTag;
   final TorrentSourceCandidate representative;
@@ -206,14 +210,17 @@ class BtSourceGroupSummary {
     required this.itemCount,
     required this.coveredEpisodes,
     required this.hasBatchPack,
+    this.hasUnrangedBatchPack = false,
+    this.maxSeeders,
     required this.topPriorityScore,
     required this.sampleSubtitleTag,
     required this.representative,
   });
 
-  bool coversEpisode(int ep) => hasBatchPack && coveredEpisodes.isEmpty
-      ? true
-      : coveredEpisodes.contains(ep);
+  bool coversEpisode(int ep) =>
+      hasUnrangedBatchPack ||
+      (hasBatchPack && coveredEpisodes.isEmpty) ||
+      coveredEpisodes.contains(ep);
 }
 
 /// 可配置 RSS / 磁力片源检索与智能排序器（V2.1）：
@@ -238,15 +245,15 @@ class MagnetSourceResolver {
     final cleanedCn = cleanSearchKeyword(titleCn);
     addUnique(cleanedCn);
 
-    // 若标题包含冒号/空格/副标题，提取前半段核心词作为二次回退
+    // 若标题包含冒号/波浪号/破折号/副标题（如「决斗大师 LOST ～追忆的水晶～」），提取前半段主干作为精准回退
     final shortCn = cleanedCn
-        .split(RegExp(r'[：:／/\|]|(?:\s{2,})'))
+        .split(RegExp(r'[：:／/\|～~—－]|(?:\s{2,})'))
         .first
         .trim();
     if (shortCn.length >= 2 && shortCn != cleanedCn) {
       addUnique(shortCn);
     }
-    // 进一步去掉空格后的短词（如 "Re：从零开始的异世界生活 夺还篇" -> "从零开始的异世界生活"）
+    // 进一步去掉空格后的首词核心名（如 "决斗大师 LOST" -> "决斗大师"）
     final parts = cleanedCn.split(RegExp(r'\s+'));
     if (parts.length > 1 && parts.first.length >= 2) {
       addUnique(parts.first);
@@ -255,7 +262,8 @@ class MagnetSourceResolver {
     if (originalTitle != null && originalTitle.trim().isNotEmpty) {
       final cleanedOrig = cleanSearchKeyword(originalTitle);
       addUnique(cleanedOrig);
-      final shortOrig = cleanedOrig.split(RegExp(r'[：:／/]')).first.trim();
+      final shortOrig =
+          cleanedOrig.split(RegExp(r'[：:／/\|～~—－]')).first.trim();
       if (shortOrig.length >= 2) addUnique(shortOrig);
     }
 
@@ -312,8 +320,13 @@ class MagnetSourceResolver {
       originalTitle: originalTitle,
     );
 
-    for (final kw in keywords) {
-      onProgress?.call('正在用「$kw」检索 ${activeSlots.length} 个片源插槽...');
+    final accumulated = <TorrentSourceCandidate>[];
+    String primaryHitQuery = '';
+
+    for (int ki = 0; ki < keywords.length; ki++) {
+      final kw = keywords[ki];
+      onProgress?.call('正在用「$kw」并发检索 ${activeSlots.length} 个片源插槽...');
+      // 各 BT 源独立隔离超时，互不阻塞拖垮
       final futures = activeSlots.map((slot) {
         final urlTemplate = (slot.config['url'] as String? ?? '').trim();
         return _querySlotWithMirrorFailover(
@@ -322,17 +335,31 @@ class MagnetSourceResolver {
           query: kw,
           targetEpisode: targetEpisode,
           diagnostics: diagnostics,
+        ).timeout(
+          const Duration(seconds: 14),
+          onTimeout: () {
+            diagnostics.add('${slot.name} 独立检索超时，已自动跳过');
+            return const <TorrentSourceCandidate>[];
+          },
         );
       }).toList();
 
       final nested = await Future.wait(futures);
-      final flat = <TorrentSourceCandidate>[];
       for (final list in nested) {
-        flat.addAll(list);
+        accumulated.addAll(list);
       }
-      final merged = mergeDuplicateCandidates(flat);
+      final merged = mergeDuplicateCandidates(accumulated);
 
       if (merged.isNotEmpty) {
+        if (primaryHitQuery.isEmpty) primaryHitQuery = kw;
+        // 若首个带波浪号/冒号长副标题关键词仅零星命中（<3 条），继续补充检索第 2 个去副标题主干词并去重合并，防止漏源
+        final hasPunctuationSubtitle =
+            ki == 0 && keywords.length > 1 && RegExp(r'[～~：:—－]').hasMatch(kw);
+        if (hasPunctuationSubtitle && merged.length < 3) {
+          diagnostics.add('长标题「$kw」仅命中 ${merged.length} 条，补充主干词合并检索...');
+          continue;
+        }
+
         merged.sort((a, b) {
           final byScore = b.priorityScore.compareTo(a.priorityScore);
           if (byScore != 0) return byScore;
@@ -342,10 +369,10 @@ class MagnetSourceResolver {
           if (byGroup != 0) return byGroup;
           return b.sizeBytes.compareTo(a.sizeBytes);
         });
-        onProgress?.call('已用「$kw」检索到 ${merged.length} 条高清片源');
+        onProgress?.call('已用「$primaryHitQuery」检索到 ${merged.length} 条高清片源');
         return MagnetSearchResult(
           candidates: merged,
-          usedQuery: kw,
+          usedQuery: primaryHitQuery,
           diagnostics: diagnostics,
         );
       }
@@ -389,17 +416,18 @@ class MagnetSourceResolver {
       final uri = Uri.tryParse(resolvedUrl);
       if (uri == null || !uri.hasScheme) continue;
 
-      final client = ProxyHttpClient.createClient(
-        connectionTimeout: const Duration(seconds: 9),
-      );
       try {
-        final resp = await client.get(
+        final resp = await ProxyHttpClient.getWithRetry(
           uri,
+          isolatedClient: true,
+          allowBadCertificates: true,
+          timeout: const Duration(seconds: 9),
           headers: const {
-            'User-Agent': 'PrivateAnimeTerminal/2.1',
-            'Accept': 'application/rss+xml, application/xml, text/xml',
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ArkACG/4.1',
+            'Accept': 'application/rss+xml, application/xml, text/xml, */*',
           },
-        ).timeout(const Duration(seconds: 12));
+        );
 
         if (resp.statusCode == 200) {
           final parsed = parseRssXml(
@@ -415,8 +443,6 @@ class MagnetSourceResolver {
         }
       } catch (e) {
         diagnostics.add('$slotName (${uri.host}) 失败: ${e.runtimeType}');
-      } finally {
-        client.close();
       }
     }
     return const [];
@@ -768,12 +794,18 @@ class MagnetSourceResolver {
       subtitleTag = '繁中';
     }
 
-    // 优先识别合集范围（如 [01-28]、01~12、全集、Complete），避免把 [01-28] 误判成单集 EP.01
-    final batchInfo = _detectBatchPack(title);
+    // V4.1.1：先剥离 Ma10p / 10bit / x265 / 1080p 等编码参数再提取单集号，杜绝把 10bit/Ma10p 误判为 EP.10；
+    // 同时结合显式关键词与 > 4.5 GB 无单集号大体积特征精准识别 VCB-Studio 等蓝光全集合集包。
+    final candidateSingleEp = _extractOptionalEpisode(title);
+    final batchInfo = _detectBatchPack(
+      title,
+      sizeBytes: sizeBytes,
+      parsedSingleEp: candidateSingleEp,
+    );
     final bool isBatchPack = batchInfo.isBatch;
     final int? rangeStart = batchInfo.start;
     final int? rangeEnd = batchInfo.end;
-    final int? ep = isBatchPack ? null : _extractOptionalEpisode(title);
+    final int? ep = isBatchPack ? null : candidateSingleEp;
 
     // V3.2 排序权重：
     // 1. 优选字幕组置顶（喵萌奶茶屋 / 喵萌Production / VCB-Studio / LoliHouse / 樱都字幕组）
@@ -894,23 +926,79 @@ class MagnetSourceResolver {
     return sorted;
   }
 
-  static ({bool isBatch, int? start, int? end}) _detectBatchPack(String title) {
+  /// V4.1.1 全集包大容量阈值：无单集序号且总体积 >= 4.5 GiB（如 VCB-Studio 28.90 GB 蓝光全集）视为全集包
+  static const int batchSizeThresholdBytes = 4831838208; // 4.5 * 1024^3
+
+  /// 剥离画质、位深、编码、分辨率、帧率、声道与 CRC32 校验码，防止 `Ma10p` / `10bit` / `x265` 等数字干扰集数正则
+  static String stripTechnicalSpecsForEpisodeParsing(String rawTitle) {
+    var s = rawTitle;
+    // 1. 位深与色彩配置（10bit, 10-bit, 8bit, Ma10p, Hi10P, Main10, YUV420P10）
+    s = s.replaceAll(
+      RegExp(
+        r'(?:^|(?<=[^A-Za-z]))(?:Ma10p|Hi10p|Hi444pp|Main\s*10|YUV\d{3}P\d{1,2}|(?:8|10|12)\s*[-_]?\s*bit)(?=[^A-Za-z]|$)',
+        caseSensitive: false,
+      ),
+      ' ',
+    );
+    // 2. 视频编码（x264, x265, H.264, H.265, HEVC, AVC, AV1, VP9, MPEG2/4）
+    s = s.replaceAll(
+      RegExp(
+        r'(?:^|(?<=[^A-Za-z]))(?:[xh]\.?26[45]|HEVC|AVC|AV1|VP9|MPEG[-_]?\d?)(?=[^A-Za-z0-9]|$)',
+        caseSensitive: false,
+      ),
+      ' ',
+    );
+    // 3. 分辨率与帧率（1080p, 2160p, 720p, 4K, 1920x1080, 60fps, 23.976fps）
+    s = s.replaceAll(
+      RegExp(
+        r'(?:^|(?<=[^A-Za-z0-9]))(?:\d{3,4}\s*[x×]\s*\d{3,4}|(?:2160|1440|1080|720|576|480)[pi]|[248]K|(?:23\.976|24|25|29\.97|30|50|59\.94|60|120)\s*fps)(?=[^A-Za-z0-9]|$)',
+        caseSensitive: false,
+      ),
+      ' ',
+    );
+    // 4. 音频编码与多音轨/声道（FLAC, AAC, EAC3, AC3, DTS-HD, 5.1, 2.0, 2Audio, HDR10+）
+    s = s.replaceAll(
+      RegExp(
+        r'(?:^|(?<=[^A-Za-z]))(?:FLAC|AAC|E-?AC-?3|DTS(?:-HD)?|TrueHD|Opus|MP3|LPCM|HDR10\+?|DoVi|(?:2|5|7)\.[01](?:ch)?|\d+\s*[-_]?\s*Audio|Dual[-_\s]?Audio|MP4|MKV|BDRip|BDMV|BDRemux|WEB-?DL|WEBRip)(?=[^A-Za-z0-9]|$)',
+        caseSensitive: false,
+      ),
+      ' ',
+    );
+    // 5. 方括号 8 位十六进制 CRC32 校验码（如 [10A4F8C2]）与括号内 4 位年份（如 [2022]）
+    s = s.replaceAll(RegExp(r'\[[0-9A-Fa-f]{8}\]'), ' ');
+    s = s.replaceAll(RegExp(r'[\[\(【](?:19|20)\d{2}[\]\)】]'), ' ');
+    // 6. 独立季号标记（如 Season 2 / S2 / S02 / 第2季，注意保留 S01E05 连写格式供后续提取）
+    s = s.replaceAll(
+      RegExp(r'\b(?:Season\s*\d{1,2}|S0?\d{1,2})(?!\s*E\d)\b',
+          caseSensitive: false),
+      ' ',
+    );
+    s = s.replaceAll(RegExp(r'第\s*[一二三四五六七八九十\d]+\s*[季期部]'), ' ');
+    return s;
+  }
+
+  static ({bool isBatch, int? start, int? end}) _detectBatchPack(
+    String title, {
+    int sizeBytes = 0,
+    int? parsedSingleEp,
+  }) {
+    final cleaned = stripTechnicalSpecsForEpisodeParsing(title);
+
     final rangeMatch = RegExp(
-      r'[\[\(【\s](\d{1,3})\s*[-~～]\s*(\d{1,3})(?:\s*(?:集|话|話|END|Fin|修正|合集|全集))*[\]\)】\s]',
+      r'(?:[\[\(【\s]|EP?\.?\s*|第\s*)(\d{1,3})\s*[-~～]\s*(?:EP?\.?\s*)?(\d{1,3})(?:\s*(?:集|话|話|END|Fin|修正|合集|全集|完结|完結))*(?:[\]\)】\s]|$)',
       caseSensitive: false,
-    ).firstMatch(title);
+    ).firstMatch(cleaned);
     if (rangeMatch != null) {
       final s = int.tryParse(rangeMatch.group(1)!);
       final e = int.tryParse(rangeMatch.group(2)!);
       if (s != null && e != null && s >= 0 && e > s && e <= 2000) {
-        // 排除年份区间（如 2023-2024）或分辨率数字
         if (!(s >= 1900 && e >= 1900)) {
           return (isBatch: true, start: s, end: e);
         }
       }
     }
 
-    final totalMatch = RegExp(r'全\s*(\d{1,3})\s*[集话話]').firstMatch(title);
+    final totalMatch = RegExp(r'全\s*(\d{1,3})\s*[集话話卷]').firstMatch(title);
     if (totalMatch != null) {
       final total = int.tryParse(totalMatch.group(1)!);
       if (total != null && total > 1 && total <= 2000) {
@@ -918,12 +1006,37 @@ class MagnetSourceResolver {
       }
     }
 
-    if (RegExp(r'(合集|全集|\bComplete\b|\bBatch\b)', caseSensitive: false)
-        .hasMatch(title)) {
+    if (RegExp(
+      r'(合集|全集|全卷|\bComplete\b|\bBatch\b|BD-?BOX|Blu-?ray\s*BOX)',
+      caseSensitive: false,
+    ).hasMatch(title)) {
+      return (isBatch: true, start: null, end: null);
+    }
+
+    // 标题含 [Fin] / Fin / 完结 且无明确单集序号（避免将 "- 12 Fin" 完结单集误判为合集）
+    if (parsedSingleEp == null &&
+        RegExp(
+          r'([\[\(【\s]Fin[\]\)】\s]|[\[\(【]Fin[\]\)】]|\bFin\b|完结|完結)',
+          caseSensitive: false,
+        ).hasMatch(title)) {
+      return (isBatch: true, start: null, end: null);
+    }
+
+    // 大体积全集包兜底：无单集序号、非剧场版/OVA/特典，且单种子体积 >= 4.5 GB（如 VCB-Studio 28.90 GB 蓝光全集包）
+    if (parsedSingleEp == null &&
+        sizeBytes >= batchSizeThresholdBytes &&
+        !_looksLikeSingleMovieOrSpecial(title)) {
       return (isBatch: true, start: null, end: null);
     }
 
     return (isBatch: false, start: null, end: null);
+  }
+
+  static bool _looksLikeSingleMovieOrSpecial(String title) {
+    return RegExp(
+      r'(剧场版|劇場版|\bMovie\b|\bTHE\s+MOVIE\b|\bOVA\b|\bOAD\b|特别篇|特別篇|\bNCOP\b|\bNCED\b|\bMenu\b|\bPV\b)',
+      caseSensitive: false,
+    ).hasMatch(title);
   }
 
   /// 汇总所有字幕组及其覆盖集数（用于 UI 展示「固定片源」切换胶囊）
@@ -944,13 +1057,18 @@ class MagnetSourceResolver {
     grouped.forEach((key, list) {
       final covered = <int>{};
       bool hasBatch = false;
+      bool hasUnrangedBatch = false;
       bool isPriority = false;
+      int? maxSeeders;
       int topScore = -1;
       String sampleSubTag = '';
       TorrentSourceCandidate representative = list.first;
 
       for (final c in list) {
         if (c.isPriorityFansub) isPriority = true;
+        if (c.seeders != null && (maxSeeders == null || c.seeders! > maxSeeders)) {
+          maxSeeders = c.seeders;
+        }
         if (c.priorityScore > topScore) {
           topScore = c.priorityScore;
           sampleSubTag = c.subtitleTag;
@@ -964,6 +1082,8 @@ class MagnetSourceResolver {
             for (int ep = start; ep <= end; ep++) {
               covered.add(ep);
             }
+          } else {
+            hasUnrangedBatch = true;
           }
         } else if (c.episodeNumber != null &&
             c.episodeNumber! >= 1 &&
@@ -979,6 +1099,8 @@ class MagnetSourceResolver {
           itemCount: list.length,
           coveredEpisodes: covered,
           hasBatchPack: hasBatch,
+          hasUnrangedBatchPack: hasUnrangedBatch,
+          maxSeeders: maxSeeders,
           topPriorityScore: topScore,
           sampleSubtitleTag: sampleSubTag,
           representative: representative,
@@ -1002,6 +1124,47 @@ class MagnetSourceResolver {
       return b.itemCount.compareTo(a.itemCount);
     });
     return summaries;
+  }
+
+  /// V4.1.1 智能自动锁定路线：
+  /// 在白名单顺位排序基础上，优先选择「明确包含当前目标集数且非 0 做种死种」的最高顺位组；
+  /// 当白名单第 1 名缺少目标集数或该集仅剩死种时，自动顺延选中下一名可用组（如 LoliHouse / 樱都），杜绝锁死在不可播组上。
+  static BtSourceGroupSummary? pickRecommendedGroup(
+    List<TorrentSourceCandidate> candidates, {
+    required int targetEpisode,
+  }) {
+    final groups = summarizeSourceGroups(candidates);
+    if (groups.isEmpty) return null;
+
+    List<TorrentSourceCandidate> matchingForGroup(String subGroup) {
+      final key = subGroup.trim().toLowerCase();
+      return candidates
+          .where(
+            (c) =>
+                c.subGroup.trim().toLowerCase() == key &&
+                c.matchesEpisode(targetEpisode),
+          )
+          .toList();
+    }
+
+    // 第一优先级：包含目标集数 且 至少有一条非 0 做种（seeders > 0 或未报告做种数的 RSS 源）
+    for (final g in groups) {
+      final matches = matchingForGroup(g.subGroup);
+      if (matches.isNotEmpty &&
+          matches.any((c) => c.seeders == null || c.seeders! > 0)) {
+        return g;
+      }
+    }
+
+    // 第二优先级：包含目标集数（即使显示 0 做种，仍可依赖 DHT/Tracker 尝试连接）
+    for (final g in groups) {
+      if (matchingForGroup(g.subGroup).isNotEmpty) {
+        return g;
+      }
+    }
+
+    // 兜底：无任何组命中该集时保留顺位第一组
+    return groups.first;
   }
 
   /// 在已锁定的固定字幕组内严格匹配目标集数；若该组未收录此集则返回 null（绝不静默跳组）
@@ -1102,17 +1265,29 @@ class MagnetSourceResolver {
   }
 
   static int? _extractOptionalEpisode(String title) {
+    // 若本身就是显式区间（如 [01-12]），不作为单集号提取
+    final cleaned = stripTechnicalSpecsForEpisodeParsing(title);
+    if (RegExp(
+      r'(?:[\[\(【\s]|EP?\.?\s*|第\s*)\d{1,3}\s*[-~～]\s*(?:EP?\.?\s*)?\d{1,3}(?:[\]\)】\s]|$)',
+      caseSensitive: false,
+    ).hasMatch(cleaned)) {
+      return null;
+    }
+
     final patterns = [
-      RegExp(r'S\d{1,2}E(\d{1,3})', caseSensitive: false),
-      RegExp(r'EP\.?\s*(\d{1,3})', caseSensitive: false),
+      RegExp(r'S\d{1,2}E(\d{1,3})(?!\d)', caseSensitive: false),
+      RegExp(r'(?:^|[^A-Za-z0-9])EP?\.?\s*(\d{1,3})(?!\d)', caseSensitive: false),
       RegExp(r'第\s*(\d{1,3})\s*[话集話]'),
-      RegExp(r'[\[\s\-_](\d{2,3})(?:v\d)?[\]\s\-_.]'),
+      RegExp(
+        r'[\[\(【\s\-_](\d{2,3})(?:v\d)?(?:\s*(?:END|Fin))?[\]\)】\s\-_.]',
+        caseSensitive: false,
+      ),
     ];
     for (final reg in patterns) {
-      final m = reg.firstMatch(title);
+      final m = reg.firstMatch(cleaned);
       if (m != null) {
         final n = int.tryParse(m.group(1)!);
-        if (n != null && n > 0 && n < 2000) return n;
+        if (n != null && n > 0 && n < 1900) return n;
       }
     }
     return null;

@@ -8,6 +8,7 @@ import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import '../../domain/models/anime_models.dart';
 import '../../domain/slots/provider_slots.dart';
 import '../kazumi/kazumi_rule.dart';
+import '../storage/legacy_data_migrator.dart';
 
 /// 本地 SQLite 数据库管理（Schema V2）：
 /// 严格区分 works / episodes / releases / media_streams / subtitle_tracks / watch_progress
@@ -26,17 +27,22 @@ class AppDatabase {
     'neon-records',
   ];
 
-  static Future<AppDatabase> open({String? customPath}) async {
+  static Future<AppDatabase> open({
+    String? customPath,
+    List<Directory>? legacySupportDirs,
+  }) async {
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
     }
 
+    Directory? supportDir;
     final String dbPath;
     if (customPath != null) {
       dbPath = customPath;
+      supportDir = File(customPath).parent.parent;
     } else {
-      final supportDir = await getApplicationSupportDirectory();
+      supportDir = await getApplicationSupportDirectory();
       final dataDir = Directory(p.join(supportDir.path, 'local_data'));
       if (!dataDir.existsSync()) {
         dataDir.createSync(recursive: true);
@@ -76,6 +82,14 @@ class AppDatabase {
         },
       ),
     );
+
+    if (customPath == null || legacySupportDirs != null) {
+      await LegacyDataMigrator.migrateLegacyDatabasesIfNeeded(
+        targetDb: db,
+        currentSupportDir: supportDir,
+        customLegacySupportDirs: legacySupportDirs,
+      );
+    }
 
     return AppDatabase._(db);
   }

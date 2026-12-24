@@ -496,9 +496,11 @@ class BangumiService {
   Future<List<RemoteAnimeEntry>> fetchCalendar() async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
     final uri = Uri.parse('${_trimSlash(baseUrl)}/calendar');
-    final resp = await ProxyHttpClient.sharedClient
-        .get(uri, headers: _headers)
-        .timeout(const Duration(seconds: 15));
+    final resp = await ProxyHttpClient.getWithRetry(
+      uri,
+      headers: _headers,
+      timeout: const Duration(seconds: 12),
+    );
     if (resp.statusCode != 200) {
       throw HttpException('Bangumi /calendar HTTP ${resp.statusCode}');
     }
@@ -559,13 +561,12 @@ class BangumiService {
 
     Future<List<RemoteAnimeEntry>> postQuery(Map<String, dynamic> f) async {
       final payload = jsonEncode({'sort': sort, 'filter': f});
-      final resp = await ProxyHttpClient.sharedClient
-          .post(
-            uri,
-            headers: {..._headers, 'Content-Type': 'application/json'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 18));
+      final resp = await ProxyHttpClient.postWithRetry(
+        uri,
+        headers: {..._headers, 'Content-Type': 'application/json'},
+        body: payload,
+        timeout: const Duration(seconds: 15),
+      );
       if (resp.statusCode != 200) {
         throw HttpException('Bangumi ranking HTTP ${resp.statusCode}');
       }
@@ -615,13 +616,12 @@ class BangumiService {
     Future<List<RemoteAnimeEntry>> queryOnce(Map<String, dynamic> f) async {
       final payload = jsonEncode({'sort': 'heat', 'filter': f});
       try {
-        final resp = await ProxyHttpClient.sharedClient
-            .post(
-              uri,
-              headers: {..._headers, 'Content-Type': 'application/json'},
-              body: payload,
-            )
-            .timeout(const Duration(seconds: 16));
+        final resp = await ProxyHttpClient.postWithRetry(
+          uri,
+          headers: {..._headers, 'Content-Type': 'application/json'},
+          body: payload,
+          timeout: const Duration(seconds: 14),
+        );
         if (resp.statusCode == 200) {
           final body = utf8.decode(resp.bodyBytes);
           await _writeApiCache(cacheName, body);
@@ -675,13 +675,12 @@ class BangumiService {
       'sort': 'match',
       'filter': {'type': [2]},
     });
-    final resp = await ProxyHttpClient.sharedClient
-        .post(
-          uri,
-          headers: {..._headers, 'Content-Type': 'application/json'},
-          body: payload,
-        )
-        .timeout(const Duration(seconds: 12));
+    final resp = await ProxyHttpClient.postWithRetry(
+      uri,
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: payload,
+      timeout: const Duration(seconds: 11),
+    );
     if (resp.statusCode != 200) return const [];
     return parseSearchSubjectsJson(
       utf8.decode(resp.bodyBytes),
@@ -946,13 +945,12 @@ class BangumiService {
         'air_date': ?dateRange,
       };
       final payload = jsonEncode({'sort': apiSort, 'filter': filter});
-      final resp = await ProxyHttpClient.sharedClient
-          .post(
-            uri,
-            headers: {..._headers, 'Content-Type': 'application/json'},
-            body: payload,
-          )
-          .timeout(const Duration(seconds: 16));
+      final resp = await ProxyHttpClient.postWithRetry(
+        uri,
+        headers: {..._headers, 'Content-Type': 'application/json'},
+        body: payload,
+        timeout: const Duration(seconds: 14),
+      );
       if (resp.statusCode != 200) {
         return (items: const <RemoteAnimeEntry>[], total: 0);
       }
@@ -1035,13 +1033,12 @@ class BangumiService {
       'sort': apiSort,
       'filter': filter,
     });
-    final resp = await ProxyHttpClient.sharedClient
-        .post(
-          uri,
-          headers: {..._headers, 'Content-Type': 'application/json'},
-          body: payload,
-        )
-        .timeout(const Duration(seconds: 16));
+    final resp = await ProxyHttpClient.postWithRetry(
+      uri,
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: payload,
+      timeout: const Duration(seconds: 14),
+    );
     if (resp.statusCode != 200) {
       return const BangumiPagedResult(items: [], total: 0, hasMore: false);
     }
@@ -1060,21 +1057,30 @@ class BangumiService {
     );
   }
 
-  /// V4.0 播放页下滑详细资料（并发直连 Bangumi 官方 4 个 v0 接口，带内存缓存与单接口容错）
-  Future<BangumiSubjectBundle> fetchSubjectDetailBundle(int subjectId) async {
-    final cached = _bundleCache.remove(subjectId);
-    if (cached != null) {
-      _bundleCache[subjectId] = cached;
-      return cached;
+  /// V4.0/V4.1.1 播放页下滑详细资料（并发直连 Bangumi 官方 4 个 v0 接口，支持半开断连自动重连重试与强制重拉）
+  Future<BangumiSubjectBundle> fetchSubjectDetailBundle(
+    int subjectId, {
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) {
+      _bundleCache.remove(subjectId);
+    } else {
+      final cached = _bundleCache.remove(subjectId);
+      if (cached != null) {
+        _bundleCache[subjectId] = cached;
+        return cached;
+      }
     }
-    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    await ProxyHttpClient.refreshSystemProxyIfNeeded(force: forceRefresh);
     final base = _trimSlash(baseUrl);
 
     Future<dynamic> safeGetJson(String path) async {
       try {
-        final resp = await ProxyHttpClient.sharedClient
-            .get(Uri.parse('$base$path'), headers: _headers)
-            .timeout(const Duration(seconds: 14));
+        final resp = await ProxyHttpClient.getWithRetry(
+          Uri.parse('$base$path'),
+          headers: _headers,
+          timeout: const Duration(seconds: 9),
+        );
         if (resp.statusCode != 200) return null;
         return jsonDecode(utf8.decode(resp.bodyBytes));
       } catch (_) {

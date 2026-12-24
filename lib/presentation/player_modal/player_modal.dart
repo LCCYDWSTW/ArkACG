@@ -995,18 +995,25 @@ class PlayerPageState extends State<PlayerPage> {
       category,
     );
     final groups = MagnetSourceResolver.summarizeSourceGroups(filtered);
+    final recommended = MagnetSourceResolver.pickRecommendedGroup(
+      filtered,
+      targetEpisode: _activeEp,
+    );
     setState(() {
       _btCategory = category;
       final currentKey = _lockedBtSubGroup?.trim().toLowerCase();
-      final stillExists = currentKey != null &&
-          groups.any((g) => g.subGroup.trim().toLowerCase() == currentKey);
-      if (!stillExists) {
-        if (groups.isNotEmpty) {
-          final top = groups.first;
-          _lockedBtSubGroup = top.subGroup;
-          _lockedBtSubtitleTag = top.representative.subtitleTag;
-          _lockedBtReleaseType = top.representative.releaseType;
-          _lockedBtResolution = top.representative.resolution;
+      final stillCoversActiveEp = currentKey != null &&
+          groups.any(
+            (g) =>
+                g.subGroup.trim().toLowerCase() == currentKey &&
+                g.coversEpisode(_activeEp),
+          );
+      if (!stillCoversActiveEp) {
+        if (recommended != null) {
+          _lockedBtSubGroup = recommended.subGroup;
+          _lockedBtSubtitleTag = recommended.representative.subtitleTag;
+          _lockedBtReleaseType = recommended.representative.releaseType;
+          _lockedBtResolution = recommended.representative.resolution;
         } else {
           _lockedBtSubGroup = null;
           _lockedBtSubtitleTag = null;
@@ -1047,22 +1054,34 @@ class PlayerPageState extends State<PlayerPage> {
         },
       );
       if (mounted) {
-        final groups =
-            MagnetSourceResolver.summarizeSourceGroups(res.candidates);
+        final categoryPool = MagnetSourceResolver.filterByCategory(
+          res.candidates,
+          _btCategory,
+        );
+        final activePool =
+            categoryPool.isNotEmpty ? categoryPool : res.candidates;
+        final groups = MagnetSourceResolver.summarizeSourceGroups(activePool);
+        final recommended = MagnetSourceResolver.pickRecommendedGroup(
+          activePool,
+          targetEpisode: _activeEp,
+        );
         final curLockedKey = _lockedBtSubGroup?.trim().toLowerCase();
         final lockedValid = curLockedKey != null &&
-            groups.any((g) => g.subGroup.trim().toLowerCase() == curLockedKey);
+            groups.any(
+              (g) =>
+                  g.subGroup.trim().toLowerCase() == curLockedKey &&
+                  g.coversEpisode(_activeEp),
+            );
 
         setState(() {
           _btCandidates = res.candidates;
           _btUsedQuery = res.usedQuery;
           _isBusy = false;
-          if (!lockedValid && groups.isNotEmpty) {
-            final top = groups.first;
-            _lockedBtSubGroup = top.subGroup;
-            _lockedBtSubtitleTag = top.representative.subtitleTag;
-            _lockedBtReleaseType = top.representative.releaseType;
-            _lockedBtResolution = top.representative.resolution;
+          if (!lockedValid && recommended != null) {
+            _lockedBtSubGroup = recommended.subGroup;
+            _lockedBtSubtitleTag = recommended.representative.subtitleTag;
+            _lockedBtReleaseType = recommended.representative.releaseType;
+            _lockedBtResolution = recommended.representative.resolution;
           }
           _pipelineStatus = res.candidates.isEmpty
               ? '关键词「${res.usedQuery}」未找到 BT 源'
@@ -2092,6 +2111,8 @@ class PlayerPageState extends State<PlayerPage> {
                                   width: double.infinity,
                                   height: double.infinity,
                                   alignment: Alignment.center,
+                                  filterQuality: FilterQuality.high,
+                                  gaplessPlayback: true,
                                 )
                               : Image.asset(
                                   _backdropSource!.path,
@@ -2099,6 +2120,8 @@ class PlayerPageState extends State<PlayerPage> {
                                   width: double.infinity,
                                   height: double.infinity,
                                   alignment: Alignment.center,
+                                  filterQuality: FilterQuality.high,
+                                  gaplessPlayback: true,
                                 ),
                         )
                       else if (work.hasLandscapeBanner || work.hasPoster)
@@ -2110,6 +2133,7 @@ class PlayerPageState extends State<PlayerPage> {
                             cacheManager: widget.controller.cacheManager,
                             fit: BoxFit.cover,
                             alignment: const Alignment(0, -0.2),
+                            cacheWidth: 1920,
                           ),
                         ),
                       // 柔和暗色渐变蒙版，保证播放按钮、标题与加载转圈提示清晰锐利

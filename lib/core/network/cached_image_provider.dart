@@ -333,9 +333,11 @@ class RhodesImageLoader {
       File? partFile;
       try {
         await cacheManager.ensureSubDirs();
-        final resp = await ProxyHttpClient.sharedClient
-            .get(Uri.parse(url), headers: headers)
-            .timeout(const Duration(seconds: 16));
+        final resp = await ProxyHttpClient.getWithRetry(
+          Uri.parse(url),
+          headers: headers,
+          timeout: const Duration(seconds: 14),
+        );
         if (resp.statusCode == 200 &&
             resp.bodyBytes.length >= 128 &&
             hasValidImageMagicBytes(resp.bodyBytes)) {
@@ -510,19 +512,24 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
     );
   }
 
-  int _effectiveDecodeWidth(BuildContext context) {
+  /// V4.1.1：仅对有明确有限小尺寸的小组件按需缩放解码（上限放宽至 2560px）；
+  /// 对 `Positioned.fill` 全幅壁纸 / 播放页 16:9 宽屏封面返回 `null`（按原图完整高清分辨率解码，绝不压糊）。
+  int? _effectiveDecodeWidth(BuildContext context) {
     if (widget.cacheWidth != null) return widget.cacheWidth!;
     final w = widget.width;
     if (w != null && w.isFinite && w > 0) {
       final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 2.5);
-      return (w * dpr * 1.35).round().clamp(96, 960);
+      return (w * dpr * 1.25).round().clamp(120, 2560);
     }
-    return 640;
+    return null;
   }
 
   @override
   Widget build(BuildContext context) {
     final decodeWidth = _effectiveDecodeWidth(context);
+    final quality = (decodeWidth == null || decodeWidth >= 960)
+        ? FilterQuality.high
+        : FilterQuality.medium;
     final local = _localFile;
     if (local != null && local.existsSync()) {
       return Image.file(
@@ -532,7 +539,7 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
         fit: widget.fit,
         alignment: widget.alignment,
         cacheWidth: decodeWidth,
-        filterQuality: FilterQuality.medium,
+        filterQuality: quality,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) {
           _handleFileDecodeError();
@@ -551,7 +558,7 @@ class _RhodesCachedImageState extends State<RhodesCachedImage> {
         fit: widget.fit,
         alignment: widget.alignment,
         cacheWidth: decodeWidth,
-        filterQuality: FilterQuality.medium,
+        filterQuality: quality,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => ColoredBox(color: widget.fallbackColor),
       );

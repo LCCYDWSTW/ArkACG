@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:xml/xml.dart';
 
+import '../core/services/magnet_source_resolver.dart';
 import '../domain/models/anime_models.dart';
 import '../domain/slots/provider_slots.dart';
 
@@ -13,17 +14,19 @@ const _subExts = {'.ass', '.ssa', '.srt', '.vtt'};
 /// 解析文件名中的集数与发行版本标签
 class MediaFilenameParser {
   static int extractEpisodeNumber(String fileName) {
+    final cleaned =
+        MagnetSourceResolver.stripTechnicalSpecsForEpisodeParsing(fileName);
     final patterns = [
-      RegExp(r'S\d{1,2}E(\d{1,3})', caseSensitive: false),
-      RegExp(r'EP\.?\s*(\d{1,3})', caseSensitive: false),
+      RegExp(r'S\d{1,2}E(\d{1,3})(?!\d)', caseSensitive: false),
+      RegExp(r'(?:^|[^A-Za-z0-9])EP?\.?\s*(\d{1,3})(?!\d)', caseSensitive: false),
       RegExp(r'第\s*(\d{1,3})\s*[话集話]'),
       RegExp(r'[\[\s\-_](\d{2,3})(?:v\d)?[\]\s\-_.]'),
     ];
     for (final reg in patterns) {
-      final m = reg.firstMatch(fileName);
+      final m = reg.firstMatch(cleaned);
       if (m != null) {
         final n = int.tryParse(m.group(1)!);
-        if (n != null && n > 0 && n < 2000) return n;
+        if (n != null && n > 0 && n < 1900) return n;
       }
     }
     return 1;

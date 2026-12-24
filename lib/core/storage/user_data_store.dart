@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../domain/models/anime_models.dart';
 import '../services/bangumi_service.dart';
+import 'legacy_data_migrator.dart';
 
 /// 收藏 / 追番状态枚举
 enum CollectionStatus {
@@ -458,13 +459,18 @@ class UserDataStore {
       File(p.join(rootDir.path, 'playback_history.json'));
   File get _searchFile => File(p.join(rootDir.path, 'search_history.json'));
 
-  static Future<UserDataStore> open({Directory? customRootDir}) async {
+  static Future<UserDataStore> open({
+    Directory? customRootDir,
+    List<Directory>? legacySupportDirs,
+  }) async {
+    Directory? supportDir;
     final Directory root;
     if (customRootDir != null) {
       root = customRootDir;
+      supportDir = customRootDir.parent;
     } else {
-      final support = await getApplicationSupportDirectory();
-      root = Directory(p.join(support.path, 'ArkACG'));
+      supportDir = await getApplicationSupportDirectory();
+      root = Directory(p.join(supportDir.path, 'ArkACG'));
     }
 
     final profileDir = Directory(p.join(root.path, 'profile'));
@@ -475,6 +481,14 @@ class UserDataStore {
       if (!d.existsSync()) {
         await d.create(recursive: true);
       }
+    }
+
+    if (customRootDir == null || legacySupportDirs != null) {
+      await LegacyDataMigrator.migrateLegacyUserDataIfNeeded(
+        targetArkDir: root,
+        currentSupportDir: supportDir,
+        customLegacySupportDirs: legacySupportDirs,
+      );
     }
 
     final store = UserDataStore._(

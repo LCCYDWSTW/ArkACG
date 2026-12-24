@@ -1166,9 +1166,15 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// V4.0 播放页下滑：并发获取 Bangumi 官方完整详情 / 角色与 CV / Staff / 系列关联
-  Future<BangumiSubjectBundle> fetchBangumiSubjectBundle(int subjectId) {
-    return bangumiService.fetchSubjectDetailBundle(subjectId);
+  /// V4.0/V4.1.1 播放页下滑：并发获取 Bangumi 官方完整详情 / 角色与 CV / Staff / 系列关联
+  Future<BangumiSubjectBundle> fetchBangumiSubjectBundle(
+    int subjectId, {
+    bool forceRefresh = false,
+  }) {
+    return bangumiService.fetchSubjectDetailBundle(
+      subjectId,
+      forceRefresh: forceRefresh,
+    );
   }
 
   /// V4.0 分类页多维组合筛选
