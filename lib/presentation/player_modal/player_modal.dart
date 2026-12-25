@@ -16,12 +16,14 @@ import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/kazumi/kazumi_rule.dart';
 import '../../core/network/cached_image_provider.dart';
+import '../../core/services/bangumi_service.dart';
 import '../../core/services/magnet_source_resolver.dart';
 import '../../core/services/player_backdrop_picker.dart';
 import '../../core/storage/user_data_store.dart';
 import '../../core/streaming/torrserver_manager.dart';
 import '../../domain/models/anime_models.dart';
 import 'bangumi_detail_section.dart';
+import 'player_hud_controller.dart';
 import 'player_shortcut_guard.dart';
 
 enum PlayerSourceMode { online, bt, local }
@@ -75,11 +77,11 @@ class PlayerPageState extends State<PlayerPage> {
   double _volume = 100.0;
   bool _muted = false;
   double _playbackRate = 1.0;
-  bool _hudVisible = true;
-  bool _hudHovering = false;
+  late final PlayerHudController _hudCtrl;
   bool _subtitlePopoverOpen = false;
-  Timer? _hudHideTimer;
   bool _isDropHovering = false;
+  BangumiSubjectBundle? _detailBundle;
+  String _lastHwdecBadge = '';
 
   // V4.0: 快捷键长按 2.0x 倍速 / OSD / 截图动作提示 / 续播提示
   Timer? _rightHoldTimer;
@@ -139,8 +141,14 @@ class PlayerPageState extends State<PlayerPage> {
   StreamSubscription<String>? _errorSub;
   StreamSubscription<Duration>? _posSub;
   StreamSubscription<Duration>? _durSub;
+  StreamSubscription<Duration>? _bufferSub;
   StreamSubscription<Tracks>? _tracksSub;
   StreamSubscription<int?>? _widthSub;
+
+  final ValueNotifier<Duration> _posNotifier = ValueNotifier(Duration.zero);
+  final ValueNotifier<Duration> _durNotifier =
+      ValueNotifier(const Duration(seconds: 1440));
+  final ValueNotifier<Duration> _bufNotifier = ValueNotifier(Duration.zero);
 
   bool _realPlaying = false;
   bool _isMpvBuffering = false;
@@ -157,7 +165,7 @@ class PlayerPageState extends State<PlayerPage> {
   /// 供顶层键盘监听调用：先收起字幕浮层 → 退出纯黑影院模式 → 返回主页
   bool handleEscapeKey() {
     if (_subtitlePopoverOpen) {
-      setState(() => _subtitlePopoverOpen = false);
+      _setSubtitlePopoverOpen(false);
       return true;
     }
     if (_cinemaMode) {
@@ -171,6 +179,7 @@ class PlayerPageState extends State<PlayerPage> {
   @override
   void initState() {
     super.initState();
+    _hudCtrl = PlayerHudController();
     widget.controller.addListener(_onControllerUpdated);
 
     _activeEp = widget.item.lastEpisodeNumber;
@@ -193,16 +202,24 @@ class PlayerPageState extends State<PlayerPage> {
 
     _statsTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
       if (!mounted) return;
+      bool needsUiRefresh = false;
       if (_isRealMedia) {
         await widget.controller.mpvService.refreshRuntimeTelemetry();
+        final curHw = widget.controller.mpvService.telemetry.hwdecCurrent;
+        if (curHw != _lastHwdecBadge) {
+          _lastHwdecBadge = curHw;
+          needsUiRefresh = true;
+        }
       }
       if (_activeTorrHash != null) {
         final stats = await widget.controller.torrServer
             .fetchLiveStats(_activeTorrHash!);
         if (mounted && stats != null) {
-          setState(() => _liveStats = stats);
+          _liveStats = stats;
+          needsUiRefresh = true;
         }
-      } else if (mounted && _isRealMedia) {
+      }
+      if (mounted && needsUiRefresh) {
         setState(() {});
       }
     });
@@ -214,6 +231,10 @@ class PlayerPageState extends State<PlayerPage> {
     if (widget.item.work.id != oldWidget.item.work.id) {
       unawaited(widget.controller.mpvService.stopRealMedia());
       _isRealMedia = false;
+      _hudCtrl.updatePlaybackState(isRealMedia: false, isPlaying: false);
+      _posNotifier.value = Duration.zero;
+      _bufNotifier.value = Duration.zero;
+      _detailBundle = null;
       _hasFirstVideoFrame = false;
       _mpvVideoWidth = 0;
       _pipelineError = null;
@@ -475,25 +496,14 @@ class PlayerPageState extends State<PlayerPage> {
     if (mounted) setState(() {});
   }
 
+  void _setSubtitlePopoverOpen(bool open) {
+    if (_subtitlePopoverOpen == open) return;
+    setState(() => _subtitlePopoverOpen = open);
+    _hudCtrl.setSubtitlePopoverOpen(open);
+  }
+
   void _bumpHudVisibility() {
-    if (!_hudVisible) {
-      setState(() => _hudVisible = true);
-    }
-    _hudHideTimer?.cancel();
-    if (_isRealMedia &&
-        _realPlaying &&
-        !_subtitlePopoverOpen &&
-        !_hudHovering) {
-      _hudHideTimer = Timer(const Duration(seconds: 2), () {
-        if (mounted &&
-            _isRealMedia &&
-            _realPlaying &&
-            !_subtitlePopoverOpen &&
-            !_hudHovering) {
-          setState(() => _hudVisible = false);
-        }
-      });
-    }
+    _hudCtrl.wakeFromInteraction();
   }
 
   void _bindMpvStreams() {
@@ -505,12 +515,7 @@ class PlayerPageState extends State<PlayerPage> {
           if (v) _pipelineError = null;
           _checkFirstVideoFrame();
         });
-        if (v) {
-          _bumpHudVisibility();
-        } else {
-          _hudHideTimer?.cancel();
-          if (!_hudVisible) setState(() => _hudVisible = true);
-        }
+        _hudCtrl.updatePlaybackState(isRealMedia: _isRealMedia, isPlaying: v);
       }
     });
     _bufferingSub = player.stream.buffering.listen((b) {
@@ -529,26 +534,40 @@ class PlayerPageState extends State<PlayerPage> {
         });
       }
     });
+    // V4.1.2 局部刷新隔离：进度/总时长/缓冲仅更新 ValueNotifier，严禁每秒重建外层 MouseRegion 与视频叠层
     _posSub = player.stream.position.listen((d) {
-      if (mounted) {
-        setState(() {
-          _realPos = d;
-          _checkFirstVideoFrame();
-        });
+      if (!mounted) return;
+      _realPos = d;
+      _posNotifier.value = d;
+      if (!_hasFirstVideoFrame) {
+        _checkFirstVideoFrame();
+        if (_hasFirstVideoFrame) {
+          setState(() {});
+        }
       }
     });
     _durSub = player.stream.duration.listen((d) {
-      if (mounted && d.inSeconds > 0) setState(() => _realDur = d);
+      if (mounted && d.inSeconds > 0) {
+        _realDur = d;
+        _durNotifier.value = d;
+      }
+    });
+    _bufferSub = player.stream.buffer.listen((d) {
+      if (mounted) {
+        _bufNotifier.value = d;
+      }
     });
     _tracksSub = player.stream.tracks.listen((t) {
       if (mounted) setState(() => _tracks = t);
     });
     _widthSub = player.stream.width.listen((w) {
       if (mounted) {
-        setState(() {
-          _mpvVideoWidth = w ?? 0;
-          _checkFirstVideoFrame();
-        });
+        final prevFirst = _hasFirstVideoFrame;
+        _mpvVideoWidth = w ?? 0;
+        _checkFirstVideoFrame();
+        if (!prevFirst && _hasFirstVideoFrame) {
+          setState(() {});
+        }
       }
     });
   }
@@ -743,6 +762,7 @@ class PlayerPageState extends State<PlayerPage> {
           _pipelineStatus =
               '已捕获纯净流 (${sniffed.elapsedMs}ms)，MPV 正在缓冲首帧...';
         });
+        _hudCtrl.updatePlaybackState(isRealMedia: true, isPlaying: _realPlaying);
       }
 
       await widget.controller.mpvService.openMedia(
@@ -894,6 +914,10 @@ class PlayerPageState extends State<PlayerPage> {
             _pipelineStatus =
                 '正在缓冲合集内第 ${ep.toString().padLeft(2, '0')} 集 · ${nextStream.fileName}';
           });
+          _hudCtrl.updatePlaybackState(
+            isRealMedia: true,
+            isPlaying: _realPlaying,
+          );
         }
         await widget.controller.mpvService.openMedia(
           nextStream.streamUrl,
@@ -1147,6 +1171,7 @@ class PlayerPageState extends State<PlayerPage> {
           _mpvVideoWidth = 0;
           _pipelineStatus = 'TorrServer 起流中 (${streamInfo.formattedSize})...';
         });
+        _hudCtrl.updatePlaybackState(isRealMedia: true, isPlaying: _realPlaying);
       }
 
       await widget.controller.mpvService.openMedia(
@@ -1190,6 +1215,7 @@ class PlayerPageState extends State<PlayerPage> {
       _mpvVideoWidth = 0;
       _pipelineStatus = '本地原画直出：${p.basename(filePath)}';
     });
+    _hudCtrl.updatePlaybackState(isRealMedia: true, isPlaying: _realPlaying);
 
     await widget.controller.mpvService.openMedia(
       filePath,
@@ -1400,13 +1426,31 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
+  Future<void> _openMoegirlWiki(String title) async {
+    final encoded = Uri.encodeComponent(title.trim());
+    final url = 'https://zh.moegirl.org.cn/$encoded';
+    try {
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', url]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [url]);
+      } else {
+        await Process.run('xdg-open', [url]);
+      }
+      widget.onShowToast('已在浏览器打开萌娘百科：$title');
+    } catch (e) {
+      widget.onShowToast('无法打开浏览器：$e');
+    }
+  }
+
   Future<void> _toggleCinemaMode([bool? force]) async {
     final next = force ?? !_cinemaMode;
     setState(() {
       _cinemaMode = next;
       _subtitlePopoverOpen = false;
     });
-    _bumpHudVisibility();
+    // 进出全屏瞬间强制复位控制条悬停态并立刻启动 1.8 秒自动隐藏倒计时
+    _hudCtrl.onFullscreenChanged(next);
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       try {
         final win = WindowManager.instance.getCurrent();
@@ -1495,7 +1539,10 @@ class PlayerPageState extends State<PlayerPage> {
     widget.controller.removeListener(_onControllerUpdated);
     _onlineSearchCtrl.dispose();
     _sideScrollCtrl.dispose();
-    _hudHideTimer?.cancel();
+    _hudCtrl.dispose();
+    _posNotifier.dispose();
+    _durNotifier.dispose();
+    _bufNotifier.dispose();
     _rightHoldTimer?.cancel();
     _osdTimer?.cancel();
     _screenshotBannerTimer?.cancel();
@@ -1507,6 +1554,7 @@ class PlayerPageState extends State<PlayerPage> {
     _errorSub?.cancel();
     _posSub?.cancel();
     _durSub?.cancel();
+    _bufferSub?.cancel();
     _tracksSub?.cancel();
     _widthSub?.cancel();
     super.dispose();
@@ -1521,96 +1569,100 @@ class PlayerPageState extends State<PlayerPage> {
           : widget.controller.gpuInfo.preferredAdapter,
     );
     final gpuStatusBadge = '$gpuShort · ${telemetry.hwdecCurrent}';
-    final curSec = _realPos.inSeconds;
-    final durSec = _realDur.inSeconds.clamp(1, 360000);
 
-    // 1. 真全屏纯黑影院模式（ESC 优先退出）
+    // 1. 真全屏纯黑影院模式（统一由 PlayerHudController 控制全屏光标与顶/底悬浮 UI 自动隐藏）
     if (_cinemaMode) {
       return Material(
         color: RhodesPalette.cinemaBackdrop,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            Center(
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: _buildVideoViewport(
-                  curSec: curSec,
-                  durSec: durSec,
-                  inCinemaMode: true,
-                ),
-              ),
-            ),
-            Positioned(
-              top: 16,
-              left: 20,
-              right: 20,
-              child: AnimatedOpacity(
-                opacity: (!_isRealMedia ||
-                        !_realPlaying ||
-                        _hudVisible ||
-                        _subtitlePopoverOpen)
-                    ? 1.0
-                    : 0.0,
-                duration: const Duration(milliseconds: 220),
-                child: IgnorePointer(
-                  ignoring: _isRealMedia &&
-                      _realPlaying &&
-                      !_hudVisible &&
-                      !_subtitlePopoverOpen,
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 6,
-                        ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.65),
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.14),
-                          ),
-                        ),
-                        child: Text(
-                          '${widget.item.work.title} · EP.${_activeEp.toString().padLeft(2, '0')} · $gpuStatusBadge',
-                          style: RhodesPalette.mono(
-                            fontSize: 12,
-                            color: Colors.white.withValues(alpha: 0.92),
+        child: Listener(
+          behavior: HitTestBehavior.translucent,
+          onPointerHover: (e) => _hudCtrl.handlePointerHover(e.position),
+          child: ListenableBuilder(
+            listenable: _hudCtrl,
+            builder: (context, _) {
+              final showCinemaHud = _hudCtrl.effectiveHudVisible;
+              return MouseRegion(
+                cursor: _hudCtrl.shouldHideCursor
+                    ? SystemMouseCursors.none
+                    : MouseCursor.defer,
+                onExit: (_) => _hudCtrl.onViewportPointerExit(),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Center(
+                      child: AspectRatio(
+                        aspectRatio: 16 / 9,
+                        child: _buildVideoViewport(inCinemaMode: true),
+                      ),
+                    ),
+                    Positioned(
+                      top: 16,
+                      left: 20,
+                      right: 20,
+                      child: AnimatedOpacity(
+                        opacity: showCinemaHud ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 220),
+                        child: IgnorePointer(
+                          ignoring: !showCinemaHud,
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.black.withValues(alpha: 0.65),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.14),
+                                  ),
+                                ),
+                                child: Text(
+                                  '${widget.item.work.title} · EP.${_activeEp.toString().padLeft(2, '0')} · $gpuStatusBadge',
+                                  style: RhodesPalette.mono(
+                                    fontSize: 12,
+                                    color: Colors.white.withValues(alpha: 0.92),
+                                  ),
+                                ),
+                              ),
+                              OutlinedButton.icon(
+                                style: OutlinedButton.styleFrom(
+                                  backgroundColor: RhodesPalette.accentCyan
+                                      .withValues(alpha: 0.18),
+                                  foregroundColor: RhodesPalette.accentCyan,
+                                  side: BorderSide(
+                                    color: RhodesPalette.accentCyan
+                                        .withValues(alpha: 0.5),
+                                  ),
+                                  shape: const StadiumBorder(),
+                                ),
+                                onPressed: () => _toggleCinemaMode(false),
+                                icon: const Icon(
+                                  Icons.fullscreen_exit_rounded,
+                                  size: 16,
+                                ),
+                                label: const Text(
+                                  '退出纯黑影院 (ESC)',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          backgroundColor:
-                              RhodesPalette.accentCyan.withValues(alpha: 0.18),
-                          foregroundColor: RhodesPalette.accentCyan,
-                          side: BorderSide(
-                            color:
-                                RhodesPalette.accentCyan.withValues(alpha: 0.5),
-                          ),
-                          shape: const StadiumBorder(),
-                        ),
-                        onPressed: () => _toggleCinemaMode(false),
-                        icon:
-                            const Icon(Icons.fullscreen_exit_rounded, size: 16),
-                        label: const Text(
-                          '退出纯黑影院 (ESC)',
-                          style: TextStyle(fontSize: 12),
-                        ),
-                      ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ),
-            ),
-          ],
+              );
+            },
+          ),
         ),
       );
     }
 
-    // 2. V3.5.1 一屏剧场主布局：极窄边距 + 左 16:9 大视频 + 右加宽等高片源栏 + 底部单行紧凑通栏选集
+    // 2. V4.1.2 一屏剧场主布局：极窄边距 + 左 16:9 大视频 + 右战术冷灰等高片源栏 + 底部「动画标题+选集」融合主卡片
     return Material(
       color: RhodesPalette.bgCanvas,
       child: RhodesGlobalCanvas(
@@ -1624,9 +1676,8 @@ class PlayerPageState extends State<PlayerPage> {
                   final viewportH = constraints.maxHeight;
                   const hMargin = 18.0;
                   const midGap = 14.0;
-                  const bottomGap = 12.0;
+                  const bottomGap = 16.0;
 
-                  // 取消原 1440 窄居中死限制，左右仅留 18px 极窄安全边距
                   final fullStageW = math.max(320.0, viewportW - hMargin * 2);
                   final isTheaterRow = fullStageW >= 880.0;
 
@@ -1647,8 +1698,6 @@ class PlayerPageState extends State<PlayerPage> {
                             _buildRoundedVideoCard(
                               width: fullStageW,
                               height: videoH,
-                              curSec: curSec,
-                              durSec: durSec,
                             ),
                             const SizedBox(height: bottomGap),
                             _buildRightSourcePanel(
@@ -1656,11 +1705,16 @@ class PlayerPageState extends State<PlayerPage> {
                               height: 360,
                             ),
                             const SizedBox(height: bottomGap),
-                            _buildBottomEpisodesCard(width: fullStageW),
+                            _buildTitleAndEpisodesCard(width: fullStageW),
                             BangumiDetailSection(
                               controller: widget.controller,
                               item: widget.item,
                               width: fullStageW,
+                              onBundleLoaded: (bundle) {
+                                if (mounted) {
+                                  setState(() => _detailBundle = bundle);
+                                }
+                              },
                               onOpenRelatedAnime: (relItem) {
                                 widget.onSwitchAnime?.call(relItem);
                               },
@@ -1672,9 +1726,6 @@ class PlayerPageState extends State<PlayerPage> {
                     );
                   }
 
-                  // 动态一屏剧场等高公式：
-                  // 1. 底部单行紧凑选集仅预留约 110px，把最大垂直空间给到中段视频 + 片源栏
-                  // 2. 右侧片源栏在宽屏下自然占据 420–540px，窄窗保底 380px 并反推 16:9 视频尺寸
                   const reserveEpisodesH = 112.0;
                   final availMiddleH =
                       (viewportH - 26.0 - bottomGap - reserveEpisodesH)
@@ -1707,7 +1758,7 @@ class PlayerPageState extends State<PlayerPage> {
                       hMargin,
                       12,
                       hMargin,
-                      14,
+                      16,
                     ),
                     child: Center(
                       child: SizedBox(
@@ -1715,15 +1766,13 @@ class PlayerPageState extends State<PlayerPage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            // 中段主体行：左严格 16:9 视频卡片 + 右侧加宽等高片源面板
+                            // 中段主体行：左严格 16:9 视频卡片 + 右侧加宽等高战术冷灰片源面板
                             Row(
                               crossAxisAlignment: CrossAxisAlignment.start,
                               children: [
                                 _buildRoundedVideoCard(
                                   width: videoWidth,
                                   height: videoHeight,
-                                  curSec: curSec,
-                                  durSec: durSec,
                                 ),
                                 const SizedBox(width: midGap),
                                 _buildRightSourcePanel(
@@ -1734,14 +1783,19 @@ class PlayerPageState extends State<PlayerPage> {
                             ),
                             const SizedBox(height: bottomGap),
 
-                            // 底部通栏行：紧凑横向选集卡片（与上方左右边缘笔直对齐）
-                            _buildBottomEpisodesCard(width: stageWidth),
+                            // V4.1.2 融合主卡片：上半「动画标题头」+ 下半「选集区」
+                            _buildTitleAndEpisodesCard(width: stageWidth),
 
-                            // V4.0 下滑展示 Bangumi 官方详细资料 / 角色与 CV / Staff / 系列关联
+                            // 下滑展示 Bangumi 剧情简介与评分分布 / 角色与 CV / Staff / 系列关联
                             BangumiDetailSection(
                               controller: widget.controller,
                               item: widget.item,
                               width: stageWidth,
+                              onBundleLoaded: (bundle) {
+                                if (mounted) {
+                                  setState(() => _detailBundle = bundle);
+                                }
+                              },
                               onOpenRelatedAnime: (relItem) {
                                 widget.onSwitchAnime?.call(relItem);
                               },
@@ -1866,7 +1920,7 @@ class PlayerPageState extends State<PlayerPage> {
 
               // 番剧标题
               ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 260),
+                constraints: const BoxConstraints(maxWidth: 300),
                 child: Text(
                   work.title,
                   maxLines: 1,
@@ -1878,31 +1932,6 @@ class PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               ),
-
-              // 评分小徽章
-              if (work.score.trim().isNotEmpty &&
-                  work.score.trim() != '0' &&
-                  work.score.trim() != '0.0') ...[
-                const SizedBox(width: 8),
-                Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 7,
-                    vertical: 2,
-                  ),
-                  decoration: BoxDecoration(
-                    color: RhodesPalette.accentGold.withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(999),
-                  ),
-                  child: Text(
-                    '★ ${work.score}',
-                    style: RhodesPalette.mono(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: RhodesPalette.accentAmber,
-                    ),
-                  ),
-                ),
-              ],
 
               // 当前集数 EP.XX
               const SizedBox(width: 8),
@@ -1927,7 +1956,7 @@ class PlayerPageState extends State<PlayerPage> {
               Tooltip(
                 message: statusPillText,
                 child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 270),
+                  constraints: const BoxConstraints(maxWidth: 280),
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 9,
@@ -1952,16 +1981,12 @@ class PlayerPageState extends State<PlayerPage> {
                 ),
               ),
 
-              // 中间拖动区：吃满剩余宽度，确保收藏按钮与窗口按钮严格靠右
+              // 中间拖动区：吃满剩余宽度，确保窗口控制按钮严格靠右对齐
               const Expanded(
                 child: DragToMoveArea(
                   child: SizedBox.expand(),
                 ),
               ),
-
-              // V4.0 顶栏右侧极简「收藏 / 状态」切换按钮
-              _buildCollectionStatusButton(),
-              const SizedBox(width: 8),
 
               // 最右侧：- □ × 窗口控制按钮
               if (Platform.isWindows ||
@@ -2001,15 +2026,13 @@ class PlayerPageState extends State<PlayerPage> {
   Widget _buildRoundedVideoCard({
     required double width,
     required double height,
-    required int curSec,
-    required int durSec,
   }) {
     return SizedBox(
       width: width,
       height: height,
       child: Container(
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(16),
           border: Border.all(
             color: Colors.white.withValues(alpha: 0.78),
             width: 1,
@@ -2028,68 +2051,52 @@ class PlayerPageState extends State<PlayerPage> {
           ],
         ),
         child: ClipRRect(
-          borderRadius: BorderRadius.circular(17),
-          child: _buildVideoViewport(
-            curSec: curSec,
-            durSec: durSec,
-            inCinemaMode: false,
-          ),
+          borderRadius: BorderRadius.circular(15),
+          child: _buildVideoViewport(inCinemaMode: false),
         ),
       ),
     );
   }
 
-  Widget _buildVideoViewport({
-    required int curSec,
-    required int durSec,
-    required bool inCinemaMode,
-  }) {
+  Widget _buildVideoViewport({required bool inCinemaMode}) {
     final work = widget.item.work;
     final showBackdropOverlay = !_isRealMedia || !_hasFirstVideoFrame;
     final showLoadingIndicator =
         _isBusy || (_isRealMedia && !_hasFirstVideoFrame);
-    final showHud =
-        !_isRealMedia || !_realPlaying || _hudVisible || _subtitlePopoverOpen;
 
-    return MouseRegion(
-      cursor: (!showHud && inCinemaMode)
-          ? SystemMouseCursors.none
-          : MouseCursor.defer,
-      onEnter: (_) => _bumpHudVisibility(),
-      onHover: (_) => _bumpHudVisibility(),
-      onExit: (_) {
-        _hudHideTimer?.cancel();
-        if (_isRealMedia &&
-            _realPlaying &&
-            !_subtitlePopoverOpen &&
-            !_hudHovering) {
-          setState(() => _hudVisible = false);
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerHover: (e) {
+        if (!inCinemaMode) {
+          _hudCtrl.handlePointerHover(e.position);
         }
       },
-      child: Container(
-        color: const Color(0xFF0A0E16),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 1. 底层真实 MPV 视频画面（提前挂载，待第一帧解码就绪后上层随机封面平滑淡出）
-            if (_isRealMedia)
-              GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () {
-                  if (_subtitlePopoverOpen) {
-                    setState(() => _subtitlePopoverOpen = false);
-                    return;
-                  }
-                  widget.controller.mpvService.player.playOrPause();
-                  _bumpHudVisibility();
-                },
-                onDoubleTap: () => _toggleCinemaMode(!_cinemaMode),
-                child: Video(
-                  controller: widget.controller.mpvService.videoController,
-                  controls: NoVideoControls,
-                  fill: Colors.black,
+      child: MouseRegion(
+        onExit: inCinemaMode ? null : (_) => _hudCtrl.onViewportPointerExit(),
+        child: Container(
+          color: const Color(0xFF0A0E16),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              // 1. 底层真实 MPV 视频画面（提前挂载，待第一帧解码就绪后上层随机封面平滑淡出）
+              if (_isRealMedia)
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () {
+                    if (_subtitlePopoverOpen) {
+                      _setSubtitlePopoverOpen(false);
+                      return;
+                    }
+                    widget.controller.mpvService.player.playOrPause();
+                    _bumpHudVisibility();
+                  },
+                  onDoubleTap: () => _toggleCinemaMode(!_cinemaMode),
+                  child: Video(
+                    controller: widget.controller.mpvService.videoController,
+                    controls: NoVideoControls,
+                    fill: Colors.black,
+                  ),
                 ),
-              ),
 
             // 2. V4.0 自定义随机封面层（用户目录 + 内置目录联合随机，防连抽，首帧就绪后 380ms 平滑淡出）
             Positioned.fill(
@@ -2507,7 +2514,7 @@ class PlayerPageState extends State<PlayerPage> {
               Positioned.fill(
                 child: GestureDetector(
                   behavior: HitTestBehavior.translucent,
-                  onTap: () => setState(() => _subtitlePopoverOpen = false),
+                  onTap: () => _setSubtitlePopoverOpen(false),
                   child: const SizedBox.expand(),
                 ),
               ),
@@ -2520,96 +2527,65 @@ class PlayerPageState extends State<PlayerPage> {
                 child: _buildSubtitlePopoverCard(),
               ),
 
-            // 底部半透明深色毛玻璃悬浮播控条（悬停时不自动隐藏）
+            // V4.1.2 底部半透明深色毛玻璃悬浮播控条（局部 ListenableBuilder 驱动显隐 + 独立进度条 ValueNotifier 刷新）
             Positioned(
               left: inCinemaMode ? 24 : 14,
               right: inCinemaMode ? 24 : 14,
               bottom: inCinemaMode ? 20 : 12,
-              child: MouseRegion(
-                onEnter: (_) {
-                  _hudHovering = true;
-                  _hudHideTimer?.cancel();
-                  if (!_hudVisible) setState(() => _hudVisible = true);
-                },
-                onExit: (_) {
-                  _hudHovering = false;
-                  _bumpHudVisibility();
-                },
-                child: AnimatedOpacity(
-                  opacity: showHud ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 220),
-                  child: IgnorePointer(
-                    ignoring: !showHud,
-                    child: ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: Container(
-                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-                        decoration: BoxDecoration(
-                          color: const Color(0xBC0E1520),
-                          borderRadius: BorderRadius.circular(14),
-                          border: Border.all(
-                            color: Colors.white.withValues(alpha: 0.14),
-                          ),
+              child: Listener(
+                behavior: HitTestBehavior.translucent,
+                onPointerHover: (e) =>
+                    _hudCtrl.handlePointerHover(e.position, onControls: true),
+                child: MouseRegion(
+                  onExit: (_) => _hudCtrl.onControlsPointerExit(),
+                  child: ListenableBuilder(
+                    listenable: _hudCtrl,
+                    builder: (context, hudChild) {
+                      final showHud = _hudCtrl.effectiveHudVisible;
+                      return AnimatedOpacity(
+                        opacity: showHud ? 1.0 : 0.0,
+                        duration: const Duration(milliseconds: 220),
+                        child: IgnorePointer(
+                          ignoring: !showHud,
+                          child: hudChild,
                         ),
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            // 进度条行
-                            Row(
-                              children: [
-                                Text(
-                                  _fmt(curSec),
-                                  style: RhodesPalette.mono(
-                                    fontSize: 11,
-                                    color: Colors.white.withValues(alpha: 0.9),
-                                  ),
-                                ),
-                                Expanded(
-                                  child: SliderTheme(
-                                    data: SliderTheme.of(context).copyWith(
-                                      trackHeight: 3.5,
-                                      thumbShape: const RoundSliderThumbShape(
-                                        enabledThumbRadius: 5.5,
-                                      ),
-                                      overlayShape:
-                                          const RoundSliderOverlayShape(
-                                        overlayRadius: 11,
-                                      ),
-                                      activeTrackColor:
-                                          RhodesPalette.accentCyan,
-                                      inactiveTrackColor:
-                                          Colors.white.withValues(alpha: 0.24),
-                                      thumbColor: RhodesPalette.accentCyan,
-                                    ),
-                                    child: Slider(
-                                      min: 0,
-                                      max: durSec.toDouble(),
-                                      value: curSec.clamp(0, durSec).toDouble(),
-                                      onChanged: (v) {
-                                        _bumpHudVisibility();
-                                        if (_isRealMedia) {
-                                          widget.controller.mpvService.player
-                                              .seek(
-                                            Duration(seconds: v.round()),
-                                          );
-                                        }
-                                      },
-                                      onChangeEnd: (_) =>
-                                          _persistCurrentProgress(),
-                                    ),
-                                  ),
-                                ),
-                                Text(
-                                  _fmt(durSec),
-                                  style: RhodesPalette.mono(
-                                    fontSize: 11,
-                                    color: Colors.white.withValues(alpha: 0.9),
-                                  ),
-                                ),
-                              ],
+                      );
+                    },
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(14),
+                      child: BackdropFilter(
+                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                        child: Container(
+                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                          decoration: BoxDecoration(
+                            color: const Color(0xBC0E1520),
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.14),
                             ),
+                          ),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // 局部隔离刷新的进度条、缓冲条与时间文本（不触发外层组件树重建）
+                              _IsolatedProgressBar(
+                                posNotifier: _posNotifier,
+                                durNotifier: _durNotifier,
+                                bufNotifier: _bufNotifier,
+                                formatTime: _fmt,
+                                onScrubStart: () => _hudCtrl.setScrubbing(true),
+                                onSeekSeconds: (sec) {
+                                  _hudCtrl.wakeFromInteraction();
+                                  if (_isRealMedia) {
+                                    widget.controller.mpvService.player
+                                        .seek(Duration(seconds: sec));
+                                  }
+                                },
+                                onScrubEnd: () {
+                                  _hudCtrl.setScrubbing(false);
+                                  _persistCurrentProgress();
+                                },
+                              ),
 
                             // 播控按钮行
                             Row(
@@ -2749,13 +2725,9 @@ class PlayerPageState extends State<PlayerPage> {
                                 MouseRegion(
                                   cursor: SystemMouseCursors.click,
                                   child: GestureDetector(
-                                    onTap: () {
-                                      setState(() {
-                                        _subtitlePopoverOpen =
-                                            !_subtitlePopoverOpen;
-                                      });
-                                      _bumpHudVisibility();
-                                    },
+                                    onTap: () => _setSubtitlePopoverOpen(
+                                      !_subtitlePopoverOpen,
+                                    ),
                                     child: Container(
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 10,
@@ -2911,6 +2883,7 @@ class PlayerPageState extends State<PlayerPage> {
           ],
         ),
       ),
+    ),
     );
   }
 
@@ -3404,6 +3377,8 @@ class PlayerPageState extends State<PlayerPage> {
       height: height,
       child: _PlayerSurfaceCard(
         padding: EdgeInsets.zero,
+        backgroundColor: const Color(0xF5F3F6FA),
+        borderColor: const Color(0xFFDDE5EE),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -4438,9 +4413,11 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  // ==================== 4. BOTTOM FULL-WIDTH EPISODES CARD ====================
+  // ==================== 4. V4.1.2 UNIFIED TITLE HEADER + EPISODES MAIN CARD ====================
 
-  Widget _buildBottomEpisodesCard({required double width}) {
+  Widget _buildTitleAndEpisodesCard({required double width}) {
+    final work = widget.item.work;
+    final detail = _detailBundle?.detail;
     final rules = widget.controller.enabledKazumiRules;
     final safeRuleIdx =
         rules.isEmpty ? 0 : _selectedRuleIndex.clamp(0, rules.length - 1);
@@ -4471,7 +4448,7 @@ class PlayerPageState extends State<PlayerPage> {
           ? '已锁定：$_lockedBtSubGroup · 点击直接连播'
           : 'BT 模式 · 点击集数自动优选起播';
     } else {
-      totalCount = widget.item.work.totalEpisodes.clamp(1, 200);
+      totalCount = work.totalEpisodes.clamp(1, 200);
       routeHint = '本地直读模式 · 独立保存每集续播进度';
     }
 
@@ -4483,15 +4460,289 @@ class PlayerPageState extends State<PlayerPage> {
             : _selectedChunkIndex.clamp(0, chunkCount - 1))
         : (chunkCount == 0 ? 0 : _btChunkIndex.clamp(0, chunkCount - 1));
 
+    final displayTitle = (detail?.displayTitle.isNotEmpty == true)
+        ? detail!.displayTitle
+        : work.title;
+    final originalSub = (detail?.name.isNotEmpty == true &&
+            detail!.name != displayTitle)
+        ? detail.name
+        : (work.originalTitle.isNotEmpty && work.originalTitle != displayTitle
+            ? work.originalTitle
+            : '');
+    final posterUrl = (detail?.posterUrl.isNotEmpty == true)
+        ? detail!.posterUrl
+        : work.posterUrl;
+    final airDateLabel = (detail?.date.isNotEmpty == true)
+        ? '放送 ${detail!.date}'
+        : '${work.year}年';
+    final epsLabel = '全 ${detail?.eps ?? work.totalEpisodes} 话';
+    final scoreStr = (detail != null && detail.score > 0)
+        ? detail.score.toStringAsFixed(1)
+        : (work.score.trim().isNotEmpty &&
+                work.score.trim() != '0' &&
+                work.score.trim() != '0.0'
+            ? work.score.trim()
+            : '暂无');
+    final ratingTotal = detail?.ratingTotal ?? 0;
+
+    final genreTags = ((detail != null && detail.tags.isNotEmpty)
+            ? detail.tags
+            : work.categories)
+        .where(
+          (c) => !const {
+            'all',
+            'season',
+            'seasonal',
+            'past',
+            'top',
+            'movie',
+            'calendar',
+            'local',
+            'category',
+            'search',
+            '日本',
+            'TV',
+          }.contains(c),
+        )
+        .take(5)
+        .toList();
+
     return SizedBox(
       width: width,
       child: _PlayerSurfaceCard(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+        padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 顶部一行：左「| 选集 + 锁定路线胶囊」| 中 Spacer | 右「分组标签 + 共 X 集」严格贴右对齐
+            // 上半部「动画标题头」：左竖版海报 + 中大标题/原名/元信息胶囊 + 右评分/收藏/萌娘百科
+            LayoutBuilder(
+              builder: (context, headerBox) {
+                final compactHeader = headerBox.maxWidth < 760;
+
+                final posterThumb = Container(
+                  width: 68,
+                  height: 96,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(
+                      color: const Color(0xFFE2E8F0),
+                      width: 1,
+                    ),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x1E0F172A),
+                        blurRadius: 12,
+                        offset: Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(9),
+                    child: posterUrl.isNotEmpty
+                        ? RhodesCachedImage(
+                            url: posterUrl,
+                            cacheManager: widget.controller.cacheManager,
+                            width: 68,
+                            height: 96,
+                            cacheWidth: 204,
+                            fit: BoxFit.cover,
+                            alignment: const Alignment(0, -0.15),
+                          )
+                        : Container(
+                            color: const Color(0xFF151E2E),
+                            alignment: Alignment.center,
+                            child: const Icon(
+                              Icons.movie_filter_rounded,
+                              size: 24,
+                              color: RhodesPalette.accentCyan,
+                            ),
+                          ),
+                  ),
+                );
+
+                final titleMetaColumn = Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      displayTitle,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 22,
+                        fontWeight: FontWeight.w800,
+                        height: 1.25,
+                        color: RhodesPalette.textMain,
+                        letterSpacing: -0.2,
+                      ),
+                    ),
+                    if (originalSub.isNotEmpty) ...[
+                      const SizedBox(height: 3),
+                      Text(
+                        originalSub,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w500,
+                          color: RhodesPalette.textMuted,
+                        ),
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        _buildHeaderMetaPill(airDateLabel),
+                        _buildHeaderMetaPill(epsLabel),
+                        for (final tag in genreTags)
+                          _buildHeaderMetaPill(tag, subtle: true),
+                      ],
+                    ),
+                  ],
+                );
+
+                final rightActions = Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  alignment: WrapAlignment.end,
+                  children: [
+                    // 醒目大号评分徽章
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: RhodesPalette.accentGold.withValues(alpha: 0.14),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color:
+                              RhodesPalette.accentGold.withValues(alpha: 0.32),
+                        ),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const Icon(
+                            Icons.star_rounded,
+                            size: 18,
+                            color: RhodesPalette.accentAmber,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            scoreStr,
+                            style: RhodesPalette.mono(
+                              fontSize: 16,
+                              fontWeight: FontWeight.w800,
+                              color: RhodesPalette.accentAmber,
+                            ),
+                          ),
+                          if (ratingTotal > 0) ...[
+                            const SizedBox(width: 6),
+                            Text(
+                              '$ratingTotal人评',
+                              style: const TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                                color: RhodesPalette.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
+                    ),
+                    // 收藏 / 追番状态按钮
+                    _buildCollectionStatusButton(),
+                    // 萌娘百科 ↗ 外链按钮
+                    MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => _openMoegirlWiki(displayTitle),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 6,
+                          ),
+                          decoration: BoxDecoration(
+                            color: RhodesPalette.accentCyan
+                                .withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: RhodesPalette.accentCyan
+                                  .withValues(alpha: 0.34),
+                            ),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                '萌娘百科',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                  color: RhodesPalette.accentCyanDark,
+                                ),
+                              ),
+                              SizedBox(width: 3),
+                              Icon(
+                                Icons.north_east_rounded,
+                                size: 13.5,
+                                color: RhodesPalette.accentCyanDark,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+
+                if (compactHeader) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          posterThumb,
+                          const SizedBox(width: 14),
+                          Expanded(child: titleMetaColumn),
+                        ],
+                      ),
+                      const SizedBox(height: 12),
+                      Align(
+                        alignment: Alignment.centerLeft,
+                        child: rightActions,
+                      ),
+                    ],
+                  );
+                }
+
+                return Row(
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    posterThumb,
+                    const SizedBox(width: 16),
+                    Expanded(child: titleMetaColumn),
+                    const SizedBox(width: 16),
+                    rightActions,
+                  ],
+                );
+              },
+            ),
+
+            // 极细水平分割线（上下各留 14px 呼吸间距）
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 14),
+              child: Divider(height: 1, color: RhodesPalette.hairline),
+            ),
+
+            // 下半部「选集区」：左「| 选集 + 锁定路线胶囊」| 右「分组标签 + 共 X 集」
             Row(
               children: [
                 Expanded(
@@ -4752,27 +5003,130 @@ class PlayerPageState extends State<PlayerPage> {
       }),
     );
   }
+  Widget _buildHeaderMetaPill(String text, {bool subtle = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+      decoration: BoxDecoration(
+        color: subtle ? const Color(0xFFF3F6FA) : const Color(0xFFEAF0F6),
+        borderRadius: BorderRadius.circular(999),
+        border: subtle ? Border.all(color: const Color(0xFFE2E8F0)) : null,
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: subtle ? FontWeight.w600 : FontWeight.w700,
+          color: RhodesPalette.textSecondary,
+        ),
+      ),
+    );
+  }
 }
 
-// ==================== REUSABLE V3.5.1 UI COMPONENTS ====================
+// ==================== REUSABLE V3.5.1 / V4.1.2 UI COMPONENTS ====================
+
+/// 局部独立刷新的进度条 + 缓冲条 + 时间文本，杜绝播放进度回调触发外层 MouseRegion 重建
+class _IsolatedProgressBar extends StatelessWidget {
+  const _IsolatedProgressBar({
+    required this.posNotifier,
+    required this.durNotifier,
+    required this.bufNotifier,
+    required this.formatTime,
+    required this.onScrubStart,
+    required this.onSeekSeconds,
+    required this.onScrubEnd,
+  });
+
+  final ValueNotifier<Duration> posNotifier;
+  final ValueNotifier<Duration> durNotifier;
+  final ValueNotifier<Duration> bufNotifier;
+  final String Function(int sec) formatTime;
+  final VoidCallback onScrubStart;
+  final ValueChanged<int> onSeekSeconds;
+  final VoidCallback onScrubEnd;
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: Listenable.merge([posNotifier, durNotifier, bufNotifier]),
+      builder: (context, _) {
+        final curSec = posNotifier.value.inSeconds;
+        final durSec = durNotifier.value.inSeconds.clamp(1, 360000);
+        final bufSec = bufNotifier.value.inSeconds.clamp(0, durSec);
+        return Row(
+          children: [
+            Text(
+              formatTime(curSec),
+              style: RhodesPalette.mono(
+                fontSize: 11,
+                color: Colors.white.withValues(alpha: 0.9),
+              ),
+            ),
+            Expanded(
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 3.5,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 5.5,
+                  ),
+                  overlayShape: const RoundSliderOverlayShape(
+                    overlayRadius: 11,
+                  ),
+                  activeTrackColor: RhodesPalette.accentCyan,
+                  secondaryActiveTrackColor:
+                      Colors.white.withValues(alpha: 0.42),
+                  inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
+                  thumbColor: RhodesPalette.accentCyan,
+                ),
+                child: Slider(
+                  min: 0,
+                  max: durSec.toDouble(),
+                  value: curSec.clamp(0, durSec).toDouble(),
+                  secondaryTrackValue: bufSec.toDouble(),
+                  onChangeStart: (_) => onScrubStart(),
+                  onChanged: (v) => onSeekSeconds(v.round()),
+                  onChangeEnd: (_) => onScrubEnd(),
+                ),
+              ),
+            ),
+            Text(
+              formatTime(durSec),
+              style: RhodesPalette.mono(
+                fontSize: 11,
+                color: Colors.white.withValues(alpha: 0.9),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
 
 class _PlayerSurfaceCard extends StatelessWidget {
   const _PlayerSurfaceCard({
     required this.child,
     this.padding = const EdgeInsets.all(16),
+    this.backgroundColor,
+    this.borderColor,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
+  final Color? backgroundColor;
+  final Color? borderColor;
 
   @override
   Widget build(BuildContext context) {
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.93),
+        color: backgroundColor ?? Colors.white.withValues(alpha: 0.93),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE3E8EE), width: 1),
+        border: Border.all(
+          color: borderColor ?? const Color(0xFFE3E8EE),
+          width: 1,
+        ),
         boxShadow: const [
           BoxShadow(
             color: Color(0x0C1C242B),

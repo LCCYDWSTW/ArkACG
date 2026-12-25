@@ -509,84 +509,201 @@ class BangumiService {
     return parseCalendarJson(body);
   }
 
-  /// 2. 获取真实纯正日番简中榜单（最多 50 部）：
-  /// season（本季度排名） | past（指定历史季度） | all（总排行） | movie（剧场排行）
-  Future<List<RemoteAnimeEntry>> fetchRanking(
-    String category, {
+  /// V4.1.2 构造 Bangumi 官方真排行浏览接口 URL：
+  /// - 总排行 (`all` / `top`): `GET /v0/subjects?type=2&sort=rank&limit=50&offset={offset}`
+  /// - 剧场排行 (`movie`): `GET /v0/subjects?type=2&cat=3&sort=rank&limit=50&offset={offset}`
+  static Uri buildBrowseRankingUri(
+    String baseUrl, {
+    required String category,
+    int limit = 50,
+    int offset = 0,
+  }) {
+    final base = _trimSlash(baseUrl);
+    final queryParams = <String, String>{
+      'type': '2',
+      if (category == 'movie') 'cat': '3',
+      'sort': 'rank',
+      'limit': '$limit',
+      'offset': '$offset',
+    };
+    return Uri.parse('$base/v0/subjects').replace(queryParameters: queryParams);
+  }
+
+  /// V4.1.2 构造季度排行 `POST /v0/search/subjects` 请求体：
+  /// 凡使用 `sort: "rank"` 时强制携带 `filter.rank: [">0"]`，杜绝无排名 (`rank = 0`) 冷门条目霸榜。
+  static Map<String, dynamic> buildSearchRankingPayload({
+    required String category,
+    required DateTime now,
     AnimeSeasonQuarter? pastQuarter,
-  }) async {
-    await ProxyHttpClient.refreshSystemProxyIfNeeded();
-    final uri = Uri.parse('${_trimSlash(baseUrl)}/v0/search/subjects?limit=50');
-    final now = DateTime.now();
+    bool relaxedMetaTags = false,
+  }) {
     final todayStr =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
-
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted(now);
-    final cacheKey = category == 'past'
-        ? 'bgm_v38_rank_past_${effectivePast.key}.json'
-        : 'bgm_v38_rank_$category.json';
 
     final filter = <String, dynamic>{
-      'type': [2], // 2 = Anime
-      'meta_tags': ['日本'],
+      'type': [2],
+      'meta_tags': relaxedMetaTags ? ['日本'] : ['日本', 'TV'],
     };
-    String sort = 'rank';
+    String sort = 'heat';
 
     if (category == 'season' || category == 'seasonal') {
-      // 当前季度/近 5 个月内已开播的日本 TV 新番（按热度排序）
       final start = DateTime(now.year, now.month - 5, 1);
       final startStr =
           '${start.year}-${start.month.toString().padLeft(2, '0')}-01';
-      filter['meta_tags'] = ['日本', 'TV'];
       filter['air_date'] = ['>=$startStr', '<=$todayStr'];
       sort = 'heat';
     } else if (category == 'past') {
-      // 指定历史季度的日本 TV 番剧
-      filter['meta_tags'] = ['日本', 'TV'];
       filter['air_date'] = [
         '>=${effectivePast.startDateStr}',
         '<=${effectivePast.endDateStr}',
       ];
       sort = effectivePast.year >= now.year - 1 ? 'heat' : 'rank';
-    } else if (category == 'movie') {
-      filter['meta_tags'] = ['日本', '剧场版'];
-      filter['air_date'] = ['<=$todayStr'];
-      sort = 'rank';
     } else {
-      // all / top 总排行（历史高分纯正日番）
       filter['meta_tags'] = ['日本'];
       filter['air_date'] = ['<=$todayStr'];
       sort = 'rank';
     }
 
-    Future<List<RemoteAnimeEntry>> postQuery(Map<String, dynamic> f) async {
-      final payload = jsonEncode({'sort': sort, 'filter': f});
-      final resp = await ProxyHttpClient.postWithRetry(
-        uri,
-        headers: {..._headers, 'Content-Type': 'application/json'},
-        body: payload,
-        timeout: const Duration(seconds: 15),
-      );
-      if (resp.statusCode != 200) {
-        throw HttpException('Bangumi ranking HTTP ${resp.statusCode}');
-      }
-      final body = utf8.decode(resp.bodyBytes);
-      await _writeApiCache(cacheKey, body);
-      final parsed = parseSearchSubjectsJson(body, categoryTag: category);
-      return AnimeContentFilter.filterAndPrioritizeRanking(parsed);
+    if (sort == 'rank') {
+      filter['rank'] = ['>0'];
     }
 
-    var results = await postQuery(filter);
-    // 若同时加 'TV' 导致结果偏少（如部分早期年份标签不全），优雅放宽为仅 ['日本'] 再检索一次
-    if (results.length < 8 &&
+    return {'sort': sort, 'filter': filter};
+  }
+
+  /// V4.1.2 过滤后自动分页补齐收集器（最多翻 [maxPages] 页，每页 [pageSize] 条，按 id 去重并凑满 [targetCount] 部）
+  static Future<List<RemoteAnimeEntry>> collectFilteredRankingPages({
+    required Future<List<RemoteAnimeEntry>> Function(int offset) fetchPage,
+    int targetCount = 50,
+    int pageSize = 50,
+    int maxPages = 3,
+    bool strictJapanese = true,
+  }) async {
+    final collected = <RemoteAnimeEntry>[];
+    final seenIds = <String>{};
+
+    for (int page = 0; page < maxPages && collected.length < targetCount; page++) {
+      final rawPage = await fetchPage(page * pageSize);
+      if (rawPage.isEmpty) break;
+
+      final filtered = AnimeContentFilter.filterAndPrioritizeRanking(
+        rawPage,
+        strictJapanese: strictJapanese,
+      );
+      for (final entry in filtered) {
+        if (seenIds.add(entry.id)) {
+          collected.add(entry);
+          if (collected.length >= targetCount) break;
+        }
+      }
+
+      if (rawPage.length < pageSize) break;
+    }
+
+    return collected.take(targetCount).toList();
+  }
+
+  /// 2. 获取真实纯正日番简中榜单（稳定输出完整 50 部）：
+  /// - `all` / `top`（总排行）: 官方 `GET /v0/subjects?type=2&sort=rank` + 最多 3 页过滤补齐
+  /// - `movie`（剧场排行）: 官方 `GET /v0/subjects?type=2&cat=3&sort=rank` + 最多 3 页过滤补齐
+  /// - `season`（本季度排名） / `past`（指定历史季度）: `POST /v0/search/subjects`（rank 排序强制 `rank: [">0"]`）
+  Future<List<RemoteAnimeEntry>> fetchRanking(
+    String category, {
+    AnimeSeasonQuarter? pastQuarter,
+  }) async {
+    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final now = DateTime.now();
+    final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted(now);
+    final cacheKey = category == 'past'
+        ? 'bgm_v412_rank_past_${effectivePast.key}.json'
+        : 'bgm_v412_rank_$category.json';
+
+    // 总排行 & 剧场排行：直连 Bangumi 官方真排行浏览接口 + 过滤后自动分页补齐至 50 部
+    if (category == 'all' || category == 'top' || category == 'movie') {
+      final results = await collectFilteredRankingPages(
+        targetCount: 50,
+        pageSize: 50,
+        maxPages: 3,
+        fetchPage: (offset) async {
+          final uri = buildBrowseRankingUri(
+            baseUrl,
+            category: category,
+            limit: 50,
+            offset: offset,
+          );
+          final resp = await ProxyHttpClient.getWithRetry(
+            uri,
+            headers: _headers,
+            timeout: const Duration(seconds: 15),
+          );
+          if (resp.statusCode != 200) {
+            throw HttpException('Bangumi browse ranking HTTP ${resp.statusCode}');
+          }
+          final body = utf8.decode(resp.bodyBytes);
+          return parseSearchSubjectsJson(body, categoryTag: category);
+        },
+      );
+
+      if (results.isNotEmpty) {
+        await _writeApiCache(
+          cacheKey,
+          jsonEncode(results.map((e) => e.toJson()).toList()),
+        );
+      }
+      return results;
+    }
+
+    // 本季度排名 & 过去季度：使用 POST /v0/search/subjects，支持分页补齐与 rank>0 约束
+    Future<List<RemoteAnimeEntry>> searchPaged({
+      required bool relaxedMetaTags,
+    }) async {
+      final payloadMap = buildSearchRankingPayload(
+        category: category,
+        now: now,
+        pastQuarter: effectivePast,
+        relaxedMetaTags: relaxedMetaTags,
+      );
+      final payload = jsonEncode(payloadMap);
+      return collectFilteredRankingPages(
+        targetCount: 50,
+        pageSize: 50,
+        maxPages: 2,
+        fetchPage: (offset) async {
+          final uri = Uri.parse(
+            '${_trimSlash(baseUrl)}/v0/search/subjects?limit=50&offset=$offset',
+          );
+          final resp = await ProxyHttpClient.postWithRetry(
+            uri,
+            headers: {..._headers, 'Content-Type': 'application/json'},
+            body: payload,
+            timeout: const Duration(seconds: 15),
+          );
+          if (resp.statusCode != 200) {
+            throw HttpException('Bangumi ranking HTTP ${resp.statusCode}');
+          }
+          final body = utf8.decode(resp.bodyBytes);
+          return parseSearchSubjectsJson(body, categoryTag: category);
+        },
+      );
+    }
+
+    var results = await searchPaged(relaxedMetaTags: false);
+    if (results.length < 12 &&
         (category == 'season' || category == 'seasonal' || category == 'past')) {
-      final relaxed = Map<String, dynamic>.from(filter)..['meta_tags'] = ['日本'];
       try {
-        final broader = await postQuery(relaxed);
+        final broader = await searchPaged(relaxedMetaTags: true);
         if (broader.length > results.length) {
           results = broader;
         }
       } catch (_) {}
+    }
+
+    if (results.isNotEmpty) {
+      await _writeApiCache(
+        cacheKey,
+        jsonEncode(results.map((e) => e.toJson()).toList()),
+      );
     }
     return results;
   }
@@ -704,11 +821,18 @@ class BangumiService {
   }) async {
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted();
     final cacheKey = category == 'past'
-        ? 'bgm_v38_rank_past_${effectivePast.key}.json'
-        : 'bgm_v38_rank_$category.json';
+        ? 'bgm_v412_rank_past_${effectivePast.key}.json'
+        : 'bgm_v412_rank_$category.json';
     final raw = await _readApiCache(cacheKey);
     if (raw == null) return null;
     try {
+      final decoded = jsonDecode(raw);
+      if (decoded is List) {
+        return decoded
+            .whereType<Map<String, dynamic>>()
+            .map(RemoteAnimeEntry.fromJson)
+            .toList();
+      }
       final parsed = parseSearchSubjectsJson(raw, categoryTag: category);
       return AnimeContentFilter.filterAndPrioritizeRanking(parsed);
     } catch (_) {

@@ -21,6 +21,7 @@ import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
+import 'package:anime_client/presentation/player_modal/player_hud_controller.dart';
 import 'package:anime_client/presentation/player_modal/player_shortcut_guard.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
@@ -2271,6 +2272,150 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       } finally {
         if (rootTmp.existsSync()) await rootTmp.delete(recursive: true);
       }
+    });
+  });
+
+  group('V4.1.2 Official Bangumi Ranking API, Pagination Backfill & Player HUD State Machine', () {
+    test('builds exact GET /v0/subjects?type=2&sort=rank (all) and cat=3 (movie) URIs plus rank>0 guard on search', () {
+      final allUri = BangumiService.buildBrowseRankingUri(
+        'https://api.bgm.tv/',
+        category: 'all',
+        limit: 50,
+        offset: 0,
+      );
+      expect(allUri.path, '/v0/subjects');
+      expect(allUri.queryParameters['type'], '2');
+      expect(allUri.queryParameters['sort'], 'rank');
+      expect(allUri.queryParameters['limit'], '50');
+      expect(allUri.queryParameters['offset'], '0');
+      expect(allUri.queryParameters.containsKey('cat'), isFalse);
+
+      final movieUri = BangumiService.buildBrowseRankingUri(
+        'https://api.bgm.tv',
+        category: 'movie',
+        limit: 50,
+        offset: 50,
+      );
+      expect(movieUri.path, '/v0/subjects');
+      expect(movieUri.queryParameters['type'], '2');
+      expect(movieUri.queryParameters['cat'], '3');
+      expect(movieUri.queryParameters['sort'], 'rank');
+      expect(movieUri.queryParameters['offset'], '50');
+
+      // 历史较早季度采用 sort=rank 时必须强制携带 filter.rank: [">0"]
+      final pastOldPayload = BangumiService.buildSearchRankingPayload(
+        category: 'past',
+        now: DateTime(2026, 12, 25),
+        pastQuarter: const AnimeSeasonQuarter(year: 2022, quarter: 4),
+      );
+      expect(pastOldPayload['sort'], 'rank');
+      final pastFilter = pastOldPayload['filter'] as Map<String, dynamic>;
+      expect(pastFilter['rank'], ['>0']);
+      expect(pastFilter['meta_tags'], ['日本', 'TV']);
+    });
+
+    test('collectFilteredRankingPages automatically paginates up to 3 pages and backfills 50 pure Japanese entries', () async {
+      final requestedOffsets = <int>[];
+
+      final result = await BangumiService.collectFilteredRankingPages(
+        targetCount: 50,
+        pageSize: 50,
+        maxPages: 3,
+        fetchPage: (offset) async {
+          requestedOffsets.add(offset);
+          final page = <RemoteAnimeEntry>[];
+          for (int i = 0; i < 50; i++) {
+            final globalIdx = offset + i;
+            // 每页混入 25 部国产/欧美杂番 + 25 部纯正日番高分神作（且部分跨页重复）
+            final isForeign = i % 2 == 1;
+            final idNum = (offset > 0 && i == 0) ? 0 : globalIdx;
+            page.add(
+              RemoteAnimeEntry(
+                id: 'bgm_$idNum',
+                bangumiId: idNum,
+                titleCn: isForeign ? '杂番$globalIdx' : '神作日番$globalIdx',
+                titleOriginal:
+                    isForeign ? '杂番$globalIdx' : '名作アニメ$globalIdx',
+                description: '用于分页补齐测试的标准简介文本。',
+                score: '8.8',
+                numericScore: 8.8,
+                ratingTotal: 5000,
+                year: 2020,
+                airDateStr: '2020-04-01',
+                airDay: 1,
+                airTime: '2020-04-01',
+                posterUrl: 'https://example.com/$idNum.jpg',
+                categories: const ['all'],
+                rawMetaTags: isForeign ? const ['国产'] : const ['日本', 'TV'],
+              ),
+            );
+          }
+          return page;
+        },
+      );
+
+      // 首页 25 条 -> 第 2 页补 24 条（去重 1 条）-> 第 3 页补齐至满 50 条
+      expect(requestedOffsets, [0, 50, 100]);
+      expect(result.length, 50);
+      expect(result.map((e) => e.id).toSet().length, 50);
+      expect(result.every((e) => !e.titleCn.startsWith('杂番')), isTrue);
+    });
+
+    test('PlayerHudController filters <=4px jitter, resets hover on fullscreen, hides cursor, and hides quickly on exit', () async {
+      final ctrl = PlayerHudController(
+        autoHideDelay: const Duration(milliseconds: 90),
+        exitHideDelay: const Duration(milliseconds: 30),
+        pointerMoveThresholdPx: 4.0,
+      );
+      addTearDown(ctrl.dispose);
+
+      // 1. 开始真实播放后自动计时并在 autoHideDelay 后隐藏
+      ctrl.updatePlaybackState(isRealMedia: true, isPlaying: true);
+      expect(ctrl.effectiveHudVisible, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(ctrl.effectiveHudVisible, isFalse);
+
+      // 2. 先记录一次真实移动（唤醒），紧接着 <=4px 微抖动/假 Hover 绝不重置倒计时
+      expect(ctrl.handlePointerHover(const Offset(100, 100)), isTrue);
+      expect(ctrl.effectiveHudVisible, isTrue);
+      await Future<void>.delayed(const Duration(milliseconds: 55));
+      expect(ctrl.handlePointerHover(const Offset(102, 101)), isFalse); // distance ~2.24 <= 4.0
+      await Future<void>.delayed(const Duration(milliseconds: 60));
+      expect(ctrl.effectiveHudVisible, isFalse);
+
+      // 3. 模拟在底部控制条上悬停后点击「纯黑全屏」：进全屏瞬间必须强制复位 isHoveringControls=false，
+      //    即使不再移动鼠标，1.8s（测试为 90ms）后也必须连同光标一并隐藏
+      expect(ctrl.handlePointerHover(const Offset(500, 500), onControls: true), isTrue);
+      expect(ctrl.isHoveringControls, isTrue);
+      ctrl.onFullscreenChanged(true);
+      expect(ctrl.isFullscreen, isTrue);
+      expect(ctrl.isHoveringControls, isFalse);
+      expect(ctrl.effectiveHudVisible, isTrue);
+      expect(ctrl.shouldHideCursor, isFalse);
+
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(ctrl.effectiveHudVisible, isFalse);
+      expect(ctrl.shouldHideCursor, isTrue);
+
+      // 4. 全屏隐藏状态下真实移动超过 4px 立即恢复显示与光标
+      expect(ctrl.handlePointerHover(const Offset(520, 500)), isTrue);
+      expect(ctrl.effectiveHudVisible, isTrue);
+      expect(ctrl.shouldHideCursor, isFalse);
+
+      // 5. 字幕浮层打开时暂停自动隐藏，关闭后恢复自动隐藏
+      ctrl.setSubtitlePopoverOpen(true);
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(ctrl.effectiveHudVisible, isTrue);
+      ctrl.setSubtitlePopoverOpen(false);
+      await Future<void>.delayed(const Duration(milliseconds: 130));
+      expect(ctrl.effectiveHudVisible, isFalse);
+
+      // 6. 鼠标移出视频画布后在 exitHideDelay (<=200ms) 内快速收起
+      ctrl.onFullscreenChanged(false);
+      expect(ctrl.effectiveHudVisible, isTrue);
+      ctrl.onViewportPointerExit();
+      await Future<void>.delayed(const Duration(milliseconds: 55));
+      expect(ctrl.effectiveHudVisible, isFalse);
     });
   });
 }

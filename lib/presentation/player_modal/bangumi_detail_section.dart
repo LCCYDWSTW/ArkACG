@@ -1,5 +1,3 @@
-import 'dart:io';
-
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
@@ -9,8 +7,8 @@ import '../../core/network/proxy_http_client.dart';
 import '../../core/services/bangumi_service.dart';
 import '../../domain/models/anime_models.dart';
 
-/// V4.0 播放页下滑详细资料模块（直连 Bangumi 官方 v0 API，绝不爬取萌娘百科）：
-/// 1. 完整番剧介绍、标签、评分分布与制作常用信息 + 「萌娘百科 ↗」默认浏览器外链
+/// V4.1.2 播放页下滑详细资料模块（直连 Bangumi 官方 v0 API，绝不爬取萌娘百科）：
+/// 1. 剧情简介与评分分布 + 常用制作信息（主标题、原名、评分与萌娘百科外链已收纳进上方「动画标题 + 选集」融合主卡片）
 /// 2. 角色与声优（CV）横向卡片/网格
 /// 3. 制作阵容（Staff）核心职位列表
 /// 4. 系列关联（前作 / 续作 / OVA / 剧场版）海报横排卡片，点击直达对应番剧播放页
@@ -22,6 +20,7 @@ class BangumiDetailSection extends StatefulWidget {
     required this.width,
     required this.onOpenRelatedAnime,
     required this.onShowToast,
+    this.onBundleLoaded,
   });
 
   final AppController controller;
@@ -29,6 +28,7 @@ class BangumiDetailSection extends StatefulWidget {
   final double width;
   final ValueChanged<AnimeShowcaseItem> onOpenRelatedAnime;
   final ValueChanged<String> onShowToast;
+  final ValueChanged<BangumiSubjectBundle?>? onBundleLoaded;
 
   @override
   State<BangumiDetailSection> createState() => _BangumiDetailSectionState();
@@ -75,6 +75,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
         _loading = false;
         _loadError = null;
       });
+      widget.onBundleLoaded?.call(null);
       return;
     }
     if (!forceReload &&
@@ -102,29 +103,13 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
         _loading = false;
         _loadError = bundle.isEmpty ? '详细资料加载超时或网络波动' : null;
       });
+      widget.onBundleLoaded?.call(bundle.isEmpty ? null : bundle);
     } catch (_) {
       if (!mounted || token != _requestToken) return;
       setState(() {
         _loading = false;
         _loadError = '详细资料加载超时，请点击重新加载';
       });
-    }
-  }
-
-  Future<void> _openMoegirlWiki(String title) async {
-    final encoded = Uri.encodeComponent(title.trim());
-    final url = 'https://zh.moegirl.org.cn/$encoded';
-    try {
-      if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', url]);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', [url]);
-      } else {
-        await Process.run('xdg-open', [url]);
-      }
-      widget.onShowToast('已在浏览器打开萌娘百科：$title');
-    } catch (e) {
-      widget.onShowToast('无法打开浏览器：$e');
     }
   }
 
@@ -139,8 +124,6 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
     final summaryText = (detail?.summary.isNotEmpty == true)
         ? detail!.summary
         : (work.description.isNotEmpty ? work.description : '暂无详细剧情简介');
-    final displayTitle =
-        detail?.displayTitle.isNotEmpty == true ? detail!.displayTitle : work.title;
     final tags = (detail != null && detail.tags.isNotEmpty)
         ? detail.tags
         : work.categories
@@ -165,8 +148,8 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          const SizedBox(height: 14),
-          // 1. 完整番剧介绍、标签、评分分布与常用信息 + 萌娘百科外链
+          const SizedBox(height: 16),
+          // 1. 剧情简介与评分分布 + 制作常用信息（无重复标题与萌娘外链，统一 16px 圆角 / 20px 内边距）
           _buildGlassCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -183,7 +166,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                     ),
                     const SizedBox(width: 8),
                     const Text(
-                      '番剧资料与简介',
+                      '剧情简介与评分分布',
                       style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
@@ -275,89 +258,17 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                           ),
                         ),
                       ),
-                    const Spacer(),
-                    // 极简外链按钮：萌娘百科 ↗（默认浏览器打开，零爬虫）
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () => _openMoegirlWiki(displayTitle),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 5,
-                          ),
-                          decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan
-                                .withValues(alpha: 0.11),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: RhodesPalette.accentCyan
-                                  .withValues(alpha: 0.34),
-                            ),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '萌娘百科',
-                                style: TextStyle(
-                                  fontSize: 11.5,
-                                  fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.accentCyanDark,
-                                ),
-                              ),
-                              SizedBox(width: 3),
-                              Icon(
-                                Icons.north_east_rounded,
-                                size: 13,
-                                color: RhodesPalette.accentCyanDark,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
                   ],
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 14),
 
-                // 元信息行 + 评分分布
+                // 剧情简介 + 评分分布
                 LayoutBuilder(
                   builder: (context, box) {
                     final wide = box.maxWidth >= 780;
                     final leftInfo = Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Wrap(
-                          spacing: 10,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (work.originalTitle.isNotEmpty)
-                              Text(
-                                work.originalTitle,
-                                style: const TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight: FontWeight.w600,
-                                  color: RhodesPalette.textSecondary,
-                                ),
-                              ),
-                            _metaPill(
-                              detail?.date.isNotEmpty == true
-                                  ? '放送 ${detail!.date}'
-                                  : '${work.year}年',
-                            ),
-                            _metaPill(
-                              '全 ${detail?.eps ?? work.totalEpisodes} 话',
-                            ),
-                            if (detail != null && detail.score > 0)
-                              _metaPill(
-                                '★ ${detail.score.toStringAsFixed(1)} (${detail.ratingTotal}人评)',
-                                accent: true,
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
                         SelectableText(
                           summaryText,
                           style: const TextStyle(
@@ -480,7 +391,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
 
           // 2. 角色与声优（CV）横向卡片网格
           if (characters.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _buildGlassCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -513,7 +424,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
 
           // 3. 制作阵容（Staff）
           if (staff.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _buildGlassCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -577,7 +488,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
 
           // 4. 系列关联（仅动画条目，点击直达播放页）
           if (relations.isNotEmpty) ...[
-            const SizedBox(height: 14),
+            const SizedBox(height: 16),
             _buildGlassCard(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -617,16 +528,16 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
 
   Widget _buildGlassCard({required Widget child}) {
     return Container(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.90),
+        color: Colors.white.withValues(alpha: 0.93),
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: Colors.white),
+        border: Border.all(color: const Color(0xFFE3E8EE), width: 1),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0F1C242B),
-            blurRadius: 18,
-            offset: Offset(0, 6),
+            color: Color(0x0C1C242B),
+            blurRadius: 16,
+            offset: Offset(0, 4),
           ),
         ],
       ),
@@ -666,26 +577,6 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
           ),
         ],
       ],
-    );
-  }
-
-  Widget _metaPill(String text, {bool accent = false}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: accent
-            ? RhodesPalette.accentGold.withValues(alpha: 0.16)
-            : const Color(0xFFEEF3F8),
-        borderRadius: BorderRadius.circular(999),
-      ),
-      child: Text(
-        text,
-        style: RhodesPalette.mono(
-          fontSize: 11,
-          fontWeight: FontWeight.w700,
-          color: accent ? RhodesPalette.accentAmber : RhodesPalette.textSecondary,
-        ),
-      ),
     );
   }
 
