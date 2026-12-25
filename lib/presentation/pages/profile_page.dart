@@ -268,16 +268,17 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     required int watchedCount,
     required int galleryCount,
   }) {
+    final p = AppThemePalette.of(context);
     return Container(
       height: 226,
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: Colors.white, width: 1.2),
-        boxShadow: const [
+        border: Border.all(color: p.glassBorder, width: 1.2),
+        boxShadow: [
           BoxShadow(
-            color: Color(0x181C242B),
+            color: p.shadowColor,
             blurRadius: 28,
-            offset: Offset(0, 10),
+            offset: const Offset(0, 10),
           ),
         ],
       ),
@@ -426,17 +427,17 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                 width: 26,
                                 height: 26,
                                 decoration: BoxDecoration(
-                                  color: RhodesPalette.accentCyan,
+                                  color: p.accent,
                                   shape: BoxShape.circle,
                                   border: Border.all(
                                     color: Colors.white,
                                     width: 1.5,
                                   ),
                                 ),
-                                child: const Icon(
+                                child: Icon(
                                   Icons.camera_alt_rounded,
                                   size: 13,
-                                  color: Colors.white,
+                                  color: p.onAccent,
                                 ),
                               ),
                             ),
@@ -465,18 +466,18 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                 fontWeight: FontWeight.w800,
                                 color: Colors.white,
                               ),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding:
-                                    EdgeInsets.symmetric(vertical: 4),
+                                    const EdgeInsets.symmetric(vertical: 4),
                                 enabledBorder: UnderlineInputBorder(
                                   borderSide: BorderSide(
-                                    color: RhodesPalette.accentCyan,
+                                    color: p.accent,
                                   ),
                                 ),
                                 focusedBorder: UnderlineInputBorder(
                                   borderSide: BorderSide(
-                                    color: RhodesPalette.accentCyan,
+                                    color: p.accent,
                                     width: 2,
                                   ),
                                 ),
@@ -530,18 +531,18 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                 fontSize: 13,
                                 color: Colors.white,
                               ),
-                              decoration: const InputDecoration(
+                              decoration: InputDecoration(
                                 isDense: true,
                                 contentPadding:
-                                    EdgeInsets.symmetric(vertical: 3),
+                                    const EdgeInsets.symmetric(vertical: 3),
                                 enabledBorder: UnderlineInputBorder(
                                   borderSide: BorderSide(
-                                    color: RhodesPalette.accentCyan,
+                                    color: p.accent,
                                   ),
                                 ),
                                 focusedBorder: UnderlineInputBorder(
                                   borderSide: BorderSide(
-                                    color: RhodesPalette.accentCyan,
+                                    color: p.accent,
                                     width: 1.5,
                                   ),
                                 ),
@@ -603,6 +604,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     bool highlight = false,
     required VoidCallback onTap,
   }) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -611,26 +613,26 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
           decoration: BoxDecoration(
             color: highlight
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.92)
+                ? p.accent.withValues(alpha: 0.94)
                 : const Color(0x8A0F172A),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: highlight
-                  ? RhodesPalette.accentCyan
+                  ? p.accent
                   : Colors.white.withValues(alpha: 0.24),
             ),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon, size: 14, color: Colors.white),
+              Icon(icon, size: 14, color: highlight ? p.onAccent : Colors.white),
               const SizedBox(width: 5),
               Text(
                 label,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: Colors.white,
+                  color: highlight ? p.onAccent : Colors.white,
                 ),
               ),
             ],
@@ -673,29 +675,30 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
   }
 
   Widget _buildRecentSection(List<PlaybackMemoryEntry> recent) {
+    final p = AppThemePalette.of(context);
     return FrostedGlassBox(
       blur: 22,
       borderRadius: BorderRadius.circular(20),
-      color: const Color(0xCCFFFFFF),
-      borderColor: Colors.white,
+      color: p.glassCard,
+      borderColor: p.glassBorder,
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
             children: [
-              const Icon(
+              Icon(
                 Icons.history_rounded,
                 size: 18,
-                color: RhodesPalette.accentCyanDark,
+                color: p.accentText,
               ),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '最近观看（断点续播）',
                 style: TextStyle(
                   fontSize: 16,
                   fontWeight: FontWeight.w700,
-                  color: RhodesPalette.textMain,
+                  color: p.textPrimary,
                 ),
               ),
               const SizedBox(width: 8),
@@ -703,18 +706,18 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                 '${recent.length} 部',
                 style: RhodesPalette.mono(
                   fontSize: 11.5,
-                  color: RhodesPalette.textMuted,
+                  color: p.textMuted,
                 ),
               ),
             ],
           ),
           const SizedBox(height: 14),
           if (recent.isEmpty)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 20),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
               child: Text(
                 '暂无观看记录。开始播放任意番剧后，将自动记录集数、秒数与所选片源路线。',
-                style: TextStyle(fontSize: 13, color: RhodesPalette.textMuted),
+                style: TextStyle(fontSize: 13, color: p.textMuted),
               ),
             )
           else
@@ -753,11 +756,12 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     required Map<String, List<CollectionEntry>> grouped,
     required int totalFiltered,
   }) {
+    final p = AppThemePalette.of(context);
     return FrostedGlassBox(
       blur: 22,
       borderRadius: BorderRadius.circular(20),
-      color: const Color(0xCCFFFFFF),
-      borderColor: Colors.white,
+      color: p.glassCard,
+      borderColor: p.glassBorder,
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -771,18 +775,18 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
               Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.star_rounded,
                     size: 19,
-                    color: RhodesPalette.accentCyanDark,
+                    color: p.accentText,
                   ),
                   const SizedBox(width: 7),
-                  const Text(
+                  Text(
                     '我的收藏',
                     style: TextStyle(
                       fontSize: 16,
                       fontWeight: FontWeight.w700,
-                      color: RhodesPalette.textMain,
+                      color: p.textPrimary,
                     ),
                   ),
                   const SizedBox(width: 12),
@@ -809,9 +813,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                               vertical: 5,
                             ),
                             decoration: BoxDecoration(
-                              color: active
-                                  ? RhodesPalette.accentCyan
-                                  : const Color(0xFFF1F5F9),
+                              color: active ? p.accent : p.surfaceSubtle,
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
@@ -819,9 +821,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
-                                color: active
-                                    ? Colors.white
-                                    : RhodesPalette.textSecondary,
+                                color: active ? p.onAccent : p.textSecondary,
                               ),
                             ),
                           ),
@@ -838,9 +838,9 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                   Container(
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFEDF2F7),
+                      color: p.surfaceSubtle,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                      border: Border.all(color: p.borderSubtle),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -866,12 +866,12 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
           ),
           const SizedBox(height: 16),
           if (totalFiltered == 0)
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 28),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
               child: Center(
                 child: Text(
                   '当前分类下暂无收藏番剧，可在播放页顶栏点击「收藏」一键加入追番清单。',
-                  style: TextStyle(fontSize: 13, color: RhodesPalette.textMuted),
+                  style: TextStyle(fontSize: 13, color: p.textMuted),
                 ),
               ),
             )
@@ -895,17 +895,17 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                             width: 3,
                             height: 14,
                             decoration: BoxDecoration(
-                              color: RhodesPalette.accentCyan,
+                              color: p.accent,
                               borderRadius: BorderRadius.circular(4),
                             ),
                           ),
                           const SizedBox(width: 8),
                           Text(
                             group.key,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 14,
                               fontWeight: FontWeight.w700,
-                              color: RhodesPalette.textMain,
+                              color: p.textPrimary,
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -913,7 +913,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                             '${group.value.length} 部',
                             style: RhodesPalette.mono(
                               fontSize: 11,
-                              color: RhodesPalette.textMuted,
+                              color: p.textMuted,
                             ),
                           ),
                         ],
@@ -954,6 +954,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
   }
 
   Widget _groupToggleChip(String label, String mode) {
+    final p = AppThemePalette.of(context);
     final active = _collectionGroupMode == mode;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -963,7 +964,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.textMain : Colors.transparent,
+            color: active ? p.accent : Colors.transparent,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -971,7 +972,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active ? p.onAccent : p.textSecondary,
             ),
           ),
         ),
@@ -983,6 +984,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     required List<File> userBackdrops,
     required List<String> bundledBackdrops,
   }) {
+    final pal = AppThemePalette.of(context);
     final total = userBackdrops.length + bundledBackdrops.length;
     return DropTarget(
       onDragEntered: (_) => setState(() => _isDraggingBackdrops = true),
@@ -1001,11 +1003,9 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
         blur: 22,
         borderRadius: BorderRadius.circular(20),
         color: _isDraggingBackdrops
-            ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-            : const Color(0xCCFFFFFF),
-        borderColor: _isDraggingBackdrops
-            ? RhodesPalette.accentCyan
-            : Colors.white,
+            ? pal.accentSoft
+            : pal.glassCard,
+        borderColor: _isDraggingBackdrops ? pal.accent : pal.glassBorder,
         padding: const EdgeInsets.all(20),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1019,18 +1019,18 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(
+                    Icon(
                       Icons.photo_library_outlined,
                       size: 18,
-                      color: RhodesPalette.accentCyanDark,
+                      color: pal.accentText,
                     ),
                     const SizedBox(width: 8),
-                    const Text(
+                    Text(
                       '随机起播加载封面图库',
                       style: TextStyle(
                         fontSize: 16,
                         fontWeight: FontWeight.w700,
-                        color: RhodesPalette.textMain,
+                        color: pal.textPrimary,
                       ),
                     ),
                     const SizedBox(width: 8),
@@ -1038,7 +1038,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                       '自定义 ${userBackdrops.length} 张 · 内置 ${bundledBackdrops.length} 张',
                       style: RhodesPalette.mono(
                         fontSize: 11,
-                        color: RhodesPalette.textMuted,
+                        color: pal.textMuted,
                       ),
                     ),
                   ],
@@ -1048,8 +1048,8 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                   children: [
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        foregroundColor: RhodesPalette.textMain,
-                        side: const BorderSide(color: Color(0xFFD5E0EC)),
+                        foregroundColor: pal.textPrimary,
+                        side: BorderSide(color: pal.borderSubtle),
                         shape: const StadiumBorder(),
                       ),
                       onPressed: _openBackdropsDir,
@@ -1059,8 +1059,8 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                     const SizedBox(width: 8),
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: RhodesPalette.accentCyan,
-                        foregroundColor: Colors.white,
+                        backgroundColor: pal.accent,
+                        foregroundColor: pal.onAccent,
                         elevation: 0,
                         shape: const StadiumBorder(),
                       ),
@@ -1085,23 +1085,23 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(vertical: 34),
                 decoration: BoxDecoration(
-                  color: const Color(0xFFF8FAFC),
+                  color: pal.surfaceSubtle,
                   borderRadius: BorderRadius.circular(14),
-                  border: Border.all(color: const Color(0xFFDDE5EE)),
+                  border: Border.all(color: pal.borderSubtle),
                 ),
-                child: const Column(
+                child: Column(
                   children: [
                     Icon(
                       Icons.cloud_upload_outlined,
                       size: 32,
-                      color: RhodesPalette.textPlaceholder,
+                      color: pal.textMuted,
                     ),
-                    SizedBox(height: 8),
+                    const SizedBox(height: 8),
                     Text(
                       '点击右上角添加图片，或直接将本地壁纸拖拽到此处导入',
                       style: TextStyle(
                         fontSize: 13,
-                        color: RhodesPalette.textMuted,
+                        color: pal.textMuted,
                       ),
                     ),
                   ],
@@ -1139,9 +1139,9 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
             const SizedBox(height: 12),
             Text(
               '每次打开播放页随机展示，至少 2 张时自动防连抽 · 也可直接拖拽图片文件到此区域导入（当前共 $total 张生效）。',
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 11.5,
-                color: RhodesPalette.textMuted,
+                color: pal.textMuted,
               ),
             ),
           ],
@@ -1175,6 +1175,7 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final m = widget.memory;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1186,18 +1187,16 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
           duration: const Duration(milliseconds: 160),
           width: 304,
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: p.surfaceElevated,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: _hovered
-                  ? RhodesPalette.accentCyan.withValues(alpha: 0.6)
-                  : const Color(0xFFE4ECF4),
+                  ? p.accent.withValues(alpha: 0.65)
+                  : p.borderSubtle,
             ),
             boxShadow: [
               BoxShadow(
-                color: _hovered
-                    ? const Color(0x1E1C242B)
-                    : const Color(0x0D1C242B),
+                color: _hovered ? p.shadowColor : p.shadowColor.withValues(alpha: 0.06),
                 blurRadius: _hovered ? 16 : 8,
                 offset: const Offset(0, 4),
               ),
@@ -1244,18 +1243,18 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
                                         fontSize: 13.5,
                                         fontWeight: FontWeight.w700,
                                         color: _hovered
-                                            ? RhodesPalette.accentCyanDark
-                                            : RhodesPalette.textMain,
+                                            ? p.accentText
+                                            : p.textPrimary,
                                       ),
                                     ),
                                   ),
                                   if (_hovered)
                                     GestureDetector(
                                       onTap: widget.onDelete,
-                                      child: const Icon(
+                                      child: Icon(
                                         Icons.close_rounded,
                                         size: 15,
-                                        color: RhodesPalette.textMuted,
+                                        color: p.textMuted,
                                       ),
                                     ),
                                 ],
@@ -1266,7 +1265,7 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
                                 style: RhodesPalette.mono(
                                   fontSize: 11.5,
                                   fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.accentCyanDark,
+                                  color: p.accentText,
                                 ),
                               ),
                               const SizedBox(height: 6),
@@ -1276,17 +1275,17 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
                                   vertical: 2,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFF1F5F9),
+                                  color: p.surfaceSubtle,
                                   borderRadius: BorderRadius.circular(6),
                                 ),
                                 child: Text(
                                   m.sourceRouteBadge,
                                   maxLines: 1,
                                   overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w600,
-                                    color: RhodesPalette.textSecondary,
+                                    color: p.textSecondary,
                                   ),
                                 ),
                               ),
@@ -1301,10 +1300,8 @@ class _RecentPlaybackCardState extends State<_RecentPlaybackCard> {
                   height: 3.5,
                   child: LinearProgressIndicator(
                     value: m.progressRatio.clamp(0.02, 1.0),
-                    backgroundColor: const Color(0xFFEAF0F6),
-                    valueColor: const AlwaysStoppedAnimation(
-                      RhodesPalette.accentCyan,
-                    ),
+                    backgroundColor: p.surfaceSubtle,
+                    valueColor: AlwaysStoppedAnimation(p.accent),
                   ),
                 ),
               ],
@@ -1390,6 +1387,7 @@ class _BackdropThumbTileState extends State<_BackdropThumbTile> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1403,9 +1401,7 @@ class _BackdropThumbTileState extends State<_BackdropThumbTile> {
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             border: Border.all(
-              color: _hovered
-                  ? RhodesPalette.accentCyan
-                  : const Color(0xFFDDE5EE),
+              color: _hovered ? p.accent : p.borderSubtle,
               width: _hovered ? 1.5 : 1.0,
             ),
             boxShadow: [

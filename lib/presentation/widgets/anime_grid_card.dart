@@ -27,12 +27,13 @@ class GridDensitySelector extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Container(
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
-        color: const Color(0xFFEDF2F7),
+        color: p.surfaceMuted,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFFE2E8F0)),
+        border: Border.all(color: p.cardBorder),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -52,15 +53,14 @@ class GridDensitySelector extends StatelessWidget {
                     vertical: 4.5,
                   ),
                   decoration: BoxDecoration(
-                    color:
-                        active ? RhodesPalette.accentCyan : Colors.transparent,
+                    color: active ? p.accent : Colors.transparent,
                     borderRadius: BorderRadius.circular(999),
                     boxShadow: active
-                        ? const [
+                        ? [
                             BoxShadow(
-                              color: Color(0x2618C8C4),
+                              color: p.accent.withValues(alpha: 0.28),
                               blurRadius: 6,
-                              offset: Offset(0, 2),
+                              offset: const Offset(0, 2),
                             ),
                           ]
                         : null,
@@ -70,8 +70,7 @@ class GridDensitySelector extends StatelessWidget {
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                      color:
-                          active ? Colors.white : RhodesPalette.textSecondary,
+                      color: active ? p.onAccent : p.textSecondary,
                     ),
                   ),
                 ),
@@ -190,6 +189,8 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
   }
 
   Widget _buildSeamlessFadeCard(Work work) {
+    final p = AppThemePalette.of(context);
+    final cardSurface = p.isDark ? const Color(0xFF172131) : Colors.white;
     final titleFontSize = widget.isDense ? 13.0 : 14.0;
     final metaFontSize = widget.isDense ? 10.5 : 11.5;
     final badge = (widget.badgeText != null && widget.badgeText!.isNotEmpty)
@@ -214,29 +215,26 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
           curve: Curves.easeOutCubic,
           transform: Matrix4.translationValues(0, _hovered ? -4.0 : 0.0, 0),
           decoration: BoxDecoration(
-            color: Colors.white,
+            color: cardSurface,
             borderRadius: BorderRadius.circular(16),
             border: Border.all(
               color: _hovered
-                  ? RhodesPalette.accentCyan.withValues(alpha: 0.42)
-                  : const Color(0x0F0F172A),
+                  ? p.accent.withValues(alpha: 0.55)
+                  : p.cardBorder,
               width: 1.0,
             ),
             boxShadow: [
               BoxShadow(
-                color: _hovered
-                    ? const Color(0x220F172A)
-                    : const Color(0x100F172A),
+                color: p.shadowColor,
                 blurRadius: _hovered ? 26 : 16,
                 offset: Offset(0, _hovered ? 12 : 6),
               ),
-              BoxShadow(
-                color: _hovered
-                    ? const Color(0x1218C8C4)
-                    : const Color(0x080F172A),
-                blurRadius: _hovered ? 10 : 4,
-                offset: const Offset(0, 2),
-              ),
+              if (_hovered)
+                BoxShadow(
+                  color: p.accent.withValues(alpha: 0.14),
+                  blurRadius: 12,
+                  offset: const Offset(0, 2),
+                ),
             ],
           ),
           child: ClipRRect(
@@ -294,19 +292,19 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                             right: 0,
                             bottom: -1,
                             height: fadeH + 1,
-                            child: const IgnorePointer(
+                            child: IgnorePointer(
                               child: DecoratedBox(
                                 decoration: BoxDecoration(
                                   gradient: LinearGradient(
                                     begin: Alignment.topCenter,
                                     end: Alignment.bottomCenter,
                                     colors: [
-                                      Color.fromRGBO(255, 255, 255, 0.0),
-                                      Color.fromRGBO(255, 255, 255, 0.45),
-                                      Color.fromRGBO(255, 255, 255, 0.92),
-                                      Color.fromRGBO(255, 255, 255, 1.0),
+                                      cardSurface.withValues(alpha: 0.0),
+                                      cardSurface.withValues(alpha: 0.45),
+                                      cardSurface.withValues(alpha: 0.92),
+                                      cardSurface,
                                     ],
-                                    stops: [0.0, 0.42, 0.80, 1.0],
+                                    stops: const [0.0, 0.42, 0.80, 1.0],
                                   ),
                                 ),
                               ),
@@ -318,7 +316,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                   ),
                 ),
                 Container(
-                  color: Colors.white,
+                  color: cardSurface,
                   padding: EdgeInsets.fromLTRB(
                     widget.isDense ? 10 : 12,
                     4,
@@ -338,9 +336,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                             fontSize: titleFontSize,
                             fontWeight: FontWeight.w700,
                             height: 1.35,
-                            color: _hovered
-                                ? RhodesPalette.accentCyanDark
-                                : const Color(0xFF1E293B),
+                            color: _hovered ? p.accentText : p.textPrimary,
                           ),
                         ),
                       ),
@@ -354,8 +350,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                                 vertical: 1.5,
                               ),
                               decoration: BoxDecoration(
-                                color: RhodesPalette.accentCyan
-                                    .withValues(alpha: 0.12),
+                                color: p.accent.withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(5),
                               ),
                               child: Text(
@@ -363,7 +358,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                                 style: RhodesPalette.mono(
                                   fontSize: metaFontSize - 0.5,
                                   fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.accentCyanDark,
+                                  color: p.accentText,
                                 ),
                               ),
                             ),
@@ -377,7 +372,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                               style: TextStyle(
                                 fontSize: metaFontSize,
                                 fontWeight: FontWeight.w500,
-                                color: RhodesPalette.textMuted,
+                                color: p.textMuted,
                               ),
                             ),
                           ),
@@ -395,6 +390,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
   }
 
   Widget _buildStandardCard(Work work) {
+    final p = AppThemePalette.of(context);
     final titleFontSize = widget.isDense ? 12.5 : 13.5;
     final subFontSize = widget.isDense ? 10.5 : 11.0;
     final badge = (widget.badgeText != null && widget.badgeText!.isNotEmpty)
@@ -419,14 +415,12 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                 borderRadius: BorderRadius.circular(14),
                 border: Border.all(
                   color: _hovered
-                      ? RhodesPalette.accentCyan.withValues(alpha: 0.75)
-                      : Colors.white.withValues(alpha: 0.88),
+                      ? p.accent.withValues(alpha: 0.75)
+                      : p.cardBorder,
                 ),
                 boxShadow: [
                   BoxShadow(
-                    color: _hovered
-                        ? const Color(0x2E1C242B)
-                        : const Color(0x161C242B),
+                    color: p.shadowColor,
                     blurRadius: _hovered ? 24 : 12,
                     offset: Offset(0, _hovered ? 12 : 6),
                   ),
@@ -479,7 +473,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                             vertical: 2.5,
                           ),
                           decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan,
+                            color: p.accent,
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
@@ -487,7 +481,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                             style: RhodesPalette.mono(
                               fontSize: 9.5,
                               fontWeight: FontWeight.w700,
-                              color: Colors.white,
+                              color: p.onAccent,
                             ),
                           ),
                         ),
@@ -505,9 +499,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
               style: TextStyle(
                 fontSize: titleFontSize,
                 fontWeight: FontWeight.w700,
-                color: _hovered
-                    ? RhodesPalette.accentCyan
-                    : RhodesPalette.textMain,
+                color: _hovered ? p.accentText : p.textPrimary,
               ),
             ),
             const SizedBox(height: 3),
@@ -517,7 +509,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: subFontSize,
-                color: RhodesPalette.textMuted,
+                color: p.textMuted,
               ),
             ),
           ],

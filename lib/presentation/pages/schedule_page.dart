@@ -119,6 +119,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
       context: context,
       barrierColor: const Color(0x450F172A),
       builder: (dialogCtx) {
+        final p = AppThemePalette.of(dialogCtx);
         return StatefulBuilder(
           builder: (ctx, setDialogState) {
             return Dialog(
@@ -130,13 +131,13 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                 child: FrostedGlassBox(
                   blur: 24,
                   borderRadius: BorderRadius.circular(20),
-                  color: const Color(0xF5F8FAFC),
-                  borderColor: Colors.white,
-                  boxShadow: const [
+                  color: p.surfaceElevated,
+                  borderColor: p.glassBorder,
+                  boxShadow: [
                     BoxShadow(
-                      color: Color(0x301C242B),
+                      color: p.shadowColor,
                       blurRadius: 36,
-                      offset: Offset(0, 14),
+                      offset: const Offset(0, 14),
                     ),
                   ],
                   padding: const EdgeInsets.all(20),
@@ -147,18 +148,18 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                       // 弹窗标题栏
                       Row(
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.calendar_month_rounded,
                             size: 18,
-                            color: RhodesPalette.accentCyanDark,
+                            color: p.accentText,
                           ),
                           const SizedBox(width: 8),
-                          const Text(
+                          Text(
                             '选择更新表季度',
                             style: TextStyle(
                               fontSize: 15,
                               fontWeight: FontWeight.w700,
-                              color: RhodesPalette.textMain,
+                              color: p.textPrimary,
                             ),
                           ),
                           const SizedBox(width: 8),
@@ -166,19 +167,19 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                             '2010 – ${currentQ.year}',
                             style: RhodesPalette.mono(
                               fontSize: 11,
-                              color: RhodesPalette.textMuted,
+                              color: p.textMuted,
                             ),
                           ),
                           const Spacer(),
                           InkWell(
                             borderRadius: BorderRadius.circular(999),
                             onTap: () => Navigator.of(dialogCtx).pop(),
-                            child: const Padding(
-                              padding: EdgeInsets.all(4),
+                            child: Padding(
+                              padding: const EdgeInsets.all(4),
                               child: Icon(
                                 Icons.close_rounded,
                                 size: 18,
-                                color: RhodesPalette.textMuted,
+                                color: p.textMuted,
                               ),
                             ),
                           ),
@@ -199,13 +200,13 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                             ),
                             decoration: BoxDecoration(
                               color: _selectedQuarter == null
-                                  ? RhodesPalette.accentCyan
-                                  : Colors.white,
+                                  ? p.accent
+                                  : p.surfaceMuted,
                               borderRadius: BorderRadius.circular(13),
                               border: Border.all(
                                 color: _selectedQuarter == null
-                                    ? RhodesPalette.accentCyan
-                                    : const Color(0xFFE2E8F0),
+                                    ? p.accent
+                                    : p.cardBorder,
                               ),
                             ),
                             child: Row(
@@ -214,8 +215,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                   Icons.bolt_rounded,
                                   size: 17,
                                   color: _selectedQuarter == null
-                                      ? Colors.white
-                                      : RhodesPalette.accentCyanDark,
+                                      ? p.onAccent
+                                      : p.accentText,
                                 ),
                                 const SizedBox(width: 8),
                                 Text(
@@ -224,8 +225,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                     fontSize: 13.5,
                                     fontWeight: FontWeight.w700,
                                     color: _selectedQuarter == null
-                                        ? Colors.white
-                                        : RhodesPalette.textMain,
+                                        ? p.onAccent
+                                        : p.textPrimary,
                                   ),
                                 ),
                                 const Spacer(),
@@ -235,8 +236,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
                                     color: _selectedQuarter == null
-                                        ? Colors.white.withValues(alpha: 0.9)
-                                        : RhodesPalette.textMuted,
+                                        ? p.onAccent.withValues(alpha: 0.9)
+                                        : p.textMuted,
                                   ),
                                 ),
                               ],
@@ -252,7 +253,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.textSecondary,
+                          color: p.textSecondary,
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -277,13 +278,13 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                     ),
                                     decoration: BoxDecoration(
                                       color: selected
-                                          ? RhodesPalette.textMain
-                                          : Colors.white,
+                                          ? p.accent
+                                          : p.surfaceMuted,
                                       borderRadius: BorderRadius.circular(9),
                                       border: Border.all(
                                         color: selected
-                                            ? RhodesPalette.textMain
-                                            : const Color(0xFFE2E8F0),
+                                            ? p.accent
+                                            : p.cardBorder,
                                       ),
                                     ),
                                     child: Text(
@@ -292,8 +293,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                         fontSize: 12,
                                         fontWeight: FontWeight.w700,
                                         color: selected
-                                            ? Colors.white
-                                            : RhodesPalette.textMain,
+                                            ? p.onAccent
+                                            : p.textPrimary,
                                       ),
                                     ),
                                   ),
@@ -311,7 +312,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                         style: TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.textSecondary,
+                          color: p.textSecondary,
                         ),
                       ),
                       const SizedBox(height: 8),
@@ -340,17 +341,17 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                     ),
                                     decoration: BoxDecoration(
                                       color: isFuture
-                                          ? const Color(0xFFF1F5F9)
+                                          ? p.canvasBg
                                           : (isActive
-                                              ? RhodesPalette.accentCyan
-                                              : Colors.white),
+                                              ? p.accent
+                                              : p.surfaceMuted),
                                       borderRadius: BorderRadius.circular(12),
                                       border: Border.all(
                                         color: isFuture
-                                            ? const Color(0xFFE2E8F0)
+                                            ? p.hairline
                                             : (isActive
-                                                ? RhodesPalette.accentCyan
-                                                : const Color(0xFFD5E0EC)),
+                                                ? p.accent
+                                                : p.cardBorder),
                                       ),
                                     ),
                                     child: Column(
@@ -361,10 +362,10 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                             fontSize: 13.5,
                                             fontWeight: FontWeight.w700,
                                             color: isFuture
-                                                ? RhodesPalette.textPlaceholder
+                                                ? p.textPlaceholder
                                                 : (isActive
-                                                    ? Colors.white
-                                                    : RhodesPalette.textMain),
+                                                    ? p.onAccent
+                                                    : p.textPrimary),
                                           ),
                                         ),
                                         const SizedBox(height: 2),
@@ -373,11 +374,11 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                           style: RhodesPalette.mono(
                                             fontSize: 10.5,
                                             color: isFuture
-                                                ? RhodesPalette.textPlaceholder
+                                                ? p.textPlaceholder
                                                 : (isActive
-                                                    ? Colors.white
+                                                    ? p.onAccent
                                                         .withValues(alpha: 0.88)
-                                                    : RhodesPalette.textMuted),
+                                                    : p.textMuted),
                                           ),
                                         ),
                                       ],
@@ -406,6 +407,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final baseCalendar =
         _onlyJapanese ? widget.calendarItems : widget.calendarItemsAll;
     final sourcePool =
@@ -435,25 +437,26 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                   FrostedGlassBox(
                     blur: 20,
                     borderRadius: BorderRadius.circular(999),
-                    color: const Color(0xD6FFFFFF),
+                    color: p.surfaceElevated,
+                    borderColor: p.glassBorder,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 7,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         CircleAvatar(
                           radius: 5,
-                          backgroundColor: RhodesPalette.accentCyan,
+                          backgroundColor: p.accent,
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Text(
                           '更新表',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
+                            color: p.textPrimary,
                           ),
                         ),
                       ],
@@ -471,11 +474,11 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                           blur: 20,
                           borderRadius: BorderRadius.circular(999),
                           color: _selectedQuarter != null
-                              ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-                              : const Color(0xD6FFFFFF),
+                              ? p.accent.withValues(alpha: 0.16)
+                              : p.surfaceElevated,
                           borderColor: _selectedQuarter != null
-                              ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
-                              : const Color(0xD9FFFFFF),
+                              ? p.accent.withValues(alpha: 0.55)
+                              : p.glassBorder,
                           padding: const EdgeInsets.symmetric(
                             horizontal: 15,
                             vertical: 7,
@@ -489,8 +492,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                   fontSize: 13,
                                   fontWeight: FontWeight.w700,
                                   color: _selectedQuarter != null
-                                      ? RhodesPalette.accentCyanDark
-                                      : RhodesPalette.textMain,
+                                      ? p.accentText
+                                      : p.textPrimary,
                                 ),
                               ),
                               const SizedBox(width: 5),
@@ -498,8 +501,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                 Icons.keyboard_arrow_down_rounded,
                                 size: 17,
                                 color: _selectedQuarter != null
-                                    ? RhodesPalette.accentCyanDark
-                                    : RhodesPalette.textMuted,
+                                    ? p.accentText
+                                    : p.textMuted,
                               ),
                             ],
                           ),
@@ -513,7 +516,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                 '$_selectedSeasonLabel · ${_onlyJapanese ? "仅日番" : "全地区"} · $dayLabel ${items.length} 部',
                 style: RhodesPalette.mono(
                   fontSize: 12,
-                  color: RhodesPalette.textMuted,
+                  color: p.textMuted,
                 ),
               ),
             ],
@@ -524,8 +527,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
           FrostedGlassBox(
             blur: 22,
             borderRadius: BorderRadius.circular(20),
-            color: const Color(0xB8FFFFFF),
-            borderColor: const Color(0xD9FFFFFF),
+            color: p.surface,
+            borderColor: p.glassBorder,
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -536,9 +539,9 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                     vertical: 12,
                   ),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.78),
-                    border: const Border(
-                      bottom: BorderSide(color: RhodesPalette.hairline),
+                    color: p.surfaceElevated.withValues(alpha: 0.80),
+                    border: Border(
+                      bottom: BorderSide(color: p.hairline),
                     ),
                   ),
                   child: Row(
@@ -563,9 +566,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                     vertical: 6,
                                   ),
                                   decoration: BoxDecoration(
-                                    color: active
-                                        ? RhodesPalette.accentCyan
-                                        : const Color(0xFFF1F5F9),
+                                    color: active ? p.accent : p.surfaceMuted,
                                     borderRadius: BorderRadius.circular(999),
                                   ),
                                   child: Row(
@@ -577,8 +578,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                           fontSize: 13,
                                           fontWeight: FontWeight.w600,
                                           color: active
-                                              ? Colors.white
-                                              : const Color(0xFF4B5866),
+                                              ? p.onAccent
+                                              : p.textSecondary,
                                         ),
                                       ),
                                       if (isToday) ...[
@@ -590,9 +591,9 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                           ),
                                           decoration: BoxDecoration(
                                             color: active
-                                                ? Colors.white
-                                                    .withValues(alpha: 0.25)
-                                                : RhodesPalette.accentCyan
+                                                ? p.onAccent
+                                                    .withValues(alpha: 0.22)
+                                                : p.accent
                                                     .withValues(alpha: 0.20),
                                             borderRadius:
                                                 BorderRadius.circular(999),
@@ -603,8 +604,8 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                               fontSize: 9.5,
                                               fontWeight: FontWeight.w700,
                                               color: active
-                                                  ? Colors.white
-                                                  : RhodesPalette.accentCyanDark,
+                                                  ? p.onAccent
+                                                  : p.accentText,
                                             ),
                                           ),
                                         ),
@@ -623,11 +624,9 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                       Container(
                         padding: const EdgeInsets.all(3),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFEDF2F7),
+                          color: p.surfaceMuted,
                           borderRadius: BorderRadius.circular(999),
-                          border: Border.all(
-                            color: const Color(0xFFE2E8F0),
-                          ),
+                          border: Border.all(color: p.cardBorder),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -652,12 +651,10 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                 Padding(
                   padding: const EdgeInsets.all(22),
                   child: _loadingSeason
-                      ? const Padding(
-                          padding: EdgeInsets.symmetric(vertical: 48),
+                      ? Padding(
+                          padding: const EdgeInsets.symmetric(vertical: 48),
                           child: Center(
-                            child: CircularProgressIndicator(
-                              color: RhodesPalette.accentCyan,
-                            ),
+                            child: CircularProgressIndicator(color: p.accent),
                           ),
                         )
                       : items.isEmpty
@@ -668,9 +665,9 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                                   sourcePool.isEmpty
                                       ? '正在同步 Bangumi 番剧更新表...'
                                       : '该筛选条件下暂无番剧，可切换其他星期或「全部」查看',
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 13,
-                                    color: RhodesPalette.textMuted,
+                                    color: p.textMuted,
                                   ),
                                 ),
                               ),
@@ -697,6 +694,7 @@ class _ScheduleSectionState extends State<ScheduleSection> {
   }
 
   Widget _buildRegionChip(String label, bool onlyJpValue) {
+    final p = AppThemePalette.of(context);
     final active = _onlyJapanese == onlyJpValue;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -706,7 +704,9 @@ class _ScheduleSectionState extends State<ScheduleSection> {
           duration: const Duration(milliseconds: 160),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.textMain : Colors.transparent,
+            color: active
+                ? (p.isDark ? p.accent : p.textPrimary)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -714,7 +714,9 @@ class _ScheduleSectionState extends State<ScheduleSection> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active
+                  ? (p.isDark ? p.onAccent : Colors.white)
+                  : p.textSecondary,
             ),
           ),
         ),

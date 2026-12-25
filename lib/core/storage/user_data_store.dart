@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
+import '../../app/rhodes_theme.dart';
 import '../../domain/models/anime_models.dart';
 import '../services/bangumi_service.dart';
 import 'legacy_data_migrator.dart';
@@ -434,11 +435,13 @@ class UserDataStore {
   final Directory screenshotsDir;
 
   UserProfile _profile = const UserProfile();
+  AppThemeConfig _themeConfig = AppThemeConfig.defaultConfig;
   final Map<String, CollectionEntry> _collections = {};
   final Map<String, PlaybackMemoryEntry> _playbackHistory = {};
   List<String> _searchHistory = [];
 
   UserProfile get profile => _profile;
+  AppThemeConfig get themeConfig => _themeConfig;
   List<CollectionEntry> get collections {
     final list = _collections.values.toList()
       ..sort((a, b) => b.bookmarkedAt.compareTo(a.bookmarkedAt));
@@ -454,6 +457,7 @@ class UserDataStore {
   List<String> get searchHistory => List.unmodifiable(_searchHistory);
 
   File get _profileFile => File(p.join(rootDir.path, 'profile.json'));
+  File get _themeFile => File(p.join(rootDir.path, 'theme.json'));
   File get _collectionsFile => File(p.join(rootDir.path, 'collections.json'));
   File get _playbackFile =>
       File(p.join(rootDir.path, 'playback_history.json'));
@@ -556,6 +560,15 @@ class UserDataStore {
             .toSet()
             .take(maxSearchHistoryCount)
             .toList();
+      }
+    } catch (_) {}
+
+    // 5. theme.json (V4.3 全站调色盘与明暗基调)
+    try {
+      if (_themeFile.existsSync()) {
+        final decoded =
+            jsonDecode(await _themeFile.readAsString()) as Map<String, dynamic>;
+        _themeConfig = AppThemeConfig.fromJson(decoded);
       }
     } catch (_) {}
   }
@@ -804,5 +817,12 @@ class UserDataStore {
   Future<void> clearSearchHistory() async {
     _searchHistory = [];
     await _writeJsonAtomic(_searchFile, _searchHistory);
+  }
+
+  // ==================== 7. V4.3 Theme & Palette ====================
+
+  Future<void> saveThemeConfig(AppThemeConfig config) async {
+    _themeConfig = config;
+    await _writeJsonAtomic(_themeFile, _themeConfig.toJson());
   }
 }

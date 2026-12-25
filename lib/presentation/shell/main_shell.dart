@@ -20,6 +20,7 @@ import '../pages/search_page.dart';
 import '../player_modal/player_modal.dart';
 import '../player_modal/player_shortcut_guard.dart';
 import '../widgets/kazumi_rule_manager_dialog.dart';
+import '../widgets/theme_palette_panel.dart';
 
 /// 主界面壳子（新版罗德岛动态频道 UI）：
 /// - 紧凑 58px 一体化无边框毛玻璃顶栏：56px 吉祥物预留位 +「首页 | 更新表 | 排行」+ 宽敞拖动区 + 搜索框 + 圆形「我」(侧滑个人终端) + 极简窗口按钮
@@ -56,6 +57,7 @@ class _MainShellState extends State<MainShell> {
   String? _modalOverrideVideoPath;
   bool _showMeDrawer = false; // 系统与片源设置侧滑抽屉（从「我的」主页唤起）
   bool _showLabsPanel = false;
+  bool _showPalettePanel = false;
 
   AnimeShowcaseItem? get _activeDetailAnime =>
       _detailStack.isEmpty ? null : _detailStack.last;
@@ -129,6 +131,7 @@ class _MainShellState extends State<MainShell> {
       _activePage = 'feed';
       _showMeDrawer = false;
       _showLabsPanel = false;
+      _showPalettePanel = false;
       _activeSection = section;
     });
     void doScroll() {
@@ -169,6 +172,7 @@ class _MainShellState extends State<MainShell> {
       }
       _activePage = targetPage;
       _showLabsPanel = false;
+      _showPalettePanel = false;
       _showMeDrawer = false;
       if (initialQuery != null) {
         _pendingSearchQuery = initialQuery;
@@ -188,6 +192,7 @@ class _MainShellState extends State<MainShell> {
     setState(() {
       _showMeDrawer = false;
       _showLabsPanel = false;
+      _showPalettePanel = false;
       _modalAnime = null;
       _modalInitialEpisode = null;
       _modalOverrideVideoPath = null;
@@ -220,6 +225,7 @@ class _MainShellState extends State<MainShell> {
     setState(() {
       _showMeDrawer = false;
       _showLabsPanel = false;
+      _showPalettePanel = false;
     });
     final persisted = await widget.controller.ensureItemPersisted(item);
     if (!mounted) return;
@@ -263,6 +269,10 @@ class _MainShellState extends State<MainShell> {
       }
       if (_detailStack.isNotEmpty) {
         _closeAnimeDetail();
+        return KeyEventResult.handled;
+      }
+      if (_showPalettePanel) {
+        setState(() => _showPalettePanel = false);
         return KeyEventResult.handled;
       }
       if (_showLabsPanel) {
@@ -340,6 +350,7 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
+    final palette = AppThemePalette.of(context);
     final glow = _heroGlows[_heroIndex % _heroGlows.length];
 
     return Focus(
@@ -347,19 +358,24 @@ class _MainShellState extends State<MainShell> {
       autofocus: true,
       onKeyEvent: _handleKeyEvent,
       child: Scaffold(
-        backgroundColor: RhodesPalette.bgCanvas,
+        backgroundColor: palette.canvasBg,
         body: GestureDetector(
           behavior: HitTestBehavior.translucent,
           onTap: () {
-            if (_showLabsPanel) {
+            if (_showLabsPanel || _showPalettePanel) {
               setState(() {
                 _showLabsPanel = false;
+                _showPalettePanel = false;
               });
             }
           },
           child: RhodesGlobalCanvas(
-            glowColor1: glow.$1,
-            glowColor2: glow.$2,
+            glowColor1: palette.isDark
+                ? palette.accent.withValues(alpha: 0.14)
+                : glow.$1,
+            glowColor2: palette.isDark
+                ? glow.$2.withValues(alpha: 0.10)
+                : glow.$2,
             child: Stack(
               fit: StackFit.expand,
               children: [
@@ -501,7 +517,7 @@ class _MainShellState extends State<MainShell> {
                                 ),
                 ),
 
-                // ==================== FIXED COMPACT 58PX TOP NAV BAR (V4.0 居中搜索栏 + 分类导航) ====================
+                // ==================== FIXED COMPACT 58PX TOP NAV BAR (V4.0 居中搜索栏 + 分类导航 + V4.3 调色盘) ====================
                 Positioned(
                   top: 0,
                   left: 0,
@@ -514,14 +530,14 @@ class _MainShellState extends State<MainShell> {
                     color: (ctrl.settings.heroAmbientBlurEnabled &&
                             _activePage == 'feed' &&
                             _activeSection == 'home')
-                        ? const Color(0x9EF8FAFC)
-                        : const Color(0xC7F8FAFC),
-                    borderColor: const Color(0xCCFFFFFF),
-                    boxShadow: const [
+                        ? palette.navGlassOverHero
+                        : palette.navGlass,
+                    borderColor: palette.glassBorder,
+                    boxShadow: [
                       BoxShadow(
-                        color: Color(0x0D1C242B),
+                        color: palette.shadowColor,
                         blurRadius: 20,
-                        offset: Offset(0, 4),
+                        offset: const Offset(0, 4),
                       ),
                     ],
                     child: Padding(
@@ -564,8 +580,8 @@ class _MainShellState extends State<MainShell> {
                                                   BorderRadius.circular(10),
                                               border: Border.all(
                                                 color: _mascotHovered
-                                                    ? RhodesPalette.accentCyan
-                                                    : Colors.white,
+                                                    ? palette.accent
+                                                    : palette.glassBorder,
                                                 width: 1.3,
                                               ),
                                               boxShadow: const [
@@ -647,23 +663,22 @@ class _MainShellState extends State<MainShell> {
                                         horizontal: 15,
                                       ),
                                       decoration: BoxDecoration(
-                                        color:
-                                            Colors.white.withValues(alpha: 0.95),
+                                        color: palette.surfaceElevated,
                                         borderRadius:
                                             BorderRadius.circular(999),
                                         border: Border.all(
                                           color: _activePage == 'search'
-                                              ? RhodesPalette.accentCyan
-                                              : Colors.white,
+                                              ? palette.accent
+                                              : palette.cardBorder,
                                           width: _activePage == 'search'
                                               ? 1.4
                                               : 1.0,
                                         ),
-                                        boxShadow: const [
+                                        boxShadow: [
                                           BoxShadow(
-                                            color: Color(0x0D1C242B),
+                                            color: palette.shadowColor,
                                             blurRadius: 10,
-                                            offset: Offset(0, 2),
+                                            offset: const Offset(0, 2),
                                           ),
                                         ],
                                       ),
@@ -673,19 +688,18 @@ class _MainShellState extends State<MainShell> {
                                             Icons.search_rounded,
                                             size: 16,
                                             color: _activePage == 'search'
-                                                ? RhodesPalette.accentCyanDark
-                                                : RhodesPalette.textMuted,
+                                                ? palette.accentText
+                                                : palette.textMuted,
                                           ),
                                           const SizedBox(width: 9),
-                                          const Expanded(
+                                          Expanded(
                                             child: Text(
                                               '搜索番剧、制作公司、标签...',
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
                                                 fontSize: 13,
-                                                color: RhodesPalette
-                                                    .textPlaceholder,
+                                                color: palette.textPlaceholder,
                                               ),
                                             ),
                                           ),
@@ -695,7 +709,7 @@ class _MainShellState extends State<MainShell> {
                                               vertical: 2,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: const Color(0xFFF1F5F9),
+                                              color: palette.surfaceMuted,
                                               borderRadius:
                                                   BorderRadius.circular(6),
                                             ),
@@ -704,7 +718,7 @@ class _MainShellState extends State<MainShell> {
                                               style: RhodesPalette.mono(
                                                 fontSize: 9.5,
                                                 fontWeight: FontWeight.w700,
-                                                color: RhodesPalette.textMuted,
+                                                color: palette.textMuted,
                                               ),
                                             ),
                                           ),
@@ -722,7 +736,73 @@ class _MainShellState extends State<MainShell> {
                                 ),
                               ),
 
-                              // 6. 最右侧：Labs 烧瓶按钮 + 圆形「我」头像按钮 + 窗口控制钮
+                              // 6. 最右侧：V4.3 调色盘按钮 + Labs 烧瓶按钮 + 圆形「我」头像按钮 + 窗口控制钮
+                              Tooltip(
+                                message: '主题与调色盘',
+                                child: MouseRegion(
+                                  cursor: SystemMouseCursors.click,
+                                  child: GestureDetector(
+                                    onTap: () => setState(() {
+                                      _showPalettePanel = !_showPalettePanel;
+                                      if (_showPalettePanel) {
+                                        _showLabsPanel = false;
+                                        _showMeDrawer = false;
+                                      }
+                                    }),
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 160),
+                                      width: 36,
+                                      height: 36,
+                                      decoration: BoxDecoration(
+                                        shape: BoxShape.circle,
+                                        color: _showPalettePanel
+                                            ? palette.accent
+                                            : palette.surfaceElevated,
+                                        border: Border.all(
+                                          color: _showPalettePanel
+                                              ? palette.accent
+                                              : palette.cardBorder,
+                                        ),
+                                        boxShadow: [
+                                          BoxShadow(
+                                            color: palette.shadowColor,
+                                            blurRadius: 8,
+                                            offset: const Offset(0, 2),
+                                          ),
+                                        ],
+                                      ),
+                                      child: Stack(
+                                        alignment: Alignment.center,
+                                        children: [
+                                          Icon(
+                                            Icons.palette_outlined,
+                                            size: 18,
+                                            color: _showPalettePanel
+                                                ? palette.onAccent
+                                                : palette.textPrimary,
+                                          ),
+                                          if (!_showPalettePanel)
+                                            Positioned(
+                                              top: 6,
+                                              right: 6,
+                                              child: Container(
+                                                width: 6.5,
+                                                height: 6.5,
+                                                decoration: BoxDecoration(
+                                                  color: palette.accent,
+                                                  shape: BoxShape.circle,
+                                                ),
+                                              ),
+                                            ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+
                               Tooltip(
                                 message: '实验性功能',
                                 child: MouseRegion(
@@ -731,6 +811,7 @@ class _MainShellState extends State<MainShell> {
                                     onTap: () => setState(() {
                                       _showLabsPanel = !_showLabsPanel;
                                       if (_showLabsPanel) {
+                                        _showPalettePanel = false;
                                         _showMeDrawer = false;
                                       }
                                     }),
@@ -742,19 +823,18 @@ class _MainShellState extends State<MainShell> {
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
                                         color: _showLabsPanel
-                                            ? RhodesPalette.accentCyan
-                                            : Colors.white
-                                                .withValues(alpha: 0.92),
+                                            ? palette.accent
+                                            : palette.surfaceElevated,
                                         border: Border.all(
                                           color: _showLabsPanel
-                                              ? RhodesPalette.accentCyan
-                                              : Colors.white,
+                                              ? palette.accent
+                                              : palette.cardBorder,
                                         ),
-                                        boxShadow: const [
+                                        boxShadow: [
                                           BoxShadow(
-                                            color: Color(0x0D1C242B),
+                                            color: palette.shadowColor,
                                             blurRadius: 8,
-                                            offset: Offset(0, 2),
+                                            offset: const Offset(0, 2),
                                           ),
                                         ],
                                       ),
@@ -765,8 +845,8 @@ class _MainShellState extends State<MainShell> {
                                             Icons.science_outlined,
                                             size: 18,
                                             color: _showLabsPanel
-                                                ? Colors.white
-                                                : RhodesPalette.textMain,
+                                                ? palette.onAccent
+                                                : palette.textPrimary,
                                           ),
                                           if ((ctrl.settings
                                                       .heroAmbientBlurEnabled ||
@@ -782,9 +862,8 @@ class _MainShellState extends State<MainShell> {
                                               child: Container(
                                                 width: 6.5,
                                                 height: 6.5,
-                                                decoration: const BoxDecoration(
-                                                  color:
-                                                      RhodesPalette.accentCyan,
+                                                decoration: BoxDecoration(
+                                                  color: palette.accent,
                                                   shape: BoxShape.circle,
                                                 ),
                                               ),
@@ -819,22 +898,21 @@ class _MainShellState extends State<MainShell> {
                                       decoration: BoxDecoration(
                                         shape: BoxShape.circle,
                                         color: _activePage == 'profile'
-                                            ? RhodesPalette.accentCyan
-                                            : Colors.white
-                                                .withValues(alpha: 0.92),
+                                            ? palette.accent
+                                            : palette.surfaceElevated,
                                         border: Border.all(
                                           color: _activePage == 'profile'
-                                              ? RhodesPalette.accentCyan
-                                              : Colors.white,
+                                              ? palette.accent
+                                              : palette.cardBorder,
                                           width: _activePage == 'profile'
                                               ? 2.0
                                               : 1.0,
                                         ),
-                                        boxShadow: const [
+                                        boxShadow: [
                                           BoxShadow(
-                                            color: Color(0x0D1C242B),
+                                            color: palette.shadowColor,
                                             blurRadius: 8,
-                                            offset: Offset(0, 2),
+                                            offset: const Offset(0, 2),
                                           ),
                                         ],
                                       ),
@@ -854,8 +932,8 @@ class _MainShellState extends State<MainShell> {
                                                 fontSize: 13.5,
                                                 fontWeight: FontWeight.w600,
                                                 color: _activePage == 'profile'
-                                                    ? Colors.white
-                                                    : RhodesPalette.textMain,
+                                                    ? palette.onAccent
+                                                    : palette.textPrimary,
                                               ),
                                             ),
                                     ),
@@ -903,6 +981,27 @@ class _MainShellState extends State<MainShell> {
                     ),
                   ),
                 ),
+
+                // ==================== V4.3 THEME & PALETTE POPOVER PANEL ====================
+                if (_showPalettePanel)
+                  Positioned(
+                    top: 64,
+                    right: (Platform.isWindows ||
+                            Platform.isLinux ||
+                            Platform.isMacOS)
+                        ? 188
+                        : 92,
+                    width: 356,
+                    child: ThemePalettePanel(
+                      config: ctrl.themeConfig,
+                      onChangeBaseMode: (m) =>
+                          unawaited(ctrl.updateThemeConfig(baseMode: m)),
+                      onChangeAccentColor: (c) =>
+                          unawaited(ctrl.updateThemeConfig(accentColor: c)),
+                      onReset: () => unawaited(ctrl.resetThemeConfig()),
+                      onClose: () => setState(() => _showPalettePanel = false),
+                    ),
+                  ),
 
                 // ==================== UNIFIED EXTENSIBLE LABS POPOVER PANEL ====================
                 if (_showLabsPanel)
@@ -952,32 +1051,38 @@ class _MainShellState extends State<MainShell> {
                     ),
                   ),
 
-                // ==================== FULL-WINDOW DARK THEATER PLAYER PAGE (V4.2 一屏沉浸暗色剧场) ====================
+                // ==================== FULL-WINDOW PLAYER PAGE (V4.3 响应全站浅昼/暗夜/昼夜剧场主题) ====================
                 if (_modalAnime != null)
                   Positioned.fill(
-                    child: PlayerPage(
-                      key: _playerPageKey,
-                      controller: ctrl,
-                      item: _modalAnime!,
-                      initialEpisode: _modalInitialEpisode,
-                      initialVideoPath: _modalOverrideVideoPath,
-                      onBack: _closePlayerModal,
-                      onOpenDetail: () => _openAnimeDetail(_modalAnime!),
-                      onSwitchAnime: (relItem) => _openAnimeDetail(relItem),
-                      onOpenRuleManager: () {
-                        showDialog<void>(
-                          context: context,
-                          builder: (_) => KazumiRuleManagerDialog(
-                            controller: ctrl,
-                            onShowToast: _showToast,
-                          ),
-                        );
-                      },
-                      onShowToast: _showToast,
-                      onMinimizeWindow: _minimizeWindow,
-                      onToggleMaximizeWindow: _toggleMaximizeWindow,
-                      onCloseApp: _closeAppCleanly,
-                      isWindowMaximized: _isWindowMaximized,
+                    child: Theme(
+                      data: RhodesPalette.buildTheme(
+                        ctrl.themeConfig,
+                        isPlayerPage: true,
+                      ),
+                      child: PlayerPage(
+                        key: _playerPageKey,
+                        controller: ctrl,
+                        item: _modalAnime!,
+                        initialEpisode: _modalInitialEpisode,
+                        initialVideoPath: _modalOverrideVideoPath,
+                        onBack: _closePlayerModal,
+                        onOpenDetail: () => _openAnimeDetail(_modalAnime!),
+                        onSwitchAnime: (relItem) => _openAnimeDetail(relItem),
+                        onOpenRuleManager: () {
+                          showDialog<void>(
+                            context: context,
+                            builder: (_) => KazumiRuleManagerDialog(
+                              controller: ctrl,
+                              onShowToast: _showToast,
+                            ),
+                          );
+                        },
+                        onShowToast: _showToast,
+                        onMinimizeWindow: _minimizeWindow,
+                        onToggleMaximizeWindow: _toggleMaximizeWindow,
+                        onCloseApp: _closeAppCleanly,
+                        isWindowMaximized: _isWindowMaximized,
+                      ),
                     ),
                   ),
 
@@ -1027,6 +1132,7 @@ class _MainShellState extends State<MainShell> {
   /// 顶栏可扩展的「实验性功能 / Labs」模块化悬浮面板（支持滚动与后续持续追加新实验分组）
   Widget _buildLabsPopoverPanel(AppController ctrl) {
     final s = ctrl.settings;
+    final p = AppThemePalette.of(context);
     final blurVal = s.heroAmbientBlurSigma.round();
     final opacityPct = (s.heroAmbientOpacity * 100).round();
 
@@ -1040,14 +1146,14 @@ class _MainShellState extends State<MainShell> {
           child: Container(
             constraints: const BoxConstraints(maxHeight: 460),
             decoration: BoxDecoration(
-              color: const Color(0xEEF8FAFC),
+              color: p.surfaceElevated,
               borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: Colors.white, width: 1.2),
-              boxShadow: const [
+              border: Border.all(color: p.glassBorder, width: 1.2),
+              boxShadow: [
                 BoxShadow(
-                  color: Color(0x281C242B),
+                  color: p.shadowColor,
                   blurRadius: 32,
-                  offset: Offset(0, 12),
+                  offset: const Offset(0, 12),
                 ),
               ],
             ),
@@ -1058,26 +1164,26 @@ class _MainShellState extends State<MainShell> {
                 // 面板顶栏
                 Container(
                   padding: const EdgeInsets.fromLTRB(16, 12, 12, 12),
-                  decoration: const BoxDecoration(
-                    color: Color(0xCCFFFFFF),
+                  decoration: BoxDecoration(
+                    color: p.surface,
                     border: Border(
-                      bottom: BorderSide(color: RhodesPalette.hairline),
+                      bottom: BorderSide(color: p.hairline),
                     ),
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.science_outlined,
                         size: 18,
-                        color: RhodesPalette.accentCyanDark,
+                        color: p.accentText,
                       ),
                       const SizedBox(width: 8),
-                      const Text(
+                      Text(
                         '实验性功能',
                         style: TextStyle(
                           fontSize: 13.5,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.textMain,
+                          color: p.textPrimary,
                         ),
                       ),
                       const SizedBox(width: 6),
@@ -1087,8 +1193,7 @@ class _MainShellState extends State<MainShell> {
                           vertical: 1.5,
                         ),
                         decoration: BoxDecoration(
-                          color:
-                              RhodesPalette.accentCyan.withValues(alpha: 0.14),
+                          color: p.accent.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Text(
@@ -1096,7 +1201,7 @@ class _MainShellState extends State<MainShell> {
                           style: RhodesPalette.mono(
                             fontSize: 9.5,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.accentCyanDark,
+                            color: p.accentText,
                           ),
                         ),
                       ),
@@ -1104,12 +1209,12 @@ class _MainShellState extends State<MainShell> {
                       InkWell(
                         borderRadius: BorderRadius.circular(999),
                         onTap: () => setState(() => _showLabsPanel = false),
-                        child: const Padding(
-                          padding: EdgeInsets.all(4),
+                        child: Padding(
+                          padding: const EdgeInsets.all(4),
                           child: Icon(
                             Icons.close_rounded,
                             size: 16,
-                            color: RhodesPalette.textMuted,
+                            color: p.textMuted,
                           ),
                         ),
                       ),
@@ -1133,7 +1238,7 @@ class _MainShellState extends State<MainShell> {
                               fontSize: 10,
                               fontWeight: FontWeight.w700,
                               letterSpacing: 1.1,
-                              color: RhodesPalette.textMuted,
+                              color: p.textMuted,
                             ),
                           ),
                         ),
@@ -1142,13 +1247,12 @@ class _MainShellState extends State<MainShell> {
                         Container(
                           padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.90),
+                            color: p.surfaceMuted,
                             borderRadius: BorderRadius.circular(13),
                             border: Border.all(
                               color: s.heroAmbientBlurEnabled
-                                  ? RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.35)
-                                  : const Color(0xFFE5EAF0),
+                                  ? p.accent.withValues(alpha: 0.40)
+                                  : p.cardBorder,
                             ),
                           ),
                           child: Column(
@@ -1156,7 +1260,7 @@ class _MainShellState extends State<MainShell> {
                             children: [
                               Row(
                                 children: [
-                                  const Expanded(
+                                  Expanded(
                                     child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
@@ -1166,15 +1270,15 @@ class _MainShellState extends State<MainShell> {
                                           style: TextStyle(
                                             fontSize: 13,
                                             fontWeight: FontWeight.w700,
-                                            color: RhodesPalette.textMain,
+                                            color: p.textPrimary,
                                           ),
                                         ),
-                                        SizedBox(height: 2),
+                                        const SizedBox(height: 2),
                                         Text(
                                           '基于推荐封面生成全幅动态高斯模糊底图',
                                           style: TextStyle(
                                             fontSize: 11,
-                                            color: RhodesPalette.textMuted,
+                                            color: p.textMuted,
                                           ),
                                         ),
                                       ],
@@ -1184,9 +1288,8 @@ class _MainShellState extends State<MainShell> {
                                     scale: 0.86,
                                     child: Switch(
                                       value: s.heroAmbientBlurEnabled,
-                                      activeThumbColor: Colors.white,
-                                      activeTrackColor:
-                                          RhodesPalette.accentCyan,
+                                      activeThumbColor: p.onAccent,
+                                      activeTrackColor: p.accent,
                                       onChanged: (v) =>
                                           ctrl.updateHeroAmbientSettings(
                                         enabled: v,
@@ -1197,21 +1300,19 @@ class _MainShellState extends State<MainShell> {
                                 ],
                               ),
                               if (s.heroAmbientBlurEnabled) ...[
-                                const Padding(
-                                  padding: EdgeInsets.symmetric(vertical: 8),
-                                  child: Divider(
-                                    height: 1,
-                                    color: RhodesPalette.hairline,
-                                  ),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 8),
+                                  child: Divider(height: 1, color: p.hairline),
                                 ),
                                 Row(
                                   children: [
-                                    const Text(
+                                    Text(
                                       '模糊度',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
+                                        color: p.textSecondary,
                                       ),
                                     ),
                                     const Spacer(),
@@ -1220,7 +1321,7 @@ class _MainShellState extends State<MainShell> {
                                       style: RhodesPalette.mono(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
+                                        color: p.accentText,
                                       ),
                                     ),
                                   ],
@@ -1234,9 +1335,9 @@ class _MainShellState extends State<MainShell> {
                                     overlayShape: const RoundSliderOverlayShape(
                                       overlayRadius: 12,
                                     ),
-                                    activeTrackColor: RhodesPalette.accentCyan,
-                                    inactiveTrackColor: const Color(0xFFD9E2EC),
-                                    thumbColor: RhodesPalette.accentCyan,
+                                    activeTrackColor: p.accent,
+                                    inactiveTrackColor: p.cardBorder,
+                                    thumbColor: p.accent,
                                   ),
                                   child: Slider(
                                     min: 0,
@@ -1257,12 +1358,12 @@ class _MainShellState extends State<MainShell> {
                                 ),
                                 Row(
                                   children: [
-                                    const Text(
+                                    Text(
                                       '背景通透度',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
+                                        color: p.textSecondary,
                                       ),
                                     ),
                                     const Spacer(),
@@ -1271,7 +1372,7 @@ class _MainShellState extends State<MainShell> {
                                       style: RhodesPalette.mono(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
+                                        color: p.accentText,
                                       ),
                                     ),
                                   ],
@@ -1285,9 +1386,9 @@ class _MainShellState extends State<MainShell> {
                                     overlayShape: const RoundSliderOverlayShape(
                                       overlayRadius: 12,
                                     ),
-                                    activeTrackColor: RhodesPalette.accentCyan,
-                                    inactiveTrackColor: const Color(0xFFD9E2EC),
-                                    thumbColor: RhodesPalette.accentCyan,
+                                    activeTrackColor: p.accent,
+                                    inactiveTrackColor: p.cardBorder,
+                                    thumbColor: p.accent,
                                   ),
                                   child: Slider(
                                     min: 0.0,
@@ -1315,8 +1416,8 @@ class _MainShellState extends State<MainShell> {
                                       opacity: 0.62,
                                       persist: true,
                                     ),
-                                    child: const Padding(
-                                      padding: EdgeInsets.symmetric(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
                                         vertical: 3,
                                       ),
@@ -1325,7 +1426,7 @@ class _MainShellState extends State<MainShell> {
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
-                                          color: RhodesPalette.accentCyanDark,
+                                          color: p.accentText,
                                         ),
                                       ),
                                     ),
@@ -1341,13 +1442,12 @@ class _MainShellState extends State<MainShell> {
                         Container(
                           padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.90),
+                            color: p.surfaceMuted,
                             borderRadius: BorderRadius.circular(13),
                             border: Border.all(
                               color: s.seamlessFadeCardEnabled
-                                  ? RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.35)
-                                  : const Color(0xFFE5EAF0),
+                                  ? p.accent.withValues(alpha: 0.40)
+                                  : p.cardBorder,
                             ),
                           ),
                           child: Column(
@@ -1355,7 +1455,7 @@ class _MainShellState extends State<MainShell> {
                             children: [
                               Row(
                                 children: [
-                                  const Expanded(
+                                  Expanded(
                                     child: Column(
                                       crossAxisAlignment:
                                           CrossAxisAlignment.start,
@@ -1365,15 +1465,15 @@ class _MainShellState extends State<MainShell> {
                                           style: TextStyle(
                                             fontSize: 13,
                                             fontWeight: FontWeight.w700,
-                                            color: RhodesPalette.textMain,
+                                            color: p.textPrimary,
                                           ),
                                         ),
-                                        SizedBox(height: 2),
+                                        const SizedBox(height: 2),
                                         Text(
-                                          '更新表海报底部水彩渐变自然消融进纯白文字区',
+                                          '更新表海报底部水彩渐变自然消融进卡片文字区',
                                           style: TextStyle(
                                             fontSize: 11,
-                                            color: RhodesPalette.textMuted,
+                                            color: p.textMuted,
                                           ),
                                         ),
                                       ],
@@ -1383,9 +1483,8 @@ class _MainShellState extends State<MainShell> {
                                     scale: 0.86,
                                     child: Switch(
                                       value: s.seamlessFadeCardEnabled,
-                                      activeThumbColor: Colors.white,
-                                      activeTrackColor:
-                                          RhodesPalette.accentCyan,
+                                      activeThumbColor: p.onAccent,
+                                      activeTrackColor: p.accent,
                                       onChanged: (v) => ctrl
                                           .updateScheduleAndCardLabSettings(
                                         seamlessFadeCardEnabled: v,
@@ -1396,21 +1495,19 @@ class _MainShellState extends State<MainShell> {
                                 ],
                               ),
                               if (s.seamlessFadeCardEnabled) ...[
-                                const Padding(
-                                  padding: EdgeInsets.symmetric(vertical: 8),
-                                  child: Divider(
-                                    height: 1,
-                                    color: RhodesPalette.hairline,
-                                  ),
+                                Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 8),
+                                  child: Divider(height: 1, color: p.hairline),
                                 ),
                                 Row(
                                   children: [
-                                    const Text(
+                                    Text(
                                       '羽化过渡高度',
                                       style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
+                                        color: p.textSecondary,
                                       ),
                                     ),
                                     const Spacer(),
@@ -1419,7 +1516,7 @@ class _MainShellState extends State<MainShell> {
                                       style: RhodesPalette.mono(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
+                                        color: p.accentText,
                                       ),
                                     ),
                                   ],
@@ -1433,9 +1530,9 @@ class _MainShellState extends State<MainShell> {
                                     overlayShape: const RoundSliderOverlayShape(
                                       overlayRadius: 12,
                                     ),
-                                    activeTrackColor: RhodesPalette.accentCyan,
-                                    inactiveTrackColor: const Color(0xFFD9E2EC),
-                                    thumbColor: RhodesPalette.accentCyan,
+                                    activeTrackColor: p.accent,
+                                    inactiveTrackColor: p.cardBorder,
+                                    thumbColor: p.accent,
                                   ),
                                   child: Slider(
                                     min: 0.10,
@@ -1464,8 +1561,8 @@ class _MainShellState extends State<MainShell> {
                                       seamlessFadeHeightRatio: 0.22,
                                       persist: true,
                                     ),
-                                    child: const Padding(
-                                      padding: EdgeInsets.symmetric(
+                                    child: Padding(
+                                      padding: const EdgeInsets.symmetric(
                                         horizontal: 8,
                                         vertical: 3,
                                       ),
@@ -1474,7 +1571,7 @@ class _MainShellState extends State<MainShell> {
                                         style: TextStyle(
                                           fontSize: 11,
                                           fontWeight: FontWeight.w600,
-                                          color: RhodesPalette.accentCyanDark,
+                                          color: p.accentText,
                                         ),
                                       ),
                                     ),
@@ -1491,39 +1588,38 @@ class _MainShellState extends State<MainShell> {
                         Container(
                           padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.90),
+                            color: p.surfaceMuted,
                             borderRadius: BorderRadius.circular(13),
                             border: Border.all(
                               color: s.rankingGalleryStyle == 'flat'
-                                  ? RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.35)
-                                  : const Color(0xFFE5EAF0),
+                                  ? p.accent.withValues(alpha: 0.40)
+                                  : p.cardBorder,
                             ),
                           ),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
-                              const Text(
+                              Text(
                                 '排行页画廊风格',
                                 style: TextStyle(
                                   fontSize: 13,
                                   fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.textMain,
+                                  color: p.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 2),
-                              const Text(
+                              Text(
                                 '切换 TOP 01–05 的层叠景深或经典宽距平铺（均支持首尾无限循环）',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: RhodesPalette.textMuted,
+                                  color: p.textMuted,
                                 ),
                               ),
                               const SizedBox(height: 10),
                               Container(
                                 padding: const EdgeInsets.all(3),
                                 decoration: BoxDecoration(
-                                  color: const Color(0xFFEDF2F7),
+                                  color: p.canvasBg,
                                   borderRadius: BorderRadius.circular(10),
                                 ),
                                 child: Row(
@@ -1566,8 +1662,7 @@ class _MainShellState extends State<MainShell> {
                             '更多实验特性将持续收纳于此面板',
                             style: TextStyle(
                               fontSize: 10.5,
-                              color: RhodesPalette.textMuted
-                                  .withValues(alpha: 0.8),
+                              color: p.textMuted.withValues(alpha: 0.8),
                             ),
                           ),
                         ),
@@ -1588,6 +1683,7 @@ class _MainShellState extends State<MainShell> {
     required bool active,
     required VoidCallback onTap,
   }) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -1597,14 +1693,14 @@ class _MainShellState extends State<MainShell> {
           padding: const EdgeInsets.symmetric(vertical: 7),
           alignment: Alignment.center,
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.accentCyan : Colors.transparent,
+            color: active ? p.accent : Colors.transparent,
             borderRadius: BorderRadius.circular(8),
             boxShadow: active
-                ? const [
+                ? [
                     BoxShadow(
-                      color: Color(0x2618C8C4),
+                      color: p.accent.withValues(alpha: 0.28),
                       blurRadius: 6,
-                      offset: Offset(0, 2),
+                      offset: const Offset(0, 2),
                     ),
                   ]
                 : null,
@@ -1614,7 +1710,7 @@ class _MainShellState extends State<MainShell> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active ? p.onAccent : p.textSecondary,
             ),
           ),
         ),
@@ -1643,6 +1739,7 @@ class _TopNavPillState extends State<_TopNavPill> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1654,10 +1751,8 @@ class _TopNavPillState extends State<_TopNavPill> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
           decoration: BoxDecoration(
             color: widget.active
-                ? RhodesPalette.accentCyan
-                : (_hovered
-                    ? Colors.white.withValues(alpha: 0.84)
-                    : Colors.transparent),
+                ? p.accent
+                : (_hovered ? p.surfaceElevated : Colors.transparent),
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -1666,10 +1761,8 @@ class _TopNavPillState extends State<_TopNavPill> {
               fontSize: 13.5,
               fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
               color: widget.active
-                  ? Colors.white
-                  : (_hovered
-                      ? RhodesPalette.textMain
-                      : const Color(0xFF4B5866)),
+                  ? p.onAccent
+                  : (_hovered ? p.textPrimary : p.textSecondary),
             ),
           ),
         ),
@@ -1702,6 +1795,7 @@ class _WindowBtnState extends State<_WindowBtn> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
@@ -1720,15 +1814,13 @@ class _WindowBtnState extends State<_WindowBtn> {
               color: _hovered
                   ? (widget.isClose
                       ? const Color(0xFFEF4444)
-                      : Colors.white.withValues(alpha: 0.90))
+                      : p.surfaceElevated)
                   : Colors.transparent,
             ),
             child: Icon(
               widget.icon,
               size: widget.iconSize,
-              color: _hovered && widget.isClose
-                  ? Colors.white
-                  : RhodesPalette.textMuted,
+              color: _hovered && widget.isClose ? Colors.white : p.textMuted,
             ),
           ),
         ),

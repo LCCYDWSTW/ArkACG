@@ -205,6 +205,7 @@ class _CategoryPageState extends State<CategoryPage> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final ctrl = widget.controller;
     final customTags =
         _selectedTags.where((t) => !_presetTags.contains(t)).toList();
@@ -230,25 +231,26 @@ class _CategoryPageState extends State<CategoryPage> {
                   FrostedGlassBox(
                     blur: 20,
                     borderRadius: BorderRadius.circular(999),
-                    color: const Color(0xD6FFFFFF),
+                    color: p.surfaceElevated,
+                    borderColor: p.glassBorder,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 7,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         CircleAvatar(
                           radius: 5,
-                          backgroundColor: RhodesPalette.accentCyan,
+                          backgroundColor: p.accent,
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Text(
                           '分类索引',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
+                            color: p.textPrimary,
                           ),
                         ),
                       ],
@@ -256,10 +258,12 @@ class _CategoryPageState extends State<CategoryPage> {
                   ),
                   const SizedBox(width: 12),
                   Text(
-                    _loading ? '正在检索 Bangumi...' : '共命中 $_total 部（已加载 ${_items.length} 部）',
+                    _loading
+                        ? '正在检索 Bangumi...'
+                        : '共命中 $_total 部（已加载 ${_items.length} 部）',
                     style: RhodesPalette.mono(
                       fontSize: 12,
-                      color: RhodesPalette.textMuted,
+                      color: p.textMuted,
                     ),
                   ),
                 ],
@@ -271,9 +275,9 @@ class _CategoryPageState extends State<CategoryPage> {
                   Container(
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFEDF2F7),
+                      color: p.surfaceMuted,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: const Color(0xFFE2E8F0)),
+                      border: Border.all(color: p.cardBorder),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -306,8 +310,8 @@ class _CategoryPageState extends State<CategoryPage> {
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
-                      foregroundColor: RhodesPalette.textSecondary,
-                      side: const BorderSide(color: Color(0xFFD5E0EC)),
+                      foregroundColor: p.textSecondary,
+                      side: BorderSide(color: p.cardBorder),
                       shape: const StadiumBorder(),
                       padding: const EdgeInsets.symmetric(
                         horizontal: 12,
@@ -328,8 +332,8 @@ class _CategoryPageState extends State<CategoryPage> {
           FrostedGlassBox(
             blur: 22,
             borderRadius: BorderRadius.circular(18),
-            color: const Color(0xD4FFFFFF),
-            borderColor: Colors.white,
+            color: p.surface,
+            borderColor: p.glassBorder,
             padding: const EdgeInsets.fromLTRB(20, 16, 20, 16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -357,9 +361,9 @@ class _CategoryPageState extends State<CategoryPage> {
                         .toList(),
                   ),
                 ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 11),
-                  child: Divider(height: 1, color: RhodesPalette.hairline),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  child: Divider(height: 1, color: p.hairline),
                 ),
 
                 // 1. 题材 / 标签（多选交集 + 自定义）
@@ -512,16 +516,14 @@ class _CategoryPageState extends State<CategoryPage> {
           FrostedGlassBox(
             blur: 22,
             borderRadius: BorderRadius.circular(20),
-            color: const Color(0xB8FFFFFF),
-            borderColor: const Color(0xD9FFFFFF),
+            color: p.surface,
+            borderColor: p.glassBorder,
             padding: const EdgeInsets.all(22),
             child: _loading
-                ? const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 64),
+                ? Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 64),
                     child: Center(
-                      child: CircularProgressIndicator(
-                        color: RhodesPalette.accentCyan,
-                      ),
+                      child: CircularProgressIndicator(color: p.accent),
                     ),
                   )
                 : _items.isEmpty
@@ -531,24 +533,24 @@ class _CategoryPageState extends State<CategoryPage> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(
+                              Icon(
                                 Icons.filter_alt_off_outlined,
                                 size: 36,
-                                color: RhodesPalette.textPlaceholder,
+                                color: p.textPlaceholder,
                               ),
                               const SizedBox(height: 10),
-                              const Text(
+                              Text(
                                 '当前多维组合未匹配到番剧，可减少交集标签或重置筛选',
                                 style: TextStyle(
                                   fontSize: 13,
-                                  color: RhodesPalette.textMuted,
+                                  color: p.textMuted,
                                 ),
                               ),
                               const SizedBox(height: 12),
                               ElevatedButton(
                                 style: ElevatedButton.styleFrom(
-                                  backgroundColor: RhodesPalette.accentCyan,
-                                  foregroundColor: Colors.white,
+                                  backgroundColor: p.accent,
+                                  foregroundColor: p.onAccent,
                                   elevation: 0,
                                   shape: const StadiumBorder(),
                                 ),
@@ -576,21 +578,20 @@ class _CategoryPageState extends State<CategoryPage> {
                             const SizedBox(height: 24),
                             Center(
                               child: _loadingMore
-                                  ? const SizedBox(
+                                  ? SizedBox(
                                       width: 24,
                                       height: 24,
                                       child: CircularProgressIndicator(
                                         strokeWidth: 2.5,
-                                        color: RhodesPalette.accentCyan,
+                                        color: p.accent,
                                       ),
                                     )
                                   : OutlinedButton.icon(
                                       style: OutlinedButton.styleFrom(
-                                        foregroundColor:
-                                            RhodesPalette.accentCyanDark,
+                                        foregroundColor: p.accentText,
                                         side: BorderSide(
-                                          color: RhodesPalette.accentCyan
-                                              .withValues(alpha: 0.45),
+                                          color:
+                                              p.accent.withValues(alpha: 0.45),
                                         ),
                                         shape: const StadiumBorder(),
                                         padding: const EdgeInsets.symmetric(
@@ -620,6 +621,7 @@ class _CategoryPageState extends State<CategoryPage> {
     String? hint,
     required Widget child,
   }) {
+    final p = AppThemePalette.of(context);
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -632,18 +634,18 @@ class _CategoryPageState extends State<CategoryPage> {
               children: [
                 Text(
                   label,
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 12.5,
                     fontWeight: FontWeight.w700,
-                    color: RhodesPalette.textMain,
+                    color: p.textPrimary,
                   ),
                 ),
                 if (hint != null)
                   Text(
                     hint,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 9.5,
-                      color: RhodesPalette.textMuted,
+                      color: p.textMuted,
                     ),
                   ),
               ],
@@ -661,6 +663,7 @@ class _CategoryPageState extends State<CategoryPage> {
     required bool active,
     required VoidCallback onTap,
   }) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -669,14 +672,10 @@ class _CategoryPageState extends State<CategoryPage> {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
-            color: active
-                ? RhodesPalette.accentCyan
-                : const Color(0xFFF1F5F9),
+            color: active ? p.accent : p.surfaceMuted,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: active
-                  ? RhodesPalette.accentCyan
-                  : const Color(0xFFE2E8F0),
+              color: active ? p.accent : p.cardBorder,
             ),
           ),
           child: Text(
@@ -684,7 +683,7 @@ class _CategoryPageState extends State<CategoryPage> {
             style: TextStyle(
               fontSize: 12,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active ? p.onAccent : p.textSecondary,
             ),
           ),
         ),
@@ -693,6 +692,7 @@ class _CategoryPageState extends State<CategoryPage> {
   }
 
   Widget _toggleChip(String label, bool active, VoidCallback onTap) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -701,7 +701,9 @@ class _CategoryPageState extends State<CategoryPage> {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.textMain : Colors.transparent,
+            color: active
+                ? (p.isDark ? p.accent : p.textPrimary)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -709,7 +711,9 @@ class _CategoryPageState extends State<CategoryPage> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active
+                  ? (p.isDark ? p.onAccent : Colors.white)
+                  : p.textSecondary,
             ),
           ),
         ),
@@ -722,24 +726,25 @@ class _CategoryPageState extends State<CategoryPage> {
     required String hint,
     required VoidCallback onSubmit,
   }) {
+    final p = AppThemePalette.of(context);
     return Container(
       width: 122,
       height: 29,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(
-        color: Colors.white,
+        color: p.surfaceElevated,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: const Color(0xFFD5E0EC)),
+        border: Border.all(color: p.cardBorder),
       ),
       alignment: Alignment.center,
       child: TextField(
         controller: controller,
-        style: const TextStyle(fontSize: 11.5, color: RhodesPalette.textMain),
+        style: TextStyle(fontSize: 11.5, color: p.textPrimary),
         decoration: InputDecoration(
           hintText: hint,
-          hintStyle: const TextStyle(
+          hintStyle: TextStyle(
             fontSize: 11,
-            color: RhodesPalette.textPlaceholder,
+            color: p.textPlaceholder,
           ),
           border: InputBorder.none,
           isDense: true,

@@ -187,6 +187,7 @@ class _SearchPageState extends State<SearchPage> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final ctrl = widget.controller;
     final history = ctrl.searchHistory;
 
@@ -206,26 +207,27 @@ class _SearchPageState extends State<SearchPage> {
                   child: FrostedGlassBox(
                     blur: 20,
                     borderRadius: BorderRadius.circular(999),
-                    color: const Color(0xE0FFFFFF),
+                    color: p.surfaceElevated,
+                    borderColor: p.glassBorder,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 14,
                       vertical: 10,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.arrow_back_rounded,
                           size: 16,
-                          color: RhodesPalette.textMain,
+                          color: p.textPrimary,
                         ),
-                        SizedBox(width: 5),
+                        const SizedBox(width: 5),
                         Text(
                           '返回',
                           style: TextStyle(
                             fontSize: 13,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
+                            color: p.textPrimary,
                           ),
                         ),
                       ],
@@ -239,42 +241,42 @@ class _SearchPageState extends State<SearchPage> {
                   height: 46,
                   padding: const EdgeInsets.symmetric(horizontal: 18),
                   decoration: BoxDecoration(
-                    color: Colors.white.withValues(alpha: 0.96),
+                    color: p.surfaceElevated,
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
-                      color: RhodesPalette.accentCyan.withValues(alpha: 0.55),
+                      color: p.accent.withValues(alpha: 0.55),
                       width: 1.4,
                     ),
-                    boxShadow: const [
+                    boxShadow: [
                       BoxShadow(
-                        color: Color(0x1418C8C4),
+                        color: p.accent.withValues(alpha: 0.14),
                         blurRadius: 18,
-                        offset: Offset(0, 4),
+                        offset: const Offset(0, 4),
                       ),
                     ],
                   ),
                   child: Row(
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.search_rounded,
                         size: 20,
-                        color: RhodesPalette.accentCyanDark,
+                        color: p.accentText,
                       ),
                       const SizedBox(width: 10),
                       Expanded(
                         child: TextField(
                           controller: _queryCtrl,
                           focusNode: _searchFocus,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w500,
-                            color: RhodesPalette.textMain,
+                            color: p.textPrimary,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: InputDecoration(
                             hintText: '输入番剧中文名、日文原名、制作公司或标签，回车即搜...',
                             hintStyle: TextStyle(
                               fontSize: 14,
-                              color: RhodesPalette.textPlaceholder,
+                              color: p.textPlaceholder,
                             ),
                             border: InputBorder.none,
                             isDense: true,
@@ -287,10 +289,10 @@ class _SearchPageState extends State<SearchPage> {
                       if (_queryCtrl.text.isNotEmpty)
                         IconButton(
                           tooltip: '清除输入',
-                          icon: const Icon(
+                          icon: Icon(
                             Icons.close_rounded,
                             size: 18,
-                            color: RhodesPalette.textMuted,
+                            color: p.textMuted,
                           ),
                           onPressed: () {
                             _queryCtrl.clear();
@@ -301,8 +303,8 @@ class _SearchPageState extends State<SearchPage> {
                       const SizedBox(width: 4),
                       ElevatedButton(
                         style: ElevatedButton.styleFrom(
-                          backgroundColor: RhodesPalette.accentCyan,
-                          foregroundColor: Colors.white,
+                          backgroundColor: p.accent,
+                          foregroundColor: p.onAccent,
                           elevation: 0,
                           shape: const StadiumBorder(),
                           padding: const EdgeInsets.symmetric(
@@ -333,8 +335,8 @@ class _SearchPageState extends State<SearchPage> {
           FrostedGlassBox(
             blur: 20,
             borderRadius: BorderRadius.circular(16),
-            color: const Color(0xCCFFFFFF),
-            borderColor: Colors.white,
+            color: p.surface,
+            borderColor: p.glassBorder,
             padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
             child: Wrap(
               alignment: WrapAlignment.spaceBetween,
@@ -351,9 +353,9 @@ class _SearchPageState extends State<SearchPage> {
                     Container(
                       padding: const EdgeInsets.all(3),
                       decoration: BoxDecoration(
-                        color: const Color(0xFFEDF2F7),
+                        color: p.surfaceMuted,
                         borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: const Color(0xFFE2E8F0)),
+                        border: Border.all(color: p.cardBorder),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
@@ -385,6 +387,7 @@ class _SearchPageState extends State<SearchPage> {
                     // 年份快选
                     PopupMenuButton<String>(
                       tooltip: '按年份筛选',
+                      color: p.surfaceElevated,
                       onSelected: (y) {
                         setState(() => _yearFilter = y);
                         if (_committedQuery.isNotEmpty) {
@@ -401,7 +404,10 @@ class _SearchPageState extends State<SearchPage> {
                             (y) => PopupMenuItem<String>(
                               value: y,
                               height: 34,
-                              child: Text(y),
+                              child: Text(
+                                y,
+                                style: TextStyle(color: p.textPrimary),
+                              ),
                             ),
                           )
                           .toList(),
@@ -412,8 +418,8 @@ class _SearchPageState extends State<SearchPage> {
                         ),
                         decoration: BoxDecoration(
                           color: _yearFilter == '全部'
-                              ? const Color(0xFFF1F5F9)
-                              : RhodesPalette.accentCyan.withValues(alpha: 0.14),
+                              ? p.surfaceMuted
+                              : p.accent.withValues(alpha: 0.16),
                           borderRadius: BorderRadius.circular(999),
                         ),
                         child: Row(
@@ -425,15 +431,15 @@ class _SearchPageState extends State<SearchPage> {
                                 fontSize: 12,
                                 fontWeight: FontWeight.w600,
                                 color: _yearFilter == '全部'
-                                    ? RhodesPalette.textSecondary
-                                    : RhodesPalette.accentCyanDark,
+                                    ? p.textSecondary
+                                    : p.accentText,
                               ),
                             ),
                             const SizedBox(width: 2),
-                            const Icon(
+                            Icon(
                               Icons.keyboard_arrow_down_rounded,
                               size: 16,
-                              color: RhodesPalette.textMuted,
+                              color: p.textMuted,
                             ),
                           ],
                         ),
@@ -462,9 +468,7 @@ class _SearchPageState extends State<SearchPage> {
                               vertical: 5,
                             ),
                             decoration: BoxDecoration(
-                              color: active
-                                  ? RhodesPalette.accentCyan
-                                  : const Color(0xFFF1F5F9),
+                              color: active ? p.accent : p.surfaceMuted,
                               borderRadius: BorderRadius.circular(999),
                             ),
                             child: Text(
@@ -472,9 +476,7 @@ class _SearchPageState extends State<SearchPage> {
                               style: TextStyle(
                                 fontSize: 12,
                                 fontWeight: FontWeight.w700,
-                                color: active
-                                    ? Colors.white
-                                    : RhodesPalette.textSecondary,
+                                color: active ? p.onAccent : p.textSecondary,
                               ),
                             ),
                           ),
@@ -501,43 +503,41 @@ class _SearchPageState extends State<SearchPage> {
           if (_committedQuery.isEmpty) ...[
             _buildHistoryAndDiscoveryCard(history),
           ] else if (_loading) ...[
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 80),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 80),
               child: Center(
-                child: CircularProgressIndicator(
-                  color: RhodesPalette.accentCyan,
-                ),
+                child: CircularProgressIndicator(color: p.accent),
               ),
             ),
           ] else if (_results.isEmpty) ...[
             FrostedGlassBox(
               blur: 20,
               borderRadius: BorderRadius.circular(18),
-              color: const Color(0xC8FFFFFF),
-              borderColor: Colors.white,
+              color: p.surface,
+              borderColor: p.glassBorder,
               padding: const EdgeInsets.all(36),
               child: Column(
                 children: [
-                  const Icon(
+                  Icon(
                     Icons.search_off_rounded,
                     size: 40,
-                    color: RhodesPalette.textPlaceholder,
+                    color: p.textPlaceholder,
                   ),
                   const SizedBox(height: 10),
                   Text(
                     '未找到与「$_committedQuery」匹配的番剧',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 14,
                       fontWeight: FontWeight.w600,
-                      color: RhodesPalette.textMain,
+                      color: p.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
+                  Text(
                     '可尝试缩短关键词、切换「全部」地区，或前往「分类」按题材/制作公司探索。',
                     style: TextStyle(
                       fontSize: 12.5,
-                      color: RhodesPalette.textMuted,
+                      color: p.textMuted,
                     ),
                   ),
                 ],
@@ -549,8 +549,8 @@ class _SearchPageState extends State<SearchPage> {
             FrostedGlassBox(
               blur: 22,
               borderRadius: BorderRadius.circular(20),
-              color: const Color(0xB8FFFFFF),
-              borderColor: const Color(0xD9FFFFFF),
+              color: p.surface,
+              borderColor: p.glassBorder,
               padding: const EdgeInsets.all(22),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -561,7 +561,7 @@ class _SearchPageState extends State<SearchPage> {
                       '「$_committedQuery」共找到 $_total 条结果（已展示 ${_results.length} 条）',
                       style: RhodesPalette.mono(
                         fontSize: 12,
-                        color: RhodesPalette.textMuted,
+                        color: p.textMuted,
                       ),
                     ),
                   ),
@@ -579,20 +579,19 @@ class _SearchPageState extends State<SearchPage> {
                     const SizedBox(height: 24),
                     Center(
                       child: _loadingMore
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 24,
                               height: 24,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2.5,
-                                color: RhodesPalette.accentCyan,
+                                color: p.accent,
                               ),
                             )
                           : OutlinedButton.icon(
                               style: OutlinedButton.styleFrom(
-                                foregroundColor: RhodesPalette.accentCyanDark,
+                                foregroundColor: p.accentText,
                                 side: BorderSide(
-                                  color: RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.45),
+                                  color: p.accent.withValues(alpha: 0.45),
                                 ),
                                 shape: const StadiumBorder(),
                                 padding: const EdgeInsets.symmetric(
@@ -622,11 +621,12 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _buildHistoryAndDiscoveryCard(List<String> history) {
+    final p = AppThemePalette.of(context);
     return FrostedGlassBox(
       blur: 20,
       borderRadius: BorderRadius.circular(18),
-      color: const Color(0xCCFFFFFF),
-      borderColor: Colors.white,
+      color: p.surface,
+      borderColor: p.glassBorder,
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -634,23 +634,24 @@ class _SearchPageState extends State<SearchPage> {
           if (history.isNotEmpty) ...[
             Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.history_rounded,
                   size: 17,
-                  color: RhodesPalette.accentCyanDark,
+                  color: p.accentText,
                 ),
                 const SizedBox(width: 6),
-                const Text(
+                Text(
                   '搜索历史',
                   style: TextStyle(
                     fontSize: 14,
                     fontWeight: FontWeight.w700,
-                    color: RhodesPalette.textMain,
+                    color: p.textPrimary,
                   ),
                 ),
                 const Spacer(),
                 TextButton.icon(
-                  onPressed: () => unawaited(widget.controller.clearSearchHistory()),
+                  onPressed: () =>
+                      unawaited(widget.controller.clearSearchHistory()),
                   icon: const Icon(Icons.delete_outline_rounded, size: 15),
                   label: const Text('清空历史', style: TextStyle(fontSize: 12)),
                 ),
@@ -664,9 +665,9 @@ class _SearchPageState extends State<SearchPage> {
                 return Container(
                   padding: const EdgeInsets.fromLTRB(12, 5, 8, 5),
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF1F5F9),
+                    color: p.surfaceMuted,
                     borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: p.cardBorder),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
@@ -677,10 +678,10 @@ class _SearchPageState extends State<SearchPage> {
                           onTap: () => _triggerQuickQuery(kw),
                           child: Text(
                             kw,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 12.5,
                               fontWeight: FontWeight.w600,
-                              color: RhodesPalette.textMain,
+                              color: p.textPrimary,
                             ),
                           ),
                         ),
@@ -692,10 +693,10 @@ class _SearchPageState extends State<SearchPage> {
                           onTap: () => unawaited(
                             widget.controller.removeSearchHistory(kw),
                           ),
-                          child: const Icon(
+                          child: Icon(
                             Icons.close_rounded,
                             size: 14,
-                            color: RhodesPalette.textMuted,
+                            color: p.textMuted,
                           ),
                         ),
                       ),
@@ -704,9 +705,9 @@ class _SearchPageState extends State<SearchPage> {
                 );
               }).toList(),
             ),
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 16),
-              child: Divider(height: 1, color: RhodesPalette.hairline),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 16),
+              child: Divider(height: 1, color: p.hairline),
             ),
           ],
 
@@ -718,12 +719,12 @@ class _SearchPageState extends State<SearchPage> {
                 color: RhodesPalette.accentFlame,
               ),
               const SizedBox(width: 6),
-              const Text(
+              Text(
                 '快捷探索',
                 style: TextStyle(
                   fontSize: 14,
                   fontWeight: FontWeight.w700,
-                  color: RhodesPalette.textMain,
+                  color: p.textPrimary,
                 ),
               ),
               const Spacer(),
@@ -752,18 +753,18 @@ class _SearchPageState extends State<SearchPage> {
                       vertical: 6,
                     ),
                     decoration: BoxDecoration(
-                      color: RhodesPalette.accentCyan.withValues(alpha: 0.10),
+                      color: p.accent.withValues(alpha: 0.14),
                       borderRadius: BorderRadius.circular(999),
                       border: Border.all(
-                        color: RhodesPalette.accentCyan.withValues(alpha: 0.28),
+                        color: p.accent.withValues(alpha: 0.34),
                       ),
                     ),
                     child: Text(
                       kw,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: RhodesPalette.accentCyanDark,
+                        color: p.accentText,
                       ),
                     ),
                   ),
@@ -777,6 +778,7 @@ class _SearchPageState extends State<SearchPage> {
   }
 
   Widget _segChip(String label, bool active, VoidCallback onTap) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -785,7 +787,9 @@ class _SearchPageState extends State<SearchPage> {
           duration: const Duration(milliseconds: 150),
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.textMain : Colors.transparent,
+            color: active
+                ? (p.isDark ? p.accent : p.textPrimary)
+                : Colors.transparent,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -793,7 +797,9 @@ class _SearchPageState extends State<SearchPage> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active
+                  ? (p.isDark ? p.onAccent : Colors.white)
+                  : p.textSecondary,
             ),
           ),
         ),

@@ -21,22 +21,14 @@ import '../../core/services/player_backdrop_picker.dart';
 import '../../core/storage/user_data_store.dart';
 import '../../core/streaming/torrserver_manager.dart';
 import '../../domain/models/anime_models.dart';
+import '../widgets/theme_palette_panel.dart';
 import 'player_hud_controller.dart';
 import 'player_shortcut_guard.dart';
 
 enum PlayerSourceMode { online, bt, local }
 
-// V4.2 暗色战术剧场统一配色（彻底消除左黑右白生硬割裂）
-const Color _kTheaterBg = Color(0xFF0E131B);
-const Color _kTheaterTopBar = Color(0xEB131A25);
-const Color _kTheaterPanel = Color(0xFF161E2B);
-const Color _kTheaterCard = Color(0xFF1D2737);
-const Color _kTheaterBorder = Color(0xFF273548);
-const Color _kTheaterText = Color(0xFFF1F5F9);
-const Color _kTheaterSubText = Color(0xFF94A3B8);
-
-/// V4.2 一屏暗色沉浸剧场播放页（左 16:9 视频 + 右侧暗色战术片源栏 + 底部紧凑选集 + 顶栏「番剧详情」跳转）：
-/// - 专注一屏观影体验，完整简介/评分分布/CV/Staff/系列关联已独立迁移至 AnimeDetailPage
+/// V4.3 主题自适应一屏剧场播放页（左 16:9 视频 + 右侧自适应片源栏 + 底部紧凑选集 + 顶栏「调色盘 / 番剧详情」）：
+/// - 跟随全站 AppThemePalette：支持罗德岛浅昼 / 影院暗夜 / 昼夜剧场（播页自动暗色）与自定义强调色实时切换
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
@@ -86,6 +78,7 @@ class PlayerPageState extends State<PlayerPage> {
   double _playbackRate = 1.0;
   late final PlayerHudController _hudCtrl;
   bool _subtitlePopoverOpen = false;
+  bool _palettePopoverOpen = false;
   bool _isDropHovering = false;
   String _lastHwdecBadge = '';
 
@@ -135,6 +128,8 @@ class PlayerPageState extends State<PlayerPage> {
   String? _lockedBtResolution;
   int _btChunkIndex = 0;
   TorrServerLiveStats? _liveStats;
+  final Set<String> _failedBtSubGroups = <String>{};
+  bool _btFailureCanFallback = false;
 
   // ==================== Mode 3: Local Direct ====================
   List<MediaStream> _localStreams = const [];
@@ -168,8 +163,12 @@ class PlayerPageState extends State<PlayerPage> {
   String? _selectedAudioId;
   List<SubtitleTrackModel> _dbExternalSubs = const [];
 
-  /// 供顶层键盘监听调用：先收起字幕浮层 → 退出纯黑影院模式 → 返回主页
+  /// 供顶层键盘监听调用：先收回调色盘/字幕浮层 → 退出纯黑影院模式 → 返回主页
   bool handleEscapeKey() {
+    if (_palettePopoverOpen) {
+      setState(() => _palettePopoverOpen = false);
+      return true;
+    }
     if (_subtitlePopoverOpen) {
       _setSubtitlePopoverOpen(false);
       return true;
@@ -238,6 +237,7 @@ class PlayerPageState extends State<PlayerPage> {
     super.didUpdateWidget(oldWidget);
     if (widget.item.work.id != oldWidget.item.work.id) {
       unawaited(widget.controller.mpvService.stopRealMedia());
+      unawaited(_unloadActiveBtTask(clearLockedGroup: true));
       _isRealMedia = false;
       _hudCtrl.updatePlaybackState(isRealMedia: false, isPlaying: false);
       _posNotifier.value = Duration.zero;
@@ -249,12 +249,90 @@ class PlayerPageState extends State<PlayerPage> {
       _onlineHits = const [];
       _onlineRoads = const [];
       _btCandidates = const [];
+      _failedBtSubGroups.clear();
+      _btFailureCanFallback = false;
       _onlineSearchCtrl.text =
           MagnetSourceResolver.cleanSearchKeyword(widget.item.work.title);
       _applyStoredSourceMemory();
       unawaited(_pickRandomBackdrop());
       unawaited(_bootstrapInitialMode());
     }
+  }
+
+  /// V4.3 立即卸载当前活跃 BT 任务（drop + rem），杜绝后台残留抢占带宽与连接槽位
+  Future<void> _unloadActiveBtTask({bool clearLockedGroup = false}) async {
+    final hash = _activeTorrHash;
+    _activeTorrHash = null;
+    _activeTorrStreamInfo = null;
+    _activeBtCandidate = null;
+    _liveStats = null;
+    if (clearLockedGroup) {
+      _lockedBtSubGroup = null;
+      _lockedBtSubtitleTag = null;
+      _lockedBtReleaseType = null;
+      _lockedBtResolution = null;
+    }
+    if (hash != null && hash.isNotEmpty) {
+      await widget.controller.torrServer.dropTorrent(hash);
+    }
+  }
+
+  bool _hasAlternativeBtGroup() {
+    if (_btCandidates.isEmpty) return false;
+    final categoryPool =
+        MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
+    final altInCat = MagnetSourceResolver.pickRecommendedGroup(
+      categoryPool,
+      targetEpisode: _activeEp,
+      excludeSubGroups: _failedBtSubGroups,
+    );
+    if (altInCat != null) return true;
+    final altAll = MagnetSourceResolver.pickRecommendedGroup(
+      _btCandidates,
+      targetEpisode: _activeEp,
+      excludeSubGroups: _failedBtSubGroups,
+    );
+    return altAll != null;
+  }
+
+  /// V4.3 超时/元数据失败时一键切换至下一个可用健康字幕组并自动起播
+  Future<void> _switchToNextAvailableBtGroup() async {
+    if (_isBusy) return;
+    final categoryPool =
+        MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
+    final nextGroup = MagnetSourceResolver.pickRecommendedGroup(
+          categoryPool,
+          targetEpisode: _activeEp,
+          excludeSubGroups: _failedBtSubGroups,
+        ) ??
+        MagnetSourceResolver.pickRecommendedGroup(
+          _btCandidates,
+          targetEpisode: _activeEp,
+          excludeSubGroups: _failedBtSubGroups,
+        );
+
+    if (nextGroup == null) {
+      widget.onShowToast('当前集数已无更多可用字幕组，可切换「在线」模式或重新检索');
+      return;
+    }
+
+    final pick = MagnetSourceResolver.pickBestFromLockedGroup(
+          categoryPool.isNotEmpty ? categoryPool : _btCandidates,
+          lockedSubGroup: nextGroup.subGroup,
+          episode: _activeEp,
+        ) ??
+        nextGroup.representative;
+
+    setState(() {
+      _lockedBtSubGroup = nextGroup.subGroup;
+      _lockedBtSubtitleTag = pick.subtitleTag;
+      _lockedBtReleaseType = pick.releaseType;
+      _lockedBtResolution = pick.resolution;
+      _pipelineError = null;
+      _btFailureCanFallback = false;
+    });
+    widget.onShowToast('已切换至下一可用字幕组：${nextGroup.subGroup}');
+    await _playBtCandidate(pick, targetEpisodeOverride: _activeEp);
   }
 
   /// V4.0 恢复单番记忆：自动恢复上次集数、片源模式与站点/字幕组路线
@@ -739,13 +817,7 @@ class PlayerPageState extends State<PlayerPage> {
     });
 
     try {
-      if (_activeTorrHash != null) {
-        await widget.controller.torrServer.dropTorrent(_activeTorrHash!);
-        _activeTorrHash = null;
-        _activeTorrStreamInfo = null;
-        _activeBtCandidate = null;
-        _liveStats = null;
-      }
+      await _unloadActiveBtTask();
 
       final sniffed = await widget.controller.sniffOnlineChapter(
         rule: rule,
@@ -904,6 +976,8 @@ class PlayerPageState extends State<PlayerPage> {
       _activeEp = ep;
       _btChunkIndex = (ep - 1) ~/ 30;
       _pipelineError = null;
+      _btFailureCanFallback = false;
+      _failedBtSubGroups.clear();
     });
 
     // 1. 快路径：多集/合集种子直接秒切同 hash 下目标集数 file_id
@@ -1149,15 +1223,12 @@ class PlayerPageState extends State<PlayerPage> {
       _btChunkIndex = (epToPlay - 1) ~/ 30;
       _isBusy = true;
       _pipelineError = null;
+      _btFailureCanFallback = false;
       _pipelineStatus =
-          '正在为第 ${epToPlay.toString().padLeft(2, '0')} 集连接 127.0.0.1 TorrServer...';
+          '连接节点 · 正在为 EP.${epToPlay.toString().padLeft(2, '0')} 启动本地 127.0.0.1 流引擎...';
     });
     try {
-      if (_activeTorrHash != null) {
-        await widget.controller.torrServer.dropTorrent(_activeTorrHash!);
-        _activeTorrHash = null;
-        _activeTorrStreamInfo = null;
-      }
+      await _unloadActiveBtTask();
       final streamInfo = await widget.controller.resolveTorrServerStream(
         candidate: c,
         targetEpisode: epToPlay,
@@ -1181,7 +1252,9 @@ class PlayerPageState extends State<PlayerPage> {
           _isRealMedia = true;
           _hasFirstVideoFrame = false;
           _mpvVideoWidth = 0;
-          _pipelineStatus = 'TorrServer 起流中 (${streamInfo.formattedSize})...';
+          _btFailureCanFallback = false;
+          _pipelineStatus =
+              '缓冲首帧 · ${streamInfo.fileName} (${streamInfo.formattedSize})';
         });
         _hudCtrl.updatePlaybackState(isRealMedia: true, isPlaying: _realPlaying);
       }
@@ -1202,11 +1275,16 @@ class PlayerPageState extends State<PlayerPage> {
         });
       }
     } catch (e) {
+      _failedBtSubGroups.add(c.subGroup.trim().toLowerCase());
+      final cleanReason = e is TorrServerStreamException
+          ? e.message
+          : 'BT 起流失败：$e';
       if (mounted) {
         setState(() {
           _isBusy = false;
-          _pipelineError = 'TorrServer 起流失败：$e';
-          _pipelineStatus = 'BT 起流失败，可切换其他字幕组';
+          _pipelineError = cleanReason;
+          _btFailureCanFallback = _hasAlternativeBtGroup();
+          _pipelineStatus = 'BT 起流失败（${c.subGroup}）';
         });
       }
     }
@@ -1215,6 +1293,7 @@ class PlayerPageState extends State<PlayerPage> {
   // ==================== MODE 3: LOCAL DIRECT ====================
 
   Future<void> _openLocalMedia(String filePath) async {
+    await _unloadActiveBtTask();
     final savedProg = await widget.controller.db
         .getWatchProgress(widget.item.work.id, _activeEp);
     final resumeSec = savedProg?.positionSeconds ?? 0;
@@ -1444,11 +1523,7 @@ class PlayerPageState extends State<PlayerPage> {
       await _toggleCinemaMode(false);
     }
     await widget.controller.mpvService.stopRealMedia();
-    if (_activeTorrHash != null) {
-      await widget.controller.torrServer.dropTorrent(_activeTorrHash!);
-      _activeTorrHash = null;
-      _activeTorrStreamInfo = null;
-    }
+    await _unloadActiveBtTask();
     widget.onOpenDetail?.call();
   }
 
@@ -1476,22 +1551,22 @@ class PlayerPageState extends State<PlayerPage> {
       await _toggleCinemaMode(false);
     }
     await widget.controller.mpvService.stopRealMedia();
-    if (_activeTorrHash != null) {
-      await widget.controller.torrServer.dropTorrent(_activeTorrHash!);
-      _activeTorrHash = null;
-      _activeTorrStreamInfo = null;
-      _activeBtCandidate = null;
-      _lockedBtSubGroup = null;
-      _lockedBtSubtitleTag = null;
-      _lockedBtReleaseType = null;
-      _lockedBtResolution = null;
-    }
+    await _unloadActiveBtTask(clearLockedGroup: true);
     widget.onBack();
   }
 
   void _switchSourceMode(PlayerSourceMode mode) {
     if (_sourceMode == mode) return;
-    setState(() => _sourceMode = mode);
+    final leavingBt = _sourceMode == PlayerSourceMode.bt &&
+        mode != PlayerSourceMode.bt;
+    setState(() {
+      _sourceMode = mode;
+      _pipelineError = null;
+      _btFailureCanFallback = false;
+    });
+    if (leavingBt) {
+      unawaited(_unloadActiveBtTask());
+    }
     _resetSideScroll();
     if (mode == PlayerSourceMode.online &&
         _onlineRoads.isEmpty &&
@@ -1544,6 +1619,11 @@ class PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    final hash = _activeTorrHash;
+    _activeTorrHash = null;
+    if (hash != null && hash.isNotEmpty) {
+      unawaited(widget.controller.torrServer.dropTorrent(hash));
+    }
     HardwareKeyboard.instance.removeHandler(_handleHardwareKey);
     widget.controller.removeListener(_onControllerUpdated);
     _onlineSearchCtrl.dispose();
@@ -1571,6 +1651,7 @@ class PlayerPageState extends State<PlayerPage> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final telemetry = widget.controller.mpvService.telemetry;
     final gpuShort = _shortGpuLabel(
       telemetry.activeRendererGpu.isNotEmpty
@@ -1638,12 +1719,11 @@ class PlayerPageState extends State<PlayerPage> {
                               ),
                               OutlinedButton.icon(
                                 style: OutlinedButton.styleFrom(
-                                  backgroundColor: RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.18),
-                                  foregroundColor: RhodesPalette.accentCyan,
+                                  backgroundColor:
+                                      p.accent.withValues(alpha: 0.18),
+                                  foregroundColor: p.accent,
                                   side: BorderSide(
-                                    color: RhodesPalette.accentCyan
-                                        .withValues(alpha: 0.5),
+                                    color: p.accent.withValues(alpha: 0.5),
                                   ),
                                   shape: const StadiumBorder(),
                                 ),
@@ -1671,122 +1751,153 @@ class PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    // 2. V4.2 暗色一体剧场主布局：左 16:9 大视频 + 右暗色战术片源栏 + 底部紧凑选集（无冗余简介/声优堆砌）
+    // 2. V4.3 主题自适应一屏剧场主布局（罗德岛浅昼 / 影院暗夜 / 昼夜剧场全自动跟随 + 顶栏调色盘浮层）
     return Material(
-      color: _kTheaterBg,
-      child: Column(
+      color: p.canvasBg,
+      child: Stack(
+        fit: StackFit.expand,
         children: [
-          _buildTopBar(gpuShort: gpuShort, gpuStatusBadge: gpuStatusBadge),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final viewportW = constraints.maxWidth;
-                final viewportH = constraints.maxHeight;
-                const hMargin = 18.0;
-                const midGap = 14.0;
-                const bottomGap = 14.0;
+          Column(
+            children: [
+              _buildTopBar(gpuShort: gpuShort, gpuStatusBadge: gpuStatusBadge),
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final viewportW = constraints.maxWidth;
+                    final viewportH = constraints.maxHeight;
+                    const hMargin = 18.0;
+                    const midGap = 14.0;
+                    const bottomGap = 14.0;
 
-                final fullStageW = math.max(320.0, viewportW - hMargin * 2);
-                final isTheaterRow = fullStageW >= 880.0;
+                    final fullStageW = math.max(320.0, viewportW - hMargin * 2);
+                    final isTheaterRow = fullStageW >= 880.0;
 
-                if (!isTheaterRow) {
-                  final videoH = fullStageW * 9.0 / 16.0;
-                  return SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(
-                      hMargin,
-                      12,
-                      hMargin,
-                      20,
-                    ),
-                    child: SizedBox(
-                      width: fullStageW,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildRoundedVideoCard(
-                            width: fullStageW,
-                            height: videoH,
-                          ),
-                          const SizedBox(height: bottomGap),
-                          _buildRightSourcePanel(
-                            width: fullStageW,
-                            height: 360,
-                          ),
-                          const SizedBox(height: bottomGap),
-                          _buildBottomEpisodesCard(width: fullStageW),
-                        ],
-                      ),
-                    ),
-                  );
-                }
-
-                const reserveEpisodesH = 112.0;
-                final availMiddleH =
-                    (viewportH - 26.0 - bottomGap - reserveEpisodesH)
-                        .clamp(380.0, 840.0);
-                final minSide = fullStageW >= 1360.0 ? 420.0 : 380.0;
-
-                double videoHeight = availMiddleH;
-                double videoWidth = videoHeight * 16.0 / 9.0;
-                double sideWidth = fullStageW - videoWidth - midGap;
-
-                if (sideWidth < minSide) {
-                  sideWidth = minSide;
-                  videoWidth =
-                      math.max(460.0, fullStageW - sideWidth - midGap);
-                  videoHeight = videoWidth * 9.0 / 16.0;
-                  if (videoHeight > availMiddleH) {
-                    videoHeight = availMiddleH;
-                    videoWidth = videoHeight * 16.0 / 9.0;
-                    sideWidth = (fullStageW - videoWidth - midGap)
-                        .clamp(minSide, 540.0);
-                  }
-                } else if (sideWidth > 540.0) {
-                  sideWidth = 540.0;
-                }
-
-                final stageWidth = videoWidth + midGap + sideWidth;
-
-                return SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(
-                    hMargin,
-                    12,
-                    hMargin,
-                    16,
-                  ),
-                  child: Center(
-                    child: SizedBox(
-                      width: stageWidth,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          // 中段主体行：左严格 16:9 视频卡片 + 右侧等高暗色战术片源面板
-                          Row(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                    if (!isTheaterRow) {
+                      final videoH = fullStageW * 9.0 / 16.0;
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(
+                          hMargin,
+                          12,
+                          hMargin,
+                          20,
+                        ),
+                        child: SizedBox(
+                          width: fullStageW,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
                             children: [
                               _buildRoundedVideoCard(
-                                width: videoWidth,
-                                height: videoHeight,
+                                width: fullStageW,
+                                height: videoH,
                               ),
-                              const SizedBox(width: midGap),
+                              const SizedBox(height: bottomGap),
                               _buildRightSourcePanel(
-                                width: sideWidth,
-                                height: videoHeight,
+                                width: fullStageW,
+                                height: 360,
                               ),
+                              const SizedBox(height: bottomGap),
+                              _buildBottomEpisodesCard(width: fullStageW),
                             ],
                           ),
-                          const SizedBox(height: bottomGap),
+                        ),
+                      );
+                    }
 
-                          // 底部紧凑选集卡片（与上方剧场区严丝合缝对齐）
-                          _buildBottomEpisodesCard(width: stageWidth),
-                        ],
+                    const reserveEpisodesH = 112.0;
+                    final availMiddleH =
+                        (viewportH - 26.0 - bottomGap - reserveEpisodesH)
+                            .clamp(380.0, 840.0);
+                    final minSide = fullStageW >= 1360.0 ? 420.0 : 380.0;
+
+                    double videoHeight = availMiddleH;
+                    double videoWidth = videoHeight * 16.0 / 9.0;
+                    double sideWidth = fullStageW - videoWidth - midGap;
+
+                    if (sideWidth < minSide) {
+                      sideWidth = minSide;
+                      videoWidth =
+                          math.max(460.0, fullStageW - sideWidth - midGap);
+                      videoHeight = videoWidth * 9.0 / 16.0;
+                      if (videoHeight > availMiddleH) {
+                        videoHeight = availMiddleH;
+                        videoWidth = videoHeight * 16.0 / 9.0;
+                        sideWidth = (fullStageW - videoWidth - midGap)
+                            .clamp(minSide, 540.0);
+                      }
+                    } else if (sideWidth > 540.0) {
+                      sideWidth = 540.0;
+                    }
+
+                    final stageWidth = videoWidth + midGap + sideWidth;
+
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(
+                        hMargin,
+                        12,
+                        hMargin,
+                        16,
                       ),
-                    ),
-                  ),
-                );
-              },
-            ),
+                      child: Center(
+                        child: SizedBox(
+                          width: stageWidth,
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              // 中段主体行：左严格 16:9 视频卡片 + 右侧等高片源面板
+                              Row(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _buildRoundedVideoCard(
+                                    width: videoWidth,
+                                    height: videoHeight,
+                                  ),
+                                  const SizedBox(width: midGap),
+                                  _buildRightSourcePanel(
+                                    width: sideWidth,
+                                    height: videoHeight,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: bottomGap),
+
+                              // 底部紧凑选集卡片（与上方剧场区严丝合缝对齐）
+                              _buildBottomEpisodesCard(width: stageWidth),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            ],
           ),
+
+          // 播放页顶栏快捷调色盘浮层
+          if (_palettePopoverOpen) ...[
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onTap: () => setState(() => _palettePopoverOpen = false),
+                child: const SizedBox.expand(),
+              ),
+            ),
+            Positioned(
+              top: 56,
+              right: 22,
+              child: ThemePalettePanel(
+                config: widget.controller.themeConfig,
+                onChangeBaseMode: (mode) => unawaited(
+                  widget.controller.updateThemeConfig(baseMode: mode),
+                ),
+                onChangeAccentColor: (color) => unawaited(
+                  widget.controller.updateThemeConfig(accentColor: color),
+                ),
+                onReset: () => unawaited(widget.controller.resetThemeConfig()),
+                onClose: () => setState(() => _palettePopoverOpen = false),
+              ),
+            ),
+          ],
         ],
       ),
     );
@@ -1798,6 +1909,7 @@ class PlayerPageState extends State<PlayerPage> {
     required String gpuShort,
     required String gpuStatusBadge,
   }) {
+    final p = AppThemePalette.of(context);
     final work = widget.item.work;
     final hasError = _pipelineError != null;
     final hasBtSpeed = _liveStats != null && _sourceMode == PlayerSourceMode.bt;
@@ -1809,34 +1921,34 @@ class PlayerPageState extends State<PlayerPage> {
 
     if (hasError) {
       statusPillText = _pipelineError!;
-      statusBg = const Color(0x2AEF4444);
-      statusBorder = const Color(0x66EF4444);
-      statusFg = const Color(0xFFFCA5A5);
+      statusBg = const Color(0x24EF4444);
+      statusBorder = const Color(0x5CEF4444);
+      statusFg = p.isDark ? const Color(0xFFFCA5A5) : const Color(0xFFDC2626);
     } else if (hasBtSpeed) {
       statusPillText =
           '${_liveStats!.formattedSpeed} · ${_liveStats!.activePeers}节点 · $gpuStatusBadge';
-      statusBg = RhodesPalette.accentCyan.withValues(alpha: 0.16);
-      statusBorder = RhodesPalette.accentCyan.withValues(alpha: 0.36);
-      statusFg = RhodesPalette.accentCyan;
+      statusBg = p.accentSoft;
+      statusBorder = p.accent.withValues(alpha: 0.36);
+      statusFg = p.accentText;
     } else if (_isBusy || _isMpvBuffering) {
       statusPillText =
           '${_isMpvBuffering ? "缓冲中 · " : ""}$_pipelineStatus';
-      statusBg = RhodesPalette.accentGold.withValues(alpha: 0.18);
+      statusBg = RhodesPalette.accentGold.withValues(alpha: 0.16);
       statusBorder = RhodesPalette.accentGold.withValues(alpha: 0.42);
-      statusFg = const Color(0xFFFCD34D);
+      statusFg = p.isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
     } else {
       statusPillText = gpuStatusBadge;
-      statusBg = RhodesPalette.accentCyan.withValues(alpha: 0.14);
-      statusBorder = RhodesPalette.accentCyan.withValues(alpha: 0.32);
-      statusFg = RhodesPalette.accentCyan;
+      statusBg = p.accentSoft;
+      statusBorder = p.accent.withValues(alpha: 0.32);
+      statusFg = p.accentText;
     }
 
     return Container(
       height: 52,
-      decoration: const BoxDecoration(
-        color: _kTheaterTopBar,
+      decoration: BoxDecoration(
+        color: p.glassTopBar,
         border: Border(
-          bottom: BorderSide(color: _kTheaterBorder, width: 1),
+          bottom: BorderSide(color: p.borderSubtle, width: 1),
         ),
       ),
       child: Padding(
@@ -1854,31 +1966,31 @@ class PlayerPageState extends State<PlayerPage> {
                     vertical: 6,
                   ),
                   decoration: BoxDecoration(
-                    color: RhodesPalette.accentCyan,
+                    color: p.accent,
                     borderRadius: BorderRadius.circular(999),
-                    boxShadow: const [
+                    boxShadow: [
                       BoxShadow(
-                        color: Color(0x2818C8C4),
+                        color: p.accent.withValues(alpha: 0.24),
                         blurRadius: 8,
-                        offset: Offset(0, 2),
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
                         Icons.arrow_back_rounded,
                         size: 15,
-                        color: Colors.white,
+                        color: p.onAccent,
                       ),
-                      SizedBox(width: 4),
+                      const SizedBox(width: 4),
                       Text(
                         '返回',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
-                          color: Colors.white,
+                          color: p.onAccent,
                         ),
                       ),
                     ],
@@ -1895,10 +2007,10 @@ class PlayerPageState extends State<PlayerPage> {
                 work.title,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 14.5,
                   fontWeight: FontWeight.w700,
-                  color: _kTheaterText,
+                  color: p.textPrimary,
                 ),
               ),
             ),
@@ -1908,16 +2020,16 @@ class PlayerPageState extends State<PlayerPage> {
             Container(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
               decoration: BoxDecoration(
-                color: _kTheaterCard,
+                color: p.surfaceSubtle,
                 borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: _kTheaterBorder),
+                border: Border.all(color: p.borderSubtle),
               ),
               child: Text(
                 'EP.${_activeEp.toString().padLeft(2, '0')}',
                 style: RhodesPalette.mono(
                   fontSize: 10.5,
                   fontWeight: FontWeight.w700,
-                  color: _kTheaterText,
+                  color: p.textPrimary,
                 ),
               ),
             ),
@@ -1959,6 +2071,37 @@ class PlayerPageState extends State<PlayerPage> {
               ),
             ),
 
+            // V4.3 播放页调色盘快捷按钮
+            Tooltip(
+              message: '调色盘与主题配色',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => setState(
+                    () => _palettePopoverOpen = !_palettePopoverOpen,
+                  ),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    width: 30,
+                    height: 30,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: _palettePopoverOpen ? p.accent : p.surfaceSubtle,
+                      border: Border.all(
+                        color: _palettePopoverOpen ? p.accent : p.borderSubtle,
+                      ),
+                    ),
+                    child: Icon(
+                      Icons.palette_outlined,
+                      size: 16,
+                      color: _palettePopoverOpen ? p.onAccent : p.accentText,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+
             // V4.2 轻量「番剧详情」快捷按钮（随时切回独立详情页查看简介/CV/Staff/系列关联）
             if (widget.onOpenDetail != null) ...[
               MouseRegion(
@@ -1971,25 +2114,25 @@ class PlayerPageState extends State<PlayerPage> {
                       vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: _kTheaterCard,
+                      color: p.surfaceSubtle,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: _kTheaterBorder),
+                      border: Border.all(color: p.borderSubtle),
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
                           Icons.info_outline_rounded,
                           size: 14,
-                          color: RhodesPalette.accentCyan,
+                          color: p.accentText,
                         ),
-                        SizedBox(width: 4),
+                        const SizedBox(width: 4),
                         Text(
                           '番剧详情',
                           style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
-                            color: _kTheaterText,
+                            color: p.textPrimary,
                           ),
                         ),
                       ],
@@ -2038,6 +2181,7 @@ class PlayerPageState extends State<PlayerPage> {
     required double width,
     required double height,
   }) {
+    final p = AppThemePalette.of(context);
     return SizedBox(
       width: width,
       height: height,
@@ -2045,14 +2189,14 @@ class PlayerPageState extends State<PlayerPage> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: _kTheaterBorder,
+            color: p.borderSubtle,
             width: 1,
           ),
-          boxShadow: const [
+          boxShadow: [
             BoxShadow(
-              color: Color(0x55000000),
+              color: p.shadowColor.withValues(alpha: p.isDark ? 0.55 : 0.22),
               blurRadius: 28,
-              offset: Offset(0, 10),
+              offset: const Offset(0, 10),
             ),
           ],
         ),
@@ -2065,6 +2209,7 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildVideoViewport({required bool inCinemaMode}) {
+    final p = AppThemePalette.of(context);
     final work = widget.item.work;
     final showBackdropOverlay = !_isRealMedia || !_hasFirstVideoFrame;
     final showLoadingIndicator =
@@ -2173,12 +2318,12 @@ class PlayerPageState extends State<PlayerPage> {
                             ? Column(
                                 mainAxisSize: MainAxisSize.min,
                                 children: [
-                                  const SizedBox(
+                                  SizedBox(
                                     width: 36,
                                     height: 36,
                                     child: CircularProgressIndicator(
                                       strokeWidth: 3.0,
-                                      color: RhodesPalette.accentCyan,
+                                      color: p.accent,
                                     ),
                                   ),
                                   const SizedBox(height: 14),
@@ -2217,21 +2362,21 @@ class PlayerPageState extends State<PlayerPage> {
                                         width: 62,
                                         height: 62,
                                         decoration: BoxDecoration(
-                                          color: RhodesPalette.accentCyan
-                                              .withValues(alpha: 0.92),
+                                          color:
+                                              p.accent.withValues(alpha: 0.94),
                                           shape: BoxShape.circle,
                                           boxShadow: [
                                             BoxShadow(
-                                              color: RhodesPalette.accentCyan
+                                              color: p.accent
                                                   .withValues(alpha: 0.42),
                                               blurRadius: 24,
                                               offset: const Offset(0, 6),
                                             ),
                                           ],
                                         ),
-                                        child: const Icon(
+                                        child: Icon(
                                           Icons.play_arrow_rounded,
-                                          color: Colors.white,
+                                          color: p.onAccent,
                                           size: 35,
                                         ),
                                       ),
@@ -2268,7 +2413,7 @@ class PlayerPageState extends State<PlayerPage> {
                                     ),
                                     child: Text(
                                       _pipelineError ?? _pipelineStatus,
-                                      maxLines: 1,
+                                      maxLines: 2,
                                       overflow: TextOverflow.ellipsis,
                                       textAlign: TextAlign.center,
                                       style: TextStyle(
@@ -2286,6 +2431,73 @@ class PlayerPageState extends State<PlayerPage> {
                                       ),
                                     ),
                                   ),
+                                  // V4.3 BT 超时/元数据失败一键切换下一可用字幕组
+                                  if (_pipelineError != null &&
+                                      _sourceMode == PlayerSourceMode.bt) ...[
+                                    const SizedBox(height: 14),
+                                    Wrap(
+                                      spacing: 10,
+                                      runSpacing: 8,
+                                      alignment: WrapAlignment.center,
+                                      children: [
+                                        if (_btFailureCanFallback)
+                                          ElevatedButton.icon(
+                                            style: ElevatedButton.styleFrom(
+                                              backgroundColor: p.accent,
+                                              foregroundColor: p.onAccent,
+                                              elevation: 0,
+                                              shape: const StadiumBorder(),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 18,
+                                                vertical: 10,
+                                              ),
+                                            ),
+                                            onPressed:
+                                                _switchToNextAvailableBtGroup,
+                                            icon: const Icon(
+                                              Icons.swap_horiz_rounded,
+                                              size: 17,
+                                            ),
+                                            label: const Text(
+                                              '一键切换下一可用字幕组',
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ),
+                                        OutlinedButton.icon(
+                                          style: OutlinedButton.styleFrom(
+                                            backgroundColor: Colors.black
+                                                .withValues(alpha: 0.45),
+                                            foregroundColor: Colors.white,
+                                            side: BorderSide(
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.34),
+                                            ),
+                                            shape: const StadiumBorder(),
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 14,
+                                              vertical: 10,
+                                            ),
+                                          ),
+                                          onPressed: _handleCenterIdleAction,
+                                          icon: const Icon(
+                                            Icons.refresh_rounded,
+                                            size: 16,
+                                          ),
+                                          label: const Text(
+                                            '重试当前源',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w600,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
                                 ],
                               ),
                       ),
@@ -2312,16 +2524,16 @@ class PlayerPageState extends State<PlayerPage> {
                         color: const Color(0xCC0F172A),
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
-                          color: RhodesPalette.accentCyan.withValues(alpha: 0.6),
+                          color: p.accent.withValues(alpha: 0.6),
                         ),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(
+                          Icon(
                             Icons.fast_forward_rounded,
                             size: 15,
-                            color: RhodesPalette.accentCyan,
+                            color: p.accent,
                           ),
                           const SizedBox(width: 6),
                           Text(
@@ -2366,7 +2578,7 @@ class PlayerPageState extends State<PlayerPage> {
                             Icon(
                               _osdIcon,
                               size: 16,
-                              color: RhodesPalette.accentCyan,
+                              color: p.accent,
                             ),
                             const SizedBox(width: 7),
                           ],
@@ -2389,9 +2601,7 @@ class PlayerPageState extends State<PlayerPage> {
                                   value: _osdVolumeRatio!.clamp(0.0, 1.0),
                                   backgroundColor:
                                       Colors.white.withValues(alpha: 0.22),
-                                  valueColor: const AlwaysStoppedAnimation(
-                                    RhodesPalette.accentCyan,
-                                  ),
+                                  valueColor: AlwaysStoppedAnimation(p.accent),
                                 ),
                               ),
                             ),
@@ -2423,10 +2633,10 @@ class PlayerPageState extends State<PlayerPage> {
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.history_rounded,
                         size: 14,
-                        color: RhodesPalette.accentCyan,
+                        color: p.accent,
                       ),
                       const SizedBox(width: 6),
                       Text(
@@ -2447,12 +2657,12 @@ class PlayerPageState extends State<PlayerPage> {
                             setState(() => _resumeBannerSeconds = null);
                             _showOsd('已重头播放', icon: Icons.replay_rounded);
                           },
-                          child: const Text(
+                          child: Text(
                             '从头播放',
                             style: TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,
-                              color: RhodesPalette.accentCyan,
+                              color: p.accent,
                             ),
                           ),
                         ),
@@ -2476,16 +2686,16 @@ class PlayerPageState extends State<PlayerPage> {
                     color: const Color(0xE00E1520),
                     borderRadius: BorderRadius.circular(12),
                     border: Border.all(
-                      color: RhodesPalette.accentCyan.withValues(alpha: 0.42),
+                      color: p.accent.withValues(alpha: 0.42),
                     ),
                   ),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      const Icon(
+                      Icon(
                         Icons.camera_alt_rounded,
                         size: 15,
-                        color: RhodesPalette.accentCyan,
+                        color: p.accent,
                       ),
                       const SizedBox(width: 7),
                       const Text(
@@ -2617,15 +2827,15 @@ class PlayerPageState extends State<PlayerPage> {
                                     child: Container(
                                       width: 30,
                                       height: 30,
-                                      decoration: const BoxDecoration(
-                                        color: RhodesPalette.accentCyan,
+                                      decoration: BoxDecoration(
+                                        color: p.accent,
                                         shape: BoxShape.circle,
                                       ),
                                       child: Icon(
                                         _realPlaying
                                             ? Icons.pause_rounded
                                             : Icons.play_arrow_rounded,
-                                        color: Colors.white,
+                                        color: p.onAccent,
                                         size: 19,
                                       ),
                                     ),
@@ -2663,8 +2873,7 @@ class PlayerPageState extends State<PlayerPage> {
                                           const RoundSliderOverlayShape(
                                         overlayRadius: 9,
                                       ),
-                                      activeTrackColor:
-                                          RhodesPalette.accentCyan,
+                                      activeTrackColor: p.accent,
                                       inactiveTrackColor:
                                           Colors.white.withValues(alpha: 0.24),
                                       thumbColor: Colors.white,
@@ -2741,15 +2950,14 @@ class PlayerPageState extends State<PlayerPage> {
                                       ),
                                       decoration: BoxDecoration(
                                         color: _subtitlePopoverOpen
-                                            ? RhodesPalette.accentCyan
-                                                .withValues(alpha: 0.28)
+                                            ? p.accent.withValues(alpha: 0.28)
                                             : Colors.white
                                                 .withValues(alpha: 0.14),
                                         borderRadius:
                                             BorderRadius.circular(999),
                                         border: Border.all(
                                           color: _subtitlePopoverOpen
-                                              ? RhodesPalette.accentCyan
+                                              ? p.accent
                                                   .withValues(alpha: 0.72)
                                               : Colors.white
                                                   .withValues(alpha: 0.14),
@@ -2762,7 +2970,7 @@ class PlayerPageState extends State<PlayerPage> {
                                             Icons.subtitles_outlined,
                                             size: 14,
                                             color: _subtitlePopoverOpen
-                                                ? RhodesPalette.accentCyan
+                                                ? p.accent
                                                 : Colors.white,
                                           ),
                                           const SizedBox(width: 4),
@@ -2779,8 +2987,8 @@ class PlayerPageState extends State<PlayerPage> {
                                             Container(
                                               width: 6,
                                               height: 6,
-                                              decoration: const BoxDecoration(
-                                                color: RhodesPalette.accentCyan,
+                                              decoration: BoxDecoration(
+                                                color: p.accent,
                                                 shape: BoxShape.circle,
                                               ),
                                             ),
@@ -2842,13 +3050,12 @@ class PlayerPageState extends State<PlayerPage> {
                                         vertical: 4.5,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: RhodesPalette.accentCyan
-                                            .withValues(alpha: 0.22),
+                                        color: p.accent.withValues(alpha: 0.22),
                                         borderRadius:
                                             BorderRadius.circular(999),
                                         border: Border.all(
-                                          color: RhodesPalette.accentCyan
-                                              .withValues(alpha: 0.52),
+                                          color:
+                                              p.accent.withValues(alpha: 0.52),
                                         ),
                                       ),
                                       child: Row(
@@ -2859,7 +3066,7 @@ class PlayerPageState extends State<PlayerPage> {
                                                 ? Icons.fullscreen_exit_rounded
                                                 : Icons.fullscreen_rounded,
                                             size: 15,
-                                            color: RhodesPalette.accentCyan,
+                                            color: p.accent,
                                           ),
                                           const SizedBox(width: 4),
                                           Text(
@@ -2898,6 +3105,7 @@ class PlayerPageState extends State<PlayerPage> {
     bool highlight = false,
     required VoidCallback onTap,
   }) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -2906,16 +3114,16 @@ class PlayerPageState extends State<PlayerPage> {
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
           decoration: BoxDecoration(
             color: highlight
-                ? RhodesPalette.accentCyan
+                ? p.accent
                 : Colors.white.withValues(alpha: 0.16),
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
             label,
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
-              color: Colors.white,
+              color: highlight ? p.onAccent : Colors.white,
             ),
           ),
         ),
@@ -2925,6 +3133,7 @@ class PlayerPageState extends State<PlayerPage> {
 
   /// 播放器内部向上弹出的半透明字幕浮层卡片（内封轨切换 + 外挂 ASS/SRT + OpenCC + 时间轴微调）
   Widget _buildSubtitlePopoverCard() {
+    final p = AppThemePalette.of(context);
     final embeddedSubs = _tracks.subtitle
         .where((t) => t.id != 'auto' && t.id != 'no')
         .toList();
@@ -2983,24 +3192,22 @@ class PlayerPageState extends State<PlayerPage> {
                             vertical: 4,
                           ),
                           decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan
-                                .withValues(alpha: 0.22),
+                            color: p.accent.withValues(alpha: 0.22),
                             borderRadius: BorderRadius.circular(999),
                             border: Border.all(
-                              color: RhodesPalette.accentCyan
-                                  .withValues(alpha: 0.55),
+                              color: p.accent.withValues(alpha: 0.55),
                             ),
                           ),
-                          child: const Row(
+                          child: Row(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Icon(
                                 Icons.upload_file_rounded,
                                 size: 13,
-                                color: RhodesPalette.accentCyan,
+                                color: p.accent,
                               ),
-                              SizedBox(width: 4),
-                              Text(
+                              const SizedBox(width: 4),
+                              const Text(
                                 '外挂 ASS / SRT',
                                 style: TextStyle(
                                   fontSize: 10.5,
@@ -3126,8 +3333,8 @@ class PlayerPageState extends State<PlayerPage> {
                       scale: 0.85,
                       child: Switch(
                         value: _t2sEnabled,
-                        activeThumbColor: Colors.white,
-                        activeTrackColor: RhodesPalette.accentCyan,
+                        activeThumbColor: p.onAccent,
+                        activeTrackColor: p.accent,
                         inactiveTrackColor:
                             Colors.white.withValues(alpha: 0.18),
                         onChanged: (_) => _toggleT2s(),
@@ -3161,7 +3368,7 @@ class PlayerPageState extends State<PlayerPage> {
                       style: RhodesPalette.mono(
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        color: RhodesPalette.accentCyan,
+                        color: p.accent,
                       ),
                     ),
                   ],
@@ -3246,13 +3453,14 @@ class PlayerPageState extends State<PlayerPage> {
     required double width,
     required double height,
   }) {
+    final p = AppThemePalette.of(context);
     return SizedBox(
       width: width,
       height: height,
       child: _PlayerSurfaceCard(
         padding: EdgeInsets.zero,
-        backgroundColor: _kTheaterPanel,
-        borderColor: _kTheaterBorder,
+        backgroundColor: p.surface,
+        borderColor: p.borderSubtle,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -3266,9 +3474,9 @@ class PlayerPageState extends State<PlayerPage> {
                   Container(
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
-                      color: _kTheaterBg,
+                      color: p.surfaceSubtle,
                       borderRadius: BorderRadius.circular(11),
-                      border: Border.all(color: _kTheaterBorder),
+                      border: Border.all(color: p.borderSubtle),
                     ),
                     child: Row(
                       children: [
@@ -3283,7 +3491,7 @@ class PlayerPageState extends State<PlayerPage> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: _kTheaterBorder),
+            Divider(height: 1, color: p.divider),
 
             // 可滚动列表区：ClipRect + 顶部 12px 留白，确保第一条推荐片源完整露出永不被截断
             Expanded(
@@ -3307,6 +3515,7 @@ class PlayerPageState extends State<PlayerPage> {
 
   /// 右侧面板固定顶部二级工具栏（不随列表滚动）
   Widget _buildRightFixedSubHeader() {
+    final p = AppThemePalette.of(context);
     switch (_sourceMode) {
       case PlayerSourceMode.online:
         final rules = widget.controller.enabledKazumiRules;
@@ -3323,9 +3532,9 @@ class PlayerPageState extends State<PlayerPage> {
                     height: 34,
                     child: TextField(
                       controller: _onlineSearchCtrl,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
-                        color: _kTheaterText,
+                        color: p.textPrimary,
                       ),
                       textInputAction: TextInputAction.search,
                       onSubmitted: (val) => _loadOnlineRuleAt(
@@ -3334,12 +3543,12 @@ class PlayerPageState extends State<PlayerPage> {
                       ),
                       decoration: InputDecoration(
                         hintText: '微调搜索词（如改简短译名）',
-                        hintStyle: const TextStyle(
+                        hintStyle: TextStyle(
                           fontSize: 11.5,
-                          color: _kTheaterSubText,
+                          color: p.textMuted,
                         ),
                         filled: true,
-                        fillColor: _kTheaterBg,
+                        fillColor: p.surfaceSubtle,
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -3347,16 +3556,16 @@ class PlayerPageState extends State<PlayerPage> {
                         ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(9),
-                          borderSide: const BorderSide(color: _kTheaterBorder),
+                          borderSide: BorderSide(color: p.borderSubtle),
                         ),
                         enabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(9),
-                          borderSide: const BorderSide(color: _kTheaterBorder),
+                          borderSide: BorderSide(color: p.borderSubtle),
                         ),
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(9),
-                          borderSide: const BorderSide(
-                            color: RhodesPalette.accentCyan,
+                          borderSide: BorderSide(
+                            color: p.accent,
                             width: 1.3,
                           ),
                         ),
@@ -3369,8 +3578,8 @@ class PlayerPageState extends State<PlayerPage> {
                   height: 34,
                   child: ElevatedButton(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: RhodesPalette.accentCyan,
-                      foregroundColor: Colors.white,
+                      backgroundColor: p.accent,
+                      foregroundColor: p.onAccent,
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(horizontal: 11),
                       minimumSize: Size.zero,
@@ -3430,16 +3639,14 @@ class PlayerPageState extends State<PlayerPage> {
                   width: 30,
                   height: 30,
                   decoration: BoxDecoration(
-                    color: _kTheaterCard,
+                    color: p.surfaceElevated,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: _kTheaterBorder),
+                    border: Border.all(color: p.borderSubtle),
                   ),
                   child: Icon(
                     Icons.refresh_rounded,
                     size: 16,
-                    color: _isBusy
-                        ? _kTheaterSubText
-                        : RhodesPalette.accentCyan,
+                    color: _isBusy ? p.textMuted : p.accentText,
                   ),
                 ),
               ),
@@ -3449,12 +3656,12 @@ class PlayerPageState extends State<PlayerPage> {
       case PlayerSourceMode.local:
         return Row(
           children: [
-            const Text(
+            Text(
               '本地原画直出',
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
-                color: _kTheaterText,
+                color: p.textPrimary,
               ),
             ),
             const Spacer(),
@@ -3462,7 +3669,7 @@ class PlayerPageState extends State<PlayerPage> {
               'MKV / MP4 / ASS',
               style: RhodesPalette.mono(
                 fontSize: 11,
-                color: _kTheaterSubText,
+                color: p.textMuted,
               ),
             ),
           ],
@@ -3471,6 +3678,7 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildModeTab(PlayerSourceMode mode, String label) {
+    final p = AppThemePalette.of(context);
     final active = _sourceMode == mode;
     return Expanded(
       child: MouseRegion(
@@ -3482,14 +3690,14 @@ class PlayerPageState extends State<PlayerPage> {
             padding: const EdgeInsets.symmetric(vertical: 7),
             alignment: Alignment.center,
             decoration: BoxDecoration(
-              color: active ? RhodesPalette.accentCyan : Colors.transparent,
+              color: active ? p.accent : Colors.transparent,
               borderRadius: BorderRadius.circular(8.5),
               boxShadow: active
-                  ? const [
+                  ? [
                       BoxShadow(
-                        color: Color(0x3318C8C4),
+                        color: p.accent.withValues(alpha: 0.24),
                         blurRadius: 8,
-                        offset: Offset(0, 2),
+                        offset: const Offset(0, 2),
                       ),
                     ]
                   : null,
@@ -3499,7 +3707,7 @@ class PlayerPageState extends State<PlayerPage> {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                color: active ? Colors.white : _kTheaterSubText,
+                color: active ? p.onAccent : p.textSecondary,
               ),
             ),
           ),
@@ -3509,39 +3717,40 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildOnlineRightTab() {
+    final p = AppThemePalette.of(context);
     final rules = widget.controller.enabledKazumiRules;
 
     if (rules.isEmpty) {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
         decoration: BoxDecoration(
-          color: _kTheaterCard,
+          color: p.surfaceElevated,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: _kTheaterBorder),
+          border: Border.all(color: p.borderSubtle),
         ),
         child: Column(
           children: [
             Icon(
               Icons.extension_outlined,
               size: 32,
-              color: RhodesPalette.accentCyan.withValues(alpha: 0.85),
+              color: p.accent.withValues(alpha: 0.85),
             ),
             const SizedBox(height: 10),
-            const Text(
+            Text(
               '尚未导入站点规则',
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
-                color: _kTheaterText,
+                color: p.textPrimary,
               ),
             ),
             const SizedBox(height: 6),
-            const Text(
+            Text(
               '导入 Kazumi JSON 规则即可即点即看，无需囤盘。',
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,
-                color: _kTheaterSubText,
+                color: p.textMuted,
                 height: 1.5,
               ),
             ),
@@ -3553,8 +3762,8 @@ class PlayerPageState extends State<PlayerPage> {
               children: [
                 ElevatedButton(
                   style: ElevatedButton.styleFrom(
-                    backgroundColor: RhodesPalette.accentCyan,
-                    foregroundColor: Colors.white,
+                    backgroundColor: p.accent,
+                    foregroundColor: p.onAccent,
                     elevation: 0,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
@@ -3573,9 +3782,9 @@ class PlayerPageState extends State<PlayerPage> {
                 ),
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(
-                    backgroundColor: _kTheaterBg,
-                    foregroundColor: _kTheaterText,
-                    side: const BorderSide(color: _kTheaterBorder),
+                    backgroundColor: p.surfaceSubtle,
+                    foregroundColor: p.textPrimary,
+                    side: BorderSide(color: p.borderSubtle),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 9,
@@ -3606,12 +3815,12 @@ class PlayerPageState extends State<PlayerPage> {
         // 精品站点胶囊
         Row(
           children: [
-            const Text(
+            Text(
               '已启用站点',
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
-                color: _kTheaterSubText,
+                color: p.textSecondary,
               ),
             ),
             const Spacer(),
@@ -3619,7 +3828,7 @@ class PlayerPageState extends State<PlayerPage> {
               '${rules.length} 个',
               style: RhodesPalette.mono(
                 fontSize: 11,
-                color: _kTheaterSubText,
+                color: p.textMuted,
               ),
             ),
           ],
@@ -3643,12 +3852,12 @@ class PlayerPageState extends State<PlayerPage> {
         // 多匹配条目选择（如有）
         if (_onlineHits.length > 1) ...[
           const SizedBox(height: 12),
-          const Text(
+          Text(
             '匹配番剧',
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
-              color: _kTheaterSubText,
+              color: p.textSecondary,
             ),
           ),
           const SizedBox(height: 6),
@@ -3674,12 +3883,12 @@ class PlayerPageState extends State<PlayerPage> {
           const SizedBox(height: 12),
           Row(
             children: [
-              const Text(
+              Text(
                 '播放线路',
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
-                  color: _kTheaterSubText,
+                  color: p.textSecondary,
                 ),
               ),
               const Spacer(),
@@ -3688,12 +3897,12 @@ class PlayerPageState extends State<PlayerPage> {
                   cursor: SystemMouseCursors.click,
                   child: GestureDetector(
                     onTap: _switchToNextOnlineRoute,
-                    child: const Text(
+                    child: Text(
                       '切下一线 →',
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: RhodesPalette.accentCyan,
+                        color: p.accentText,
                       ),
                     ),
                   ),
@@ -3726,12 +3935,12 @@ class PlayerPageState extends State<PlayerPage> {
             decoration: BoxDecoration(
               color: _pipelineError != null
                   ? const Color(0x22EF4444)
-                  : _kTheaterCard,
+                  : p.surfaceElevated,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: _pipelineError != null
                     ? const Color(0x55EF4444)
-                    : _kTheaterBorder,
+                    : p.borderSubtle,
               ),
             ),
             child: Column(
@@ -3743,8 +3952,10 @@ class PlayerPageState extends State<PlayerPage> {
                     fontSize: 11,
                     height: 1.4,
                     color: _pipelineError != null
-                        ? const Color(0xFFFCA5A5)
-                        : _kTheaterSubText,
+                        ? (p.isDark
+                            ? const Color(0xFFFCA5A5)
+                            : const Color(0xFFDC2626))
+                        : p.textSecondary,
                   ),
                 ),
                 if (_pipelineError != null) ...[
@@ -3753,12 +3964,12 @@ class PlayerPageState extends State<PlayerPage> {
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
                       onTap: _switchToNextOnlineRoute,
-                      child: const Text(
+                      child: Text(
                         '一键切换下一线路/站点 →',
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.accentCyan,
+                          color: p.accentText,
                         ),
                       ),
                     ),
@@ -3773,6 +3984,7 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildBtRightTab() {
+    final p = AppThemePalette.of(context);
     final epCount = _computeBtEpisodeCount();
     final categoryFiltered =
         MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
@@ -3816,9 +4028,9 @@ class PlayerPageState extends State<PlayerPage> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 26),
             decoration: BoxDecoration(
-              color: _kTheaterCard,
+              color: p.surfaceElevated,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: _kTheaterBorder),
+              border: Border.all(color: p.borderSubtle),
             ),
             child: Text(
               _isBusy
@@ -3827,22 +4039,22 @@ class PlayerPageState extends State<PlayerPage> {
                       ? '关键词「$_btUsedQuery」暂未找到 BT 片源'
                       : '点击上方刷新按钮检索高清 BT 磁力源'),
               textAlign: TextAlign.center,
-              style: const TextStyle(
+              style: TextStyle(
                 fontSize: 12.5,
-                color: _kTheaterSubText,
+                color: p.textMuted,
               ),
             ),
           )
         else ...[
-          // 字幕组路线列表（顶级白名单置顶，宽敞卡片排版，首条永不截断）
+          // 字幕组路线列表（顶级白名单置顶，空壳/0种低健康度自动沉底标灰）
           Row(
             children: [
-              const Text(
+              Text(
                 '字幕组路线（顶级白名单优先）',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: _kTheaterSubText,
+                  color: p.textSecondary,
                 ),
               ),
               const Spacer(),
@@ -3850,7 +4062,7 @@ class PlayerPageState extends State<PlayerPage> {
                 '共 ${sourceGroups.length} 组',
                 style: RhodesPalette.mono(
                   fontSize: 11,
-                  color: _kTheaterSubText,
+                  color: p.textMuted,
                 ),
               ),
             ],
@@ -3862,172 +4074,209 @@ class PlayerPageState extends State<PlayerPage> {
               width: double.infinity,
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: _kTheaterCard,
+                color: p.surfaceElevated,
                 borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: _kTheaterBorder),
+                border: Border.all(color: p.borderSubtle),
               ),
-              child: const Text(
+              child: Text(
                 '当前版本筛选下暂无片源，请切回「综合最佳」。',
-                style: TextStyle(fontSize: 12, color: _kTheaterSubText),
+                style: TextStyle(fontSize: 12, color: p.textMuted),
               ),
             )
           else
             Column(
               children: sourceGroups.take(12).map((g) {
-                final isSelected = lockedKey != null &&
-                    g.subGroup.trim().toLowerCase() == lockedKey;
+                final groupKey = g.subGroup.trim().toLowerCase();
+                final isSelected = lockedKey != null && groupKey == lockedKey;
                 final rep = isSelected && activeRouteCandidate != null
                     ? activeRouteCandidate
                     : g.representative;
                 final grade = rep.qualityGrade;
                 final seed = rep.seederStatus;
                 final isGoodSpeed = seed.level == 'fast' || seed.level == 'ok';
+                final isLowHealth = g.isLowHealth || rep.isLowHealth;
+                final hasFailedEp = _failedBtSubGroups.contains(groupKey);
                 final hasTag = g.sampleSubtitleTag.isNotEmpty &&
                     g.sampleSubtitleTag != '外挂/未知';
 
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 9),
-                  child: MouseRegion(
-                    cursor: SystemMouseCursors.click,
-                    child: GestureDetector(
-                      onTap: () => _selectFixedBtGroup(g.subGroup),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 150),
-                        decoration: BoxDecoration(
-                          color: isSelected
-                              ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-                              : _kTheaterCard,
-                          borderRadius: BorderRadius.circular(12),
-                          border: Border.all(
+                  child: Opacity(
+                    opacity: (isLowHealth || hasFailedEp) && !isSelected
+                        ? 0.56
+                        : 1.0,
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => _selectFixedBtGroup(g.subGroup),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 150),
+                          decoration: BoxDecoration(
                             color: isSelected
-                                ? RhodesPalette.accentCyan
-                                : _kTheaterBorder,
-                            width: isSelected ? 1.5 : 1.0,
+                                ? p.accentSoft
+                                : p.surfaceElevated,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(
+                              color: isSelected ? p.accent : p.borderSubtle,
+                              width: isSelected ? 1.5 : 1.0,
+                            ),
                           ),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(11),
-                          child: IntrinsicHeight(
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.stretch,
-                              children: [
-                                // 选中项左侧亮青竖条高亮
-                                AnimatedContainer(
-                                  duration: const Duration(milliseconds: 150),
-                                  width: isSelected ? 4 : 0,
-                                  color: RhodesPalette.accentCyan,
-                                ),
-                                Expanded(
-                                  child: Padding(
-                                    padding: const EdgeInsets.fromLTRB(
-                                      12,
-                                      10,
-                                      12,
-                                      10,
-                                    ),
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        // 第一行：14px 粗体字幕组名 + 选中勾选
-                                        Row(
-                                          children: [
-                                            if (g.isPriorityFansub)
-                                              Padding(
-                                                padding: const EdgeInsets.only(
-                                                  right: 5,
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(11),
+                            child: IntrinsicHeight(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  // 选中项左侧强调色竖条高亮
+                                  AnimatedContainer(
+                                    duration: const Duration(milliseconds: 150),
+                                    width: isSelected ? 4 : 0,
+                                    color: p.accent,
+                                  ),
+                                  Expanded(
+                                    child: Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                        12,
+                                        10,
+                                        12,
+                                        10,
+                                      ),
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          // 第一行：14px 粗体字幕组名 + 选中勾选
+                                          Row(
+                                            children: [
+                                              if (g.isPriorityFansub)
+                                                Padding(
+                                                  padding:
+                                                      const EdgeInsets.only(
+                                                    right: 5,
+                                                  ),
+                                                  child: Icon(
+                                                    Icons.star_rounded,
+                                                    size: 16,
+                                                    color: isSelected
+                                                        ? p.accentText
+                                                        : RhodesPalette
+                                                            .accentGold,
+                                                  ),
                                                 ),
-                                                child: Icon(
-                                                  Icons.star_rounded,
-                                                  size: 16,
-                                                  color: isSelected
-                                                      ? RhodesPalette.accentCyan
-                                                      : RhodesPalette
-                                                          .accentGold,
+                                              Expanded(
+                                                child: Text(
+                                                  g.subGroup,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 14,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: isSelected
+                                                        ? p.accentText
+                                                        : p.textPrimary,
+                                                  ),
                                                 ),
                                               ),
-                                            Expanded(
-                                              child: Text(
-                                                g.subGroup,
-                                                maxLines: 1,
-                                                overflow: TextOverflow.ellipsis,
-                                                style: TextStyle(
-                                                  fontSize: 14,
-                                                  fontWeight: FontWeight.w700,
-                                                  color: isSelected
-                                                      ? RhodesPalette.accentCyan
-                                                      : _kTheaterText,
+                                              if (hasTag) ...[
+                                                const SizedBox(width: 6),
+                                                _TagChip(
+                                                  g.sampleSubtitleTag,
+                                                  highlight: rep.isSimplified,
                                                 ),
-                                              ),
-                                            ),
-                                            if (hasTag) ...[
-                                              const SizedBox(width: 6),
-                                              _TagChip(
-                                                g.sampleSubtitleTag,
-                                                highlight: rep.isSimplified,
-                                              ),
+                                              ],
+                                              if (isSelected) ...[
+                                                const SizedBox(width: 6),
+                                                Icon(
+                                                  Icons.check_circle_rounded,
+                                                  size: 17,
+                                                  color: p.accentText,
+                                                ),
+                                              ],
                                             ],
-                                            if (isSelected) ...[
-                                              const SizedBox(width: 6),
-                                              const Icon(
-                                                Icons.check_circle_rounded,
-                                                size: 17,
-                                                color: RhodesPalette.accentCyan,
-                                              ),
-                                            ],
-                                          ],
-                                        ),
-                                        const SizedBox(height: 7),
+                                          ),
+                                          const SizedBox(height: 7),
 
-                                        // 第二行：清晰彩色画质 / 做种 / 体积码率徽章横向排布
-                                        Wrap(
-                                          spacing: 6,
-                                          runSpacing: 5,
-                                          crossAxisAlignment:
-                                              WrapCrossAlignment.center,
-                                          children: [
-                                            _MiniStatusBadge(
-                                              label: grade.label,
-                                              bg: grade.tier == 'S'
-                                                  ? const Color(0x2AF59E0B)
-                                                  : (grade.tier == 'A'
-                                                      ? const Color(0x2618C8C4)
-                                                      : const Color(0x2664748B)),
-                                              fg: grade.tier == 'S'
-                                                  ? const Color(0xFFFBBF24)
-                                                  : (grade.tier == 'A'
-                                                      ? RhodesPalette.accentCyan
-                                                      : _kTheaterSubText),
-                                            ),
-                                            _MiniStatusBadge(
-                                              label: seed.label,
-                                              bg: isGoodSpeed
-                                                  ? const Color(0x2610B981)
-                                                  : const Color(0x2664748B),
-                                              fg: isGoodSpeed
-                                                  ? const Color(0xFF34D399)
-                                                  : _kTheaterSubText,
-                                            ),
-                                            _MiniStatusBadge(
-                                              label: rep.formatSizeAndBitrate(
-                                                fallbackEpisodeCount: epCount,
+                                          // 第二行：清晰彩色画质 / 做种 / 体积码率徽章横向排布
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 5,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              _MiniStatusBadge(
+                                                label: grade.label,
+                                                bg: grade.tier == 'S'
+                                                    ? const Color(0x2AF59E0B)
+                                                    : (grade.tier == 'A'
+                                                        ? p.accentSoft
+                                                        : p.surfaceSubtle),
+                                                fg: grade.tier == 'S'
+                                                    ? (p.isDark
+                                                        ? const Color(
+                                                            0xFFFBBF24)
+                                                        : const Color(
+                                                            0xFFB45309))
+                                                    : (grade.tier == 'A'
+                                                        ? p.accentText
+                                                        : p.textSecondary),
                                               ),
-                                              bg: _kTheaterBg,
-                                              fg: _kTheaterSubText,
-                                            ),
-                                            if (g.hasBatchPack)
-                                              const _MiniStatusBadge(
-                                                label: '含合集',
-                                                bg: Color(0x2418C8C4),
-                                                fg: RhodesPalette.accentCyan,
+                                              _MiniStatusBadge(
+                                                label: seed.label,
+                                                bg: isGoodSpeed
+                                                    ? const Color(0x2610B981)
+                                                    : p.surfaceSubtle,
+                                                fg: isGoodSpeed
+                                                    ? (p.isDark
+                                                        ? const Color(
+                                                            0xFF34D399)
+                                                        : const Color(
+                                                            0xFF059669))
+                                                    : p.textMuted,
                                               ),
-                                          ],
-                                        ),
-                                      ],
+                                              _MiniStatusBadge(
+                                                label: rep.formatSizeAndBitrate(
+                                                  fallbackEpisodeCount: epCount,
+                                                ),
+                                                bg: p.surfaceSubtle,
+                                                fg: p.textSecondary,
+                                              ),
+                                              if (g.hasBatchPack)
+                                                _MiniStatusBadge(
+                                                  label: '含合集',
+                                                  bg: p.accentSoft,
+                                                  fg: p.accentText,
+                                                ),
+                                              if (rep.hasDirectTorrentUrl)
+                                                _MiniStatusBadge(
+                                                  label: '种子直链',
+                                                  bg: const Color(0x2238BDF8),
+                                                  fg: p.isDark
+                                                      ? const Color(0xFF7DD3FC)
+                                                      : const Color(0xFF0284C7),
+                                                ),
+                                              if (hasFailedEp)
+                                                _MiniStatusBadge(
+                                                  label: '本集超时',
+                                                  bg: const Color(0x22EF4444),
+                                                  fg: p.isDark
+                                                      ? const Color(0xFFFCA5A5)
+                                                      : const Color(0xFFDC2626),
+                                                )
+                                              else if (isLowHealth)
+                                                _MiniStatusBadge(
+                                                  label: '可能较慢',
+                                                  bg: p.surfaceSubtle,
+                                                  fg: p.textMuted,
+                                                ),
+                                            ],
+                                          ),
+                                        ],
+                                      ),
                                     ),
                                   ),
-                                ),
-                              ],
+                                ],
+                              ),
                             ),
                           ),
                         ),
@@ -4039,7 +4288,7 @@ class PlayerPageState extends State<PlayerPage> {
             ),
 
           const SizedBox(height: 4),
-          const Divider(height: 1, color: _kTheaterBorder),
+          Divider(height: 1, color: p.divider),
           const SizedBox(height: 4),
 
           // 默认折叠的具体磁力明细
@@ -4056,7 +4305,7 @@ class PlayerPageState extends State<PlayerPage> {
                         ? Icons.keyboard_arrow_down_rounded
                         : Icons.keyboard_arrow_right_rounded,
                     size: 18,
-                    color: _kTheaterSubText,
+                    color: p.textMuted,
                   ),
                   const SizedBox(width: 2),
                   Expanded(
@@ -4064,10 +4313,10 @@ class PlayerPageState extends State<PlayerPage> {
                       _btDetailsExpanded
                           ? '收起具体磁力明细 (${displayed.length})'
                           : '展开具体磁力明细 (${displayed.length})',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: _kTheaterSubText,
+                        color: p.textSecondary,
                       ),
                     ),
                   ),
@@ -4075,7 +4324,7 @@ class PlayerPageState extends State<PlayerPage> {
                     'InfoHash 已去重',
                     style: RhodesPalette.mono(
                       fontSize: 10.5,
-                      color: _kTheaterSubText,
+                      color: p.textMuted,
                     ),
                   ),
                 ],
@@ -4093,73 +4342,74 @@ class PlayerPageState extends State<PlayerPage> {
                 final epLabel = c.episodeBadgeLabel;
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 6),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(10),
-                    onTap: () => _playBtCandidate(
-                      c,
-                      targetEpisodeOverride:
-                          c.isBatchPack ? _activeEp : c.episodeNumber,
-                    ),
-                    child: Container(
-                      padding: const EdgeInsets.all(9),
-                      decoration: BoxDecoration(
-                        color: isPlayingThis
-                            ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-                            : _kTheaterCard,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(
-                          color: isPlayingThis
-                              ? RhodesPalette.accentCyan
-                              : _kTheaterBorder,
-                        ),
+                  child: Opacity(
+                    opacity: c.isLowHealth && !isPlayingThis ? 0.58 : 1.0,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () => _playBtCandidate(
+                        c,
+                        targetEpisodeOverride:
+                            c.isBatchPack ? _activeEp : c.episodeNumber,
                       ),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Wrap(
-                            spacing: 4,
-                            runSpacing: 4,
-                            children: [
-                              if (isPlayingThis)
-                                const _MiniStatusBadge(
-                                  label: '播放中',
-                                  bg: RhodesPalette.accentCyan,
-                                  fg: Colors.white,
-                                ),
-                              if (epLabel.isNotEmpty)
+                      child: Container(
+                        padding: const EdgeInsets.all(9),
+                        decoration: BoxDecoration(
+                          color: isPlayingThis ? p.accentSoft : p.surfaceElevated,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(
+                            color: isPlayingThis ? p.accent : p.borderSubtle,
+                          ),
+                        ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 4,
+                              runSpacing: 4,
+                              children: [
+                                if (isPlayingThis)
+                                  _MiniStatusBadge(
+                                    label: '播放中',
+                                    bg: p.accent,
+                                    fg: p.onAccent,
+                                  ),
+                                if (epLabel.isNotEmpty)
+                                  _TagChip(
+                                    epLabel,
+                                    highlight: c.matchesEpisode(_activeEp),
+                                  ),
                                 _TagChip(
-                                  epLabel,
-                                  highlight: c.matchesEpisode(_activeEp),
+                                  c.subtitleTag,
+                                  highlight: c.isSimplified,
                                 ),
-                              _TagChip(
-                                c.subtitleTag,
-                                highlight: c.isSimplified,
+                                _TagChip(c.mergedSourcesLabel),
+                                if (c.hasDirectTorrentUrl)
+                                  const _TagChip('种子直链'),
+                              ],
+                            ),
+                            const SizedBox(height: 4),
+                            Text(
+                              c.title,
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11,
+                                height: 1.35,
+                                color: p.textPrimary,
                               ),
-                              _TagChip(c.mergedSourcesLabel),
-                            ],
-                          ),
-                          const SizedBox(height: 4),
-                          Text(
-                            c.title,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 11,
-                              height: 1.35,
-                              color: _kTheaterText,
                             ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            c.formatSizeAndBitrate(
-                              fallbackEpisodeCount: epCount,
+                            const SizedBox(height: 3),
+                            Text(
+                              c.formatSizeAndBitrate(
+                                fallbackEpisodeCount: epCount,
+                              ),
+                              style: RhodesPalette.mono(
+                                fontSize: 10,
+                                color: p.textMuted,
+                              ),
                             ),
-                            style: RhodesPalette.mono(
-                              fontSize: 10,
-                              color: _kTheaterSubText,
-                            ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -4173,6 +4423,7 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   Widget _buildLocalRightTab() {
+    final pal = AppThemePalette.of(context);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -4185,18 +4436,14 @@ class PlayerPageState extends State<PlayerPage> {
           },
           child: CustomPaint(
             painter: _DashedRRectPainter(
-              color: _isDropHovering
-                  ? RhodesPalette.accentCyan
-                  : _kTheaterBorder,
+              color: _isDropHovering ? pal.accent : pal.borderSubtle,
               radius: 12,
             ),
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 160),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
               decoration: BoxDecoration(
-                color: _isDropHovering
-                    ? RhodesPalette.accentCyan.withValues(alpha: 0.12)
-                    : _kTheaterBg,
+                color: _isDropHovering ? pal.accentSoft : pal.surfaceSubtle,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Column(
@@ -4205,34 +4452,32 @@ class PlayerPageState extends State<PlayerPage> {
                   Icon(
                     Icons.drive_folder_upload_rounded,
                     size: 28,
-                    color: _isDropHovering
-                        ? RhodesPalette.accentCyan
-                        : _kTheaterSubText,
+                    color: _isDropHovering ? pal.accentText : pal.textMuted,
                   ),
                   const SizedBox(height: 8),
-                  const Text(
+                  Text(
                     '拖放本地 MKV / MP4 / ASS',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: _kTheaterText,
+                      color: pal.textPrimary,
                     ),
                   ),
                   const SizedBox(height: 4),
-                  const Text(
+                  Text(
                     '原画直出不转码 · 自动防归零续播',
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 10.5,
-                      color: _kTheaterSubText,
+                      color: pal.textMuted,
                     ),
                   ),
                   const SizedBox(height: 14),
                   ElevatedButton.icon(
                     style: ElevatedButton.styleFrom(
-                      backgroundColor: RhodesPalette.accentCyan,
-                      foregroundColor: Colors.white,
+                      backgroundColor: pal.accent,
+                      foregroundColor: pal.onAccent,
                       elevation: 0,
                       padding: const EdgeInsets.symmetric(
                         horizontal: 14,
@@ -4259,10 +4504,10 @@ class PlayerPageState extends State<PlayerPage> {
           const SizedBox(height: 12),
           Text(
             '已关联本地文件 (${_localStreams.length})',
-            style: const TextStyle(
+            style: TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
-              color: _kTheaterSubText,
+              color: pal.textSecondary,
             ),
           ),
           const SizedBox(height: 6),
@@ -4282,9 +4527,10 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  // ==================== 4. V4.2 SLIM DARK-THEATER BOTTOM EPISODES CARD ====================
+  // ==================== 4. V4.3 THEME-ADAPTIVE BOTTOM EPISODES CARD ====================
 
   Widget _buildBottomEpisodesCard({required double width}) {
+    final p = AppThemePalette.of(context);
     final work = widget.item.work;
     final rules = widget.controller.enabledKazumiRules;
     final safeRuleIdx =
@@ -4331,8 +4577,8 @@ class PlayerPageState extends State<PlayerPage> {
       width: width,
       child: _PlayerSurfaceCard(
         padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
-        backgroundColor: _kTheaterPanel,
-        borderColor: _kTheaterBorder,
+        backgroundColor: p.surface,
+        borderColor: p.borderSubtle,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
@@ -4346,17 +4592,17 @@ class PlayerPageState extends State<PlayerPage> {
                         width: 4,
                         height: 15,
                         decoration: BoxDecoration(
-                          color: RhodesPalette.accentCyan,
+                          color: p.accent,
                           borderRadius: BorderRadius.circular(2),
                         ),
                       ),
                       const SizedBox(width: 8),
-                      const Text(
+                      Text(
                         '选集',
                         style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
-                          color: _kTheaterText,
+                          color: p.textPrimary,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -4367,18 +4613,17 @@ class PlayerPageState extends State<PlayerPage> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan
-                                .withValues(alpha: 0.16),
+                            color: p.accentSoft,
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
                             routeHint,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                              color: RhodesPalette.accentCyan,
+                              color: p.accentText,
                             ),
                           ),
                         ),
@@ -4398,10 +4643,12 @@ class PlayerPageState extends State<PlayerPage> {
                           ),
                           child: Text(
                             '合集秒切 (${_activeTorrStreamInfo!.videoFiles.length}集)',
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF34D399),
+                              color: p.isDark
+                                  ? const Color(0xFF34D399)
+                                  : const Color(0xFF059669),
                             ),
                           ),
                         ),
@@ -4438,7 +4685,7 @@ class PlayerPageState extends State<PlayerPage> {
                   style: RhodesPalette.mono(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: _kTheaterSubText,
+                    color: p.textMuted,
                   ),
                 ),
               ],
@@ -4475,23 +4722,24 @@ class PlayerPageState extends State<PlayerPage> {
     required int chunkSize,
     required int activeChunk,
   }) {
+    final p = AppThemePalette.of(context);
     if (onlineChapters.isEmpty) {
       return Container(
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
         decoration: BoxDecoration(
-          color: _kTheaterCard,
+          color: p.surfaceElevated,
           borderRadius: BorderRadius.circular(11),
-          border: Border.all(color: _kTheaterBorder),
+          border: Border.all(color: p.borderSubtle),
         ),
         child: Text(
           _isBusy
               ? '正在从在线站点拉取选集...'
               : '暂无可播选集，请在右侧切换其他站点、微调搜索词或切换至「BT」。',
           textAlign: TextAlign.center,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 12,
-            color: _kTheaterSubText,
+            color: p.textMuted,
           ),
         ),
       );
@@ -4624,6 +4872,7 @@ class _IsolatedProgressBar extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return AnimatedBuilder(
       animation: Listenable.merge([posNotifier, durNotifier, bufNotifier]),
       builder: (context, _) {
@@ -4649,11 +4898,11 @@ class _IsolatedProgressBar extends StatelessWidget {
                   overlayShape: const RoundSliderOverlayShape(
                     overlayRadius: 11,
                   ),
-                  activeTrackColor: RhodesPalette.accentCyan,
+                  activeTrackColor: p.accent,
                   secondaryActiveTrackColor:
                       Colors.white.withValues(alpha: 0.42),
                   inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
-                  thumbColor: RhodesPalette.accentCyan,
+                  thumbColor: p.accent,
                 ),
                 child: Slider(
                   min: 0,
@@ -4695,20 +4944,21 @@ class _PlayerSurfaceCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: backgroundColor ?? _kTheaterPanel,
+        color: backgroundColor ?? p.surface,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: borderColor ?? _kTheaterBorder,
+          color: borderColor ?? p.borderSubtle,
           width: 1,
         ),
-        boxShadow: const [
+        boxShadow: [
           BoxShadow(
-            color: Color(0x2E000000),
+            color: p.shadowColor.withValues(alpha: p.isDark ? 0.28 : 0.10),
             blurRadius: 18,
-            offset: Offset(0, 6),
+            offset: const Offset(0, 6),
           ),
         ],
       ),
@@ -4733,6 +4983,7 @@ class _EpisodeGridButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final textWidget = Text(
       label,
       maxLines: 1,
@@ -4741,7 +4992,7 @@ class _EpisodeGridButton extends StatelessWidget {
       style: RhodesPalette.mono(
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
-        color: active ? Colors.white : _kTheaterText,
+        color: active ? p.onAccent : p.textPrimary,
       ),
     );
 
@@ -4758,17 +5009,17 @@ class _EpisodeGridButton extends StatelessWidget {
               : null,
           padding: EdgeInsets.symmetric(horizontal: fixedWidth == null ? 12 : 4),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.accentCyan : _kTheaterCard,
+            color: active ? p.accent : p.surfaceElevated,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color: active ? RhodesPalette.accentCyan : _kTheaterBorder,
+              color: active ? p.accent : p.borderSubtle,
             ),
             boxShadow: active
-                ? const [
+                ? [
                     BoxShadow(
-                      color: Color(0x3618C8C4),
+                      color: p.accent.withValues(alpha: 0.28),
                       blurRadius: 8,
-                      offset: Offset(0, 2),
+                      offset: const Offset(0, 2),
                     ),
                   ]
                 : null,
@@ -4800,6 +5051,7 @@ class _DarkSubChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -4807,14 +5059,10 @@ class _DarkSubChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4.5),
           decoration: BoxDecoration(
-            color: active
-                ? RhodesPalette.accentCyan
-                : Colors.white.withValues(alpha: 0.10),
+            color: active ? p.accent : Colors.white.withValues(alpha: 0.10),
             borderRadius: BorderRadius.circular(8),
             border: Border.all(
-              color: active
-                  ? RhodesPalette.accentCyan
-                  : Colors.white.withValues(alpha: 0.14),
+              color: active ? p.accent : Colors.white.withValues(alpha: 0.14),
             ),
           ),
           child: Text(
@@ -4824,7 +5072,7 @@ class _DarkSubChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 10.5,
               fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-              color: Colors.white,
+              color: active ? p.onAccent : Colors.white,
             ),
           ),
         ),
@@ -4846,6 +5094,7 @@ class _DarkDelaySegment extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Expanded(
       child: MouseRegion(
         cursor: SystemMouseCursors.click,
@@ -4856,7 +5105,7 @@ class _DarkDelaySegment extends StatelessWidget {
             alignment: Alignment.center,
             decoration: BoxDecoration(
               color: highlighted
-                  ? RhodesPalette.accentCyan.withValues(alpha: 0.28)
+                  ? p.accent.withValues(alpha: 0.28)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(6.5),
             ),
@@ -4866,7 +5115,7 @@ class _DarkDelaySegment extends StatelessWidget {
                 fontSize: 10.5,
                 fontWeight: highlighted ? FontWeight.w700 : FontWeight.w500,
                 color: highlighted
-                    ? RhodesPalette.accentCyan
+                    ? p.accent
                     : Colors.white.withValues(alpha: 0.85),
               ),
             ),
@@ -4892,6 +5141,7 @@ class _CompactActionBtn extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -4899,14 +5149,10 @@ class _CompactActionBtn extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
           decoration: BoxDecoration(
-            color: highlight
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.18)
-                : _kTheaterCard,
+            color: highlight ? p.accentSoft : p.surfaceElevated,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: highlight
-                  ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
-                  : _kTheaterBorder,
+              color: highlight ? p.accent.withValues(alpha: 0.55) : p.borderSubtle,
             ),
           ),
           child: Row(
@@ -4915,9 +5161,7 @@ class _CompactActionBtn extends StatelessWidget {
               Icon(
                 icon,
                 size: 13,
-                color: highlight
-                    ? RhodesPalette.accentCyan
-                    : _kTheaterSubText,
+                color: highlight ? p.accentText : p.textSecondary,
               ),
               const SizedBox(width: 4),
               Text(
@@ -4925,9 +5169,7 @@ class _CompactActionBtn extends StatelessWidget {
                 style: TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
-                  color: highlight
-                      ? RhodesPalette.accentCyan
-                      : _kTheaterText,
+                  color: highlight ? p.accentText : p.textPrimary,
                 ),
               ),
             ],
@@ -4953,6 +5195,7 @@ class _SmallPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -4963,10 +5206,10 @@ class _SmallPill extends StatelessWidget {
             vertical: compact ? 4 : 5,
           ),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.accentCyan : _kTheaterCard,
+            color: active ? p.accent : p.surfaceElevated,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color: active ? RhodesPalette.accentCyan : _kTheaterBorder,
+              color: active ? p.accent : p.borderSubtle,
             ),
           ),
           child: Text(
@@ -4974,7 +5217,7 @@ class _SmallPill extends StatelessWidget {
             style: TextStyle(
               fontSize: compact ? 10.5 : 11.5,
               fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-              color: active ? Colors.white : _kTheaterSubText,
+              color: active ? p.onAccent : p.textSecondary,
             ),
           ),
         ),
@@ -5021,19 +5264,20 @@ class _TagChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
       decoration: BoxDecoration(
-        color: highlight ? RhodesPalette.accentCyan : _kTheaterBg,
+        color: highlight ? p.accent : p.surfaceSubtle,
         borderRadius: BorderRadius.circular(4),
-        border: highlight ? null : Border.all(color: _kTheaterBorder),
+        border: highlight ? null : Border.all(color: p.borderSubtle),
       ),
       child: Text(
         label,
         style: TextStyle(
           fontSize: 9.5,
           fontWeight: FontWeight.w600,
-          color: highlight ? Colors.white : _kTheaterSubText,
+          color: highlight ? p.onAccent : p.textSecondary,
         ),
       ),
     );
@@ -5098,12 +5342,13 @@ class _TopBarWinBtnState extends State<_TopBarWinBtn> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final bg = _hovered
         ? (widget.isClose
             ? const Color(0xFFE11D48)
-            : Colors.white.withValues(alpha: 0.10))
+            : p.textPrimary.withValues(alpha: 0.10))
         : Colors.transparent;
-    final fg = _hovered && widget.isClose ? Colors.white : _kTheaterSubText;
+    final fg = _hovered && widget.isClose ? Colors.white : p.textSecondary;
 
     return Tooltip(
       message: widget.tooltip,

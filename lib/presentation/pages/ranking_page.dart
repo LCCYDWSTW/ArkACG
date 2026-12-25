@@ -136,6 +136,7 @@ class _RankingSectionState extends State<RankingSection> {
   }
 
   Widget _buildPastQuarterSelectorBar() {
+    final p = AppThemePalette.of(context);
     final currentQ = AnimeSeasonQuarter.current();
     final activeQ = _activePastQuarter;
     final years = AnimeSeasonQuarter.supportedYears();
@@ -143,8 +144,8 @@ class _RankingSectionState extends State<RankingSection> {
     return FrostedGlassBox(
       blur: 20,
       borderRadius: BorderRadius.circular(999),
-      color: const Color(0xD9FFFFFF),
-      borderColor: Colors.white,
+      color: p.glassPill,
+      borderColor: p.glassBorder,
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -167,7 +168,7 @@ class _RankingSectionState extends State<RankingSection> {
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(14),
             ),
-            color: const Color(0xF8FFFFFF),
+            color: p.surfaceElevated,
             constraints: const BoxConstraints(maxHeight: 320),
             itemBuilder: (_) => years
                 .map(
@@ -182,8 +183,8 @@ class _RankingSectionState extends State<RankingSection> {
                             ? FontWeight.w700
                             : FontWeight.w500,
                         color: y == activeQ.year
-                            ? RhodesPalette.accentCyanDark
-                            : RhodesPalette.textMain,
+                            ? p.accentText
+                            : p.textPrimary,
                       ),
                     ),
                   ),
@@ -192,7 +193,7 @@ class _RankingSectionState extends State<RankingSection> {
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4.5),
               decoration: BoxDecoration(
-                color: const Color(0xFFF1F5F9),
+                color: p.surfaceSubtle,
                 borderRadius: BorderRadius.circular(999),
               ),
               child: Row(
@@ -203,14 +204,14 @@ class _RankingSectionState extends State<RankingSection> {
                     style: RhodesPalette.mono(
                       fontSize: 12,
                       fontWeight: FontWeight.w700,
-                      color: RhodesPalette.textMain,
+                      color: p.textPrimary,
                     ),
                   ),
                   const SizedBox(width: 2),
-                  const Icon(
+                  Icon(
                     Icons.keyboard_arrow_down_rounded,
                     size: 16,
-                    color: RhodesPalette.textMuted,
+                    color: p.textMuted,
                   ),
                 ],
               ),
@@ -240,9 +241,7 @@ class _RankingSectionState extends State<RankingSection> {
                     decoration: BoxDecoration(
                       color: isFuture
                           ? Colors.transparent
-                          : (selected
-                              ? RhodesPalette.accentCyan
-                              : Colors.transparent),
+                          : (selected ? p.accent : Colors.transparent),
                       borderRadius: BorderRadius.circular(999),
                     ),
                     child: Text(
@@ -252,10 +251,8 @@ class _RankingSectionState extends State<RankingSection> {
                         fontWeight:
                             selected ? FontWeight.w700 : FontWeight.w600,
                         color: isFuture
-                            ? RhodesPalette.textPlaceholder
-                            : (selected
-                                ? Colors.white
-                                : RhodesPalette.textSecondary),
+                            ? p.textMuted.withValues(alpha: 0.45)
+                            : (selected ? p.onAccent : p.textSecondary),
                       ),
                     ),
                   ),
@@ -266,12 +263,12 @@ class _RankingSectionState extends State<RankingSection> {
 
           if (widget.isLoadingPastQuarter) ...[
             const SizedBox(width: 6),
-            const SizedBox(
+            SizedBox(
               width: 14,
               height: 14,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: RhodesPalette.accentCyan,
+                color: p.accent,
               ),
             ),
           ],
@@ -281,12 +278,13 @@ class _RankingSectionState extends State<RankingSection> {
   }
 
   Widget _buildSortModeToggle() {
+    final p = AppThemePalette.of(context);
     final isHeat = widget.sortMode == 'heat';
     return FrostedGlassBox(
       blur: 20,
       borderRadius: BorderRadius.circular(999),
-      color: const Color(0xD9FFFFFF),
-      borderColor: Colors.white,
+      color: p.glassPill,
+      borderColor: p.glassBorder,
       padding: const EdgeInsets.all(3.5),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -316,12 +314,12 @@ class _RankingSectionState extends State<RankingSection> {
           ),
           if (widget.isLoadingSortMode) ...[
             const SizedBox(width: 8),
-            const SizedBox(
+            SizedBox(
               width: 13,
               height: 13,
               child: CircularProgressIndicator(
                 strokeWidth: 2,
-                color: RhodesPalette.accentCyan,
+                color: p.accent,
               ),
             ),
             const SizedBox(width: 6),
@@ -337,6 +335,7 @@ class _RankingSectionState extends State<RankingSection> {
     required bool active,
     required VoidCallback onTap,
   }) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -345,14 +344,14 @@ class _RankingSectionState extends State<RankingSection> {
           duration: const Duration(milliseconds: 170),
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5.5),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.accentCyan : Colors.transparent,
+            color: active ? p.accent : Colors.transparent,
             borderRadius: BorderRadius.circular(999),
             boxShadow: active
-                ? const [
+                ? [
                     BoxShadow(
-                      color: Color(0x2B18C8C4),
+                      color: p.accent.withValues(alpha: 0.22),
                       blurRadius: 8,
-                      offset: Offset(0, 2),
+                      offset: const Offset(0, 2),
                     ),
                   ]
                 : null,
@@ -363,7 +362,7 @@ class _RankingSectionState extends State<RankingSection> {
               Icon(
                 icon,
                 size: 13.5,
-                color: active ? Colors.white : RhodesPalette.textSecondary,
+                color: active ? p.onAccent : p.textSecondary,
               ),
               const SizedBox(width: 4),
               Text(
@@ -371,7 +370,7 @@ class _RankingSectionState extends State<RankingSection> {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                  color: active ? Colors.white : RhodesPalette.textSecondary,
+                  color: active ? p.onAccent : p.textSecondary,
                 ),
               ),
             ],
@@ -383,6 +382,7 @@ class _RankingSectionState extends State<RankingSection> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final pool = _activePool;
     final top5 = pool.take(5).toList();
     final restAll =
@@ -416,25 +416,26 @@ class _RankingSectionState extends State<RankingSection> {
                   FrostedGlassBox(
                     blur: 20,
                     borderRadius: BorderRadius.circular(999),
-                    color: const Color(0xD6FFFFFF),
+                    color: p.glassPill,
+                    borderColor: p.glassBorder,
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 7,
                     ),
-                    child: const Row(
+                    child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         CircleAvatar(
                           radius: 5,
-                          backgroundColor: RhodesPalette.accentCyan,
+                          backgroundColor: p.accent,
                         ),
-                        SizedBox(width: 8),
+                        const SizedBox(width: 8),
                         Text(
                           '排行',
                           style: TextStyle(
                             fontSize: 15,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
+                            color: p.textPrimary,
                           ),
                         ),
                       ],
@@ -516,8 +517,8 @@ class _RankingSectionState extends State<RankingSection> {
           FrostedGlassBox(
             blur: 22,
             borderRadius: BorderRadius.circular(18),
-            color: const Color(0xB8FFFFFF),
-            borderColor: const Color(0xD9FFFFFF),
+            color: p.glassCard,
+            borderColor: p.glassBorder,
             padding: const EdgeInsets.all(22),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -525,9 +526,9 @@ class _RankingSectionState extends State<RankingSection> {
                 // Header Row
                 Container(
                   padding: const EdgeInsets.only(bottom: 12),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
                     border: Border(
-                      bottom: BorderSide(color: RhodesPalette.hairline),
+                      bottom: BorderSide(color: p.divider),
                     ),
                   ),
                   child: Row(
@@ -541,12 +542,12 @@ class _RankingSectionState extends State<RankingSection> {
                             color: RhodesPalette.accentFlame,
                           ),
                           const SizedBox(width: 6),
-                          const Text(
+                          Text(
                             '6 - 50 名',
                             style: TextStyle(
                               fontSize: 16,
                               fontWeight: FontWeight.w700,
-                              color: RhodesPalette.textMain,
+                              color: p.textPrimary,
                             ),
                           ),
                           const SizedBox(width: 10),
@@ -554,7 +555,7 @@ class _RankingSectionState extends State<RankingSection> {
                             'SHOWING 06–${endRank.toString().padLeft(2, '0')}',
                             style: RhodesPalette.mono(
                               fontSize: 11,
-                              color: RhodesPalette.textMuted,
+                              color: p.textMuted,
                             ),
                           ),
                         ],
@@ -571,18 +572,18 @@ class _RankingSectionState extends State<RankingSection> {
                                 vertical: 6,
                               ),
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.88),
+                                color: p.surfaceElevated,
                                 borderRadius: BorderRadius.circular(999),
                                 border: Border.all(
-                                  color: Colors.black.withValues(alpha: 0.08),
+                                  color: p.borderSubtle,
                                 ),
                               ),
                               child: Text(
                                 _expandTo50 ? '收起列表 (至20名)' : '展开更多 (至50名)',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 12,
                                   fontWeight: FontWeight.w600,
-                                  color: Color(0xFF4B5866),
+                                  color: p.textSecondary,
                                 ),
                               ),
                             ),
@@ -594,14 +595,14 @@ class _RankingSectionState extends State<RankingSection> {
                 const SizedBox(height: 14),
 
                 if (displayRest.isEmpty)
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 28),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 28),
                     child: Center(
                       child: Text(
                         '正在同步更多榜单条目...',
                         style: TextStyle(
                           fontSize: 12.5,
-                          color: RhodesPalette.textMuted,
+                          color: p.textMuted,
                         ),
                       ),
                     ),
@@ -642,6 +643,7 @@ class _RankingSectionState extends State<RankingSection> {
   }
 
   Widget _buildCatButton(String key, String label, {bool compact = false}) {
+    final p = AppThemePalette.of(context);
     final active = _selectedCat == key;
     return Padding(
       padding: EdgeInsets.only(bottom: compact ? 0 : 10),
@@ -656,19 +658,17 @@ class _RankingSectionState extends State<RankingSection> {
             duration: const Duration(milliseconds: 180),
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
             decoration: BoxDecoration(
-              color: active
-                  ? RhodesPalette.accentCyan
-                  : Colors.white.withValues(alpha: 0.78),
+              color: active ? p.accent : p.glassPill,
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
-                color: active ? RhodesPalette.accentCyan : Colors.white,
+                color: active ? p.accent : p.glassBorder,
               ),
               boxShadow: active
-                  ? const [
+                  ? [
                       BoxShadow(
-                        color: Color(0x2818C8C4),
+                        color: p.accent.withValues(alpha: 0.22),
                         blurRadius: 10,
-                        offset: Offset(0, 3),
+                        offset: const Offset(0, 3),
                       ),
                     ]
                   : null,
@@ -678,7 +678,7 @@ class _RankingSectionState extends State<RankingSection> {
               style: TextStyle(
                 fontSize: 13.5,
                 fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                color: active ? Colors.white : const Color(0xFF4B5866),
+                color: active ? p.onAccent : p.textSecondary,
               ),
             ),
           ),
@@ -1121,6 +1121,7 @@ class _GalleryArrowButtonState extends State<_GalleryArrowButton> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
@@ -1139,11 +1140,11 @@ class _GalleryArrowButtonState extends State<_GalleryArrowButton> {
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: _hovered
-                      ? RhodesPalette.accentCyan.withValues(alpha: 0.92)
+                      ? p.accent.withValues(alpha: 0.94)
                       : const Color(0x990F172A),
                   border: Border.all(
                     color: _hovered
-                        ? RhodesPalette.accentCyan
+                        ? p.accent
                         : Colors.white.withValues(alpha: 0.28),
                   ),
                   boxShadow: const [
@@ -1158,7 +1159,7 @@ class _GalleryArrowButtonState extends State<_GalleryArrowButton> {
                 child: Icon(
                   widget.icon,
                   size: 26,
-                  color: Colors.white,
+                  color: _hovered ? p.onAccent : Colors.white,
                 ),
               ),
             ),
@@ -1189,6 +1190,7 @@ class _RankIndexPillState extends State<_RankIndexPill> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -1204,24 +1206,22 @@ class _RankIndexPillState extends State<_RankIndexPill> {
           ),
           decoration: BoxDecoration(
             color: widget.active
-                ? RhodesPalette.accentCyan
-                : (_hovered
-                    ? Colors.white.withValues(alpha: 0.96)
-                    : Colors.white.withValues(alpha: 0.72)),
+                ? p.accent
+                : (_hovered ? p.surfaceElevated : p.glassPill),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: widget.active
-                  ? RhodesPalette.accentCyan
+                  ? p.accent
                   : (_hovered
-                      ? RhodesPalette.accentCyan.withValues(alpha: 0.45)
-                      : Colors.white.withValues(alpha: 0.9)),
+                      ? p.accent.withValues(alpha: 0.45)
+                      : p.glassBorder),
             ),
             boxShadow: widget.active
-                ? const [
+                ? [
                     BoxShadow(
-                      color: Color(0x3018C8C4),
+                      color: p.accent.withValues(alpha: 0.24),
                       blurRadius: 12,
-                      offset: Offset(0, 3),
+                      offset: const Offset(0, 3),
                     ),
                   ]
                 : null,
@@ -1232,10 +1232,8 @@ class _RankIndexPillState extends State<_RankIndexPill> {
               fontSize: 12,
               fontWeight: FontWeight.w700,
               color: widget.active
-                  ? Colors.white
-                  : (_hovered
-                      ? RhodesPalette.accentCyan
-                      : RhodesPalette.textMuted),
+                  ? p.onAccent
+                  : (_hovered ? p.accentText : p.textMuted),
             ),
           ),
         ),
@@ -1287,6 +1285,7 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final work = widget.item.work;
     final rankStr = (widget.rankIndex + 1).toString().padLeft(2, '0');
     final posterUrl = work.hasPoster ? work.posterUrl : work.bannerUrl;
@@ -1444,7 +1443,7 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                         vertical: 4,
                                       ),
                                       decoration: BoxDecoration(
-                                        color: RhodesPalette.accentCyan,
+                                        color: p.accent,
                                         borderRadius:
                                             BorderRadius.circular(999),
                                       ),
@@ -1454,7 +1453,7 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                           fontSize: 11.5,
                                           fontWeight: FontWeight.w800,
                                           letterSpacing: 0.8,
-                                          color: Colors.white,
+                                          color: p.onAccent,
                                         ),
                                       ),
                                     ),
@@ -1562,8 +1561,8 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                 // Clean Primary Cyan CTA Button
                                 ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: RhodesPalette.accentCyan,
-                                    foregroundColor: Colors.white,
+                                    backgroundColor: p.accent,
+                                    foregroundColor: p.onAccent,
                                     elevation: 0,
                                     shadowColor: Colors.transparent,
                                     shape: const StadiumBorder(),
@@ -1634,6 +1633,7 @@ class _CompactRankRowState extends State<_CompactRankRow> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final work = widget.item.work;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1646,7 +1646,7 @@ class _CompactRankRowState extends State<_CompactRankRow> {
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
           decoration: BoxDecoration(
             color: _hovered
-                ? Colors.white.withValues(alpha: 0.84)
+                ? p.surfaceElevated.withValues(alpha: p.isDark ? 0.92 : 0.88)
                 : Colors.transparent,
             borderRadius: BorderRadius.circular(12),
           ),
@@ -1662,8 +1662,8 @@ class _CompactRankRowState extends State<_CompactRankRow> {
                     fontSize: 20,
                     fontWeight: FontWeight.w700,
                     color: _hovered
-                        ? RhodesPalette.accentCyan
-                        : RhodesPalette.rankNumberMuted,
+                        ? p.accentText
+                        : p.textMuted.withValues(alpha: 0.65),
                   ),
                 ),
               ),
@@ -1676,13 +1676,13 @@ class _CompactRankRowState extends State<_CompactRankRow> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.88),
+                    color: p.glassBorder,
                   ),
-                  boxShadow: const [
+                  boxShadow: [
                     BoxShadow(
-                      color: Color(0x141C242B),
+                      color: p.shadowColor.withValues(alpha: 0.14),
                       blurRadius: 6,
-                      offset: Offset(0, 2),
+                      offset: const Offset(0, 2),
                     ),
                   ],
                 ),
@@ -1710,9 +1710,7 @@ class _CompactRankRowState extends State<_CompactRankRow> {
                       style: TextStyle(
                         fontSize: 14,
                         fontWeight: FontWeight.w700,
-                        color: _hovered
-                            ? RhodesPalette.accentCyan
-                            : RhodesPalette.textMain,
+                        color: _hovered ? p.accentText : p.textPrimary,
                       ),
                     ),
                     const SizedBox(height: 6),
@@ -1726,9 +1724,9 @@ class _CompactRankRowState extends State<_CompactRankRow> {
                         const SizedBox(width: 4),
                         Text(
                           '${work.year} · 全${work.totalEpisodes}集',
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 12,
-                            color: RhodesPalette.textMuted,
+                            color: p.textMuted,
                           ),
                         ),
                         const SizedBox(width: 14),

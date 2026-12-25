@@ -305,10 +305,25 @@ class ProxyHttpClient {
     return s.isEmpty ? null : s;
   }
 
-  static String resolveProxyDirectiveForUri(Uri uri) {
+  /// 判断 URI 是否指向本机环回地址（127.0.0.1 / localhost / ::1）
+  static bool isLoopbackUri(Uri uri) {
     final host = uri.host.toLowerCase();
-    // 本地环回 (TorrServer 127.0.0.1) 始终强制直连
-    if (host == '127.0.0.1' || host == 'localhost' || host == '::1') {
+    return host == '127.0.0.1' ||
+        host == 'localhost' ||
+        host == '::1' ||
+        host == '[::1]';
+  }
+
+  /// 判断字符串地址是否为本机环回 URL（如 TorrServer 127.0.0.1 视频流）
+  static bool isLoopbackUrlString(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || !uri.hasScheme) return false;
+    return isLoopbackUri(uri);
+  }
+
+  static String resolveProxyDirectiveForUri(Uri uri) {
+    // 本地环回 (TorrServer 127.0.0.1 / localhost) 始终强制直连，绝不经过系统代理或自定义代理
+    if (isLoopbackUri(uri)) {
       return 'DIRECT';
     }
     if (_activeConfig.mode == 'direct') {
@@ -323,6 +338,18 @@ class ProxyHttpClient {
       return 'PROXY $_cachedSystemProxy; DIRECT';
     }
     return 'DIRECT';
+  }
+
+  /// 专为本机环回服务（TorrServer 127.0.0.1）打造的绝对直连客户端，彻底隔离外网代理池与系统代理
+  static http.Client createLoopbackDirectClient({
+    Duration connectionTimeout = const Duration(seconds: 6),
+  }) {
+    final client = HttpClient()
+      ..connectionTimeout = connectionTimeout
+      ..idleTimeout = const Duration(seconds: 8)
+      ..maxConnectionsPerHost = 8
+      ..findProxy = ((_) => 'DIRECT');
+    return IOClient(client);
   }
 
   static HttpClient createDartHttpClient({

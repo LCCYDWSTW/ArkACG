@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' show Color;
 
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
@@ -18,6 +19,7 @@ import '../core/storage/user_data_store.dart';
 import '../core/streaming/torrserver_manager.dart';
 import '../domain/models/anime_models.dart';
 import '../domain/slots/provider_slots.dart';
+import 'rhodes_theme.dart';
 import '../plugins/builtin_slots.dart';
 
 /// 全局应用核心控制器（V2.1）：
@@ -709,6 +711,7 @@ class AppController extends ChangeNotifier {
     final trackers = TorrServerManager.parseTrackers(_settings.customTrackers);
     final info = await torrServer.resolvePlayableStream(
       magnetOrTorrentLink: candidate.link,
+      torrentDirectUrl: candidate.torrentUrl,
       cacheLimitGb: _settings.cacheLimitGb,
       title: candidate.title,
       targetEpisode: targetEpisode,
@@ -1273,6 +1276,27 @@ class AppController extends ChangeNotifier {
 
   Future<void> clearSearchHistory() async {
     await userDataStore.clearSearchHistory();
+    notifyListeners();
+  }
+
+  // ==================== V4.3 全站主题与调色盘 ====================
+
+  AppThemeConfig get themeConfig => userDataStore.themeConfig;
+
+  Future<void> updateThemeConfig({
+    AppThemeBaseMode? baseMode,
+    Color? accentColor,
+  }) async {
+    final next = userDataStore.themeConfig.copyWith(
+      baseMode: baseMode,
+      accentColorValue: accentColor?.toARGB32(),
+    );
+    await userDataStore.saveThemeConfig(next);
+    notifyListeners();
+  }
+
+  Future<void> resetThemeConfig() async {
+    await userDataStore.saveThemeConfig(AppThemeConfig.defaultConfig);
     notifyListeners();
   }
 

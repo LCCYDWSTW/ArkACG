@@ -6,6 +6,7 @@ import 'package:media_kit_video/media_kit_video.dart';
 import 'package:path/path.dart' as p;
 
 import '../cache/temp_cache_manager.dart';
+import '../network/proxy_http_client.dart';
 import '../subtitle/opencc_ass_converter.dart';
 import 'gpu_detector.dart';
 
@@ -179,7 +180,19 @@ class MpvPlayerService {
 
     if (platform is NativePlayer) {
       try {
-        await platform.setProperty('network-timeout', '20');
+        final isLoopback = ProxyHttpClient.isLoopbackUrlString(pathOrUri);
+        await platform.setProperty('network-timeout', isLoopback ? '30' : '20');
+        // V4.3: 发往本机 TorrServer (127.0.0.1/localhost) 的视频流强制清空代理并开启断流自动重连
+        if (isLoopback) {
+          await platform.setProperty('http-proxy', '');
+          await platform.setProperty('ytdl', 'no');
+          await platform.setProperty(
+            'stream-lavf-o',
+            'reconnect=1,reconnect_streamed=1,reconnect_delay_max=3',
+          );
+        } else {
+          await platform.setProperty('stream-lavf-o', '');
+        }
         final ref = httpHeaders?['Referer'] ?? httpHeaders?['referer'] ?? '';
         final ua =
             httpHeaders?['User-Agent'] ?? httpHeaders?['user-agent'] ?? '';

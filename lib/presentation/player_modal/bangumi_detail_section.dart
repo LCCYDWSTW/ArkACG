@@ -117,6 +117,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final work = widget.item.work;
     final detail = _bundle?.detail;
     final characters = _bundle?.characters ?? const <BangumiCharacterItem>[];
@@ -162,7 +163,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                       width: 3.5,
                       height: 16,
                       decoration: BoxDecoration(
-                        color: RhodesPalette.accentCyan,
+                        color: p.accent,
                         borderRadius: BorderRadius.circular(4),
                       ),
                     ),
@@ -171,20 +172,20 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                       widget.showSummaryInDetailCard
                           ? '剧情简介与评分分布'
                           : '评分分布与制作档案',
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
-                        color: RhodesPalette.textMain,
+                        color: p.textPrimary,
                       ),
                     ),
                     const SizedBox(width: 8),
                     if (_loading)
-                      const SizedBox(
+                      SizedBox(
                         width: 14,
                         height: 14,
                         child: CircularProgressIndicator(
                           strokeWidth: 2,
-                          color: RhodesPalette.accentCyan,
+                          color: p.accent,
                         ),
                       )
                     else if (_loadError != null)
@@ -193,9 +194,11 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                         children: [
                           Text(
                             _loadError!,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 11.5,
-                              color: Color(0xFFB45309),
+                              color: p.isDark
+                                  ? RhodesPalette.accentGold
+                                  : const Color(0xFFB45309),
                               fontWeight: FontWeight.w600,
                             ),
                           ),
@@ -211,29 +214,27 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                                   vertical: 3.5,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: RhodesPalette.accentCyan
-                                      .withValues(alpha: 0.14),
+                                  color: p.accent.withValues(alpha: 0.16),
                                   borderRadius: BorderRadius.circular(999),
                                   border: Border.all(
-                                    color: RhodesPalette.accentCyan
-                                        .withValues(alpha: 0.45),
+                                    color: p.accent.withValues(alpha: 0.45),
                                   ),
                                 ),
-                                child: const Row(
+                                child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Icon(
                                       Icons.refresh_rounded,
                                       size: 12.5,
-                                      color: RhodesPalette.accentCyanDark,
+                                      color: p.accentText,
                                     ),
-                                    SizedBox(width: 3),
+                                    const SizedBox(width: 3),
                                     Text(
                                       '重新加载',
                                       style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
+                                        color: p.accentText,
                                       ),
                                     ),
                                   ],
@@ -258,7 +259,9 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                           style: RhodesPalette.mono(
                             fontSize: 10.5,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.accentAmber,
+                            color: p.isDark
+                                ? RhodesPalette.accentGold
+                                : RhodesPalette.accentAmber,
                           ),
                         ),
                       ),
@@ -276,10 +279,10 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                         if (widget.showSummaryInDetailCard)
                           SelectableText(
                             summaryText,
-                            style: const TextStyle(
+                            style: TextStyle(
                               fontSize: 13.5,
                               height: 1.72,
-                              color: RhodesPalette.textMain,
+                              color: p.textPrimary,
                             ),
                           ),
                         if (tags.isNotEmpty) ...[
@@ -296,18 +299,16 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                                       vertical: 3.5,
                                     ),
                                     decoration: BoxDecoration(
-                                      color: const Color(0xFFF1F5F9),
+                                      color: p.surfaceMuted,
                                       borderRadius: BorderRadius.circular(999),
-                                      border: Border.all(
-                                        color: const Color(0xFFE2E8F0),
-                                      ),
+                                      border: Border.all(color: p.cardBorder),
                                     ),
                                     child: Text(
                                       t,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 11.5,
                                         fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
+                                        color: p.textSecondary,
                                       ),
                                     ),
                                   ),
@@ -348,9 +349,9 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
 
                 // 常用制作信息（Infobox 精选前 8 项）
                 if (detail != null && detail.infobox.isNotEmpty) ...[
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 14),
-                    child: Divider(height: 1, color: RhodesPalette.hairline),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                    child: Divider(height: 1, color: p.hairline),
                   ),
                   Wrap(
                     spacing: 14,
@@ -362,9 +363,9 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                           vertical: 5,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
+                          color: p.surfaceMuted,
                           borderRadius: BorderRadius.circular(8),
-                          border: Border.all(color: const Color(0xFFE6ECF2)),
+                          border: Border.all(color: p.cardBorder),
                         ),
                         child: RichText(
                           text: TextSpan(
@@ -372,16 +373,16 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                             children: [
                               TextSpan(
                                 text: '${entry.key}：',
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.textMuted,
+                                  color: p.textMuted,
                                 ),
                               ),
                               TextSpan(
                                 text: entry.value,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontWeight: FontWeight.w500,
-                                  color: RhodesPalette.textMain,
+                                  color: p.textPrimary,
                                 ),
                               ),
                             ],
@@ -447,9 +448,9 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                           vertical: 6,
                         ),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFF8FAFC),
+                          color: p.surfaceMuted,
                           borderRadius: BorderRadius.circular(10),
-                          border: Border.all(color: const Color(0xFFE5ECF3)),
+                          border: Border.all(color: p.cardBorder),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
@@ -460,26 +461,25 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                                 vertical: 1.5,
                               ),
                               decoration: BoxDecoration(
-                                color: RhodesPalette.accentCyan
-                                    .withValues(alpha: 0.13),
+                                color: p.accent.withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(6),
                               ),
                               child: Text(
                                 s.relation,
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 10.5,
                                   fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.accentCyanDark,
+                                  color: p.accentText,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 7),
                             Text(
                               s.name,
-                              style: const TextStyle(
+                              style: TextStyle(
                                 fontSize: 12.5,
                                 fontWeight: FontWeight.w600,
-                                color: RhodesPalette.textMain,
+                                color: p.textPrimary,
                               ),
                             ),
                           ],
@@ -533,17 +533,18 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   }
 
   Widget _buildGlassCard({required Widget child}) {
+    final p = AppThemePalette.of(context);
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.93),
+        color: p.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE3E8EE), width: 1),
-        boxShadow: const [
+        border: Border.all(color: p.cardBorder, width: 1),
+        boxShadow: [
           BoxShadow(
-            color: Color(0x0C1C242B),
+            color: p.shadowColor,
             blurRadius: 16,
-            offset: Offset(0, 4),
+            offset: const Offset(0, 4),
           ),
         ],
       ),
@@ -552,23 +553,24 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   }
 
   Widget _sectionTitle(String title, {int? count}) {
+    final p = AppThemePalette.of(context);
     return Row(
       children: [
         Container(
           width: 3.5,
           height: 16,
           decoration: BoxDecoration(
-            color: RhodesPalette.accentCyan,
+            color: p.accent,
             borderRadius: BorderRadius.circular(4),
           ),
         ),
         const SizedBox(width: 8),
         Text(
           title,
-          style: const TextStyle(
+          style: TextStyle(
             fontSize: 15,
             fontWeight: FontWeight.w700,
-            color: RhodesPalette.textMain,
+            color: p.textPrimary,
           ),
         ),
         if (count != null) ...[
@@ -578,7 +580,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
             style: RhodesPalette.mono(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
-              color: RhodesPalette.textMuted,
+              color: p.textMuted,
             ),
           ),
         ],
@@ -587,6 +589,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   }
 
   Widget _buildRatingHistogram(BangumiSubjectDetail detail) {
+    final p = AppThemePalette.of(context);
     final maxCount = detail.ratingHistogram.values.fold<int>(
       1,
       (prev, e) => e > prev ? e : prev,
@@ -594,9 +597,9 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
     return Container(
       padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
+        color: p.surfaceMuted,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE6ECF2)),
+        border: Border.all(color: p.cardBorder),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -608,26 +611,26 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                 style: RhodesPalette.mono(
                   fontSize: 22,
                   fontWeight: FontWeight.w800,
-                  color: RhodesPalette.accentCyanDark,
+                  color: p.accentText,
                 ),
               ),
               const SizedBox(width: 8),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text(
+                  Text(
                     'Bangumi 评分分布',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: RhodesPalette.textMain,
+                      color: p.textPrimary,
                     ),
                   ),
                   Text(
                     '${detail.ratingTotal} 人参与评分',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10.5,
-                      color: RhodesPalette.textMuted,
+                      color: p.textMuted,
                     ),
                   ),
                 ],
@@ -659,8 +662,8 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                                 child: Container(
                                   decoration: BoxDecoration(
                                     color: scoreKey >= 8
-                                        ? RhodesPalette.accentCyan
-                                        : const Color(0xFF94A3B8),
+                                        ? p.accent
+                                        : p.textPlaceholder,
                                     borderRadius: const BorderRadius.vertical(
                                       top: Radius.circular(3),
                                     ),
@@ -674,7 +677,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                             '$scoreKey',
                             style: RhodesPalette.mono(
                               fontSize: 9,
-                              color: RhodesPalette.textMuted,
+                              color: p.textMuted,
                             ),
                           ),
                         ],
@@ -691,13 +694,14 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   }
 
   Widget _buildCharacterCard(BangumiCharacterItem ch) {
+    final p = AppThemePalette.of(context);
     final isMain = ch.relation == '主角';
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
-        color: const Color(0xFFF8FAFC),
+        color: p.surfaceMuted,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: const Color(0xFFE6ECF2)),
+        border: Border.all(color: p.cardBorder),
       ),
       child: Row(
         children: [
@@ -720,10 +724,10 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                         ch.displayName,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
+                        style: TextStyle(
                           fontSize: 13,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.textMain,
+                          color: p.textPrimary,
                         ),
                       ),
                     ),
@@ -735,8 +739,8 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                       ),
                       decoration: BoxDecoration(
                         color: isMain
-                            ? RhodesPalette.accentCyan.withValues(alpha: 0.16)
-                            : const Color(0xFFE2E8F0),
+                            ? p.accent.withValues(alpha: 0.18)
+                            : p.cardBorder,
                         borderRadius: BorderRadius.circular(5),
                       ),
                       child: Text(
@@ -744,9 +748,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                         style: TextStyle(
                           fontSize: 9.5,
                           fontWeight: FontWeight.w700,
-                          color: isMain
-                              ? RhodesPalette.accentCyanDark
-                              : RhodesPalette.textSecondary,
+                          color: isMain ? p.accentText : p.textSecondary,
                         ),
                       ),
                     ),
@@ -757,9 +759,9 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                     ch.name,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10.5,
-                      color: RhodesPalette.textMuted,
+                      color: p.textMuted,
                     ),
                   ),
                 if (ch.displayCv.isNotEmpty) ...[
@@ -771,7 +773,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                         style: RhodesPalette.mono(
                           fontSize: 10,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.accentCyanDark,
+                          color: p.accentText,
                         ),
                       ),
                       Expanded(
@@ -779,10 +781,10 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                           ch.displayCv,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 11.5,
                             fontWeight: FontWeight.w600,
-                            color: RhodesPalette.textSecondary,
+                            color: p.textSecondary,
                           ),
                         ),
                       ),
@@ -812,14 +814,15 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
     required IconData fallbackIcon,
     bool circular = false,
   }) {
+    final p = AppThemePalette.of(context);
     final radius = circular ? BorderRadius.circular(999) : BorderRadius.circular(9);
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: const Color(0xFFE6ECF2),
+        color: p.canvasBg,
         borderRadius: radius,
-        border: Border.all(color: Colors.white),
+        border: Border.all(color: p.cardBorder),
       ),
       child: ClipRRect(
         borderRadius: radius,
@@ -835,7 +838,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
             : Icon(
                 fallbackIcon,
                 size: size * 0.48,
-                color: RhodesPalette.textPlaceholder,
+                color: p.textPlaceholder,
               ),
       ),
     );
@@ -862,6 +865,7 @@ class _RelationPosterTileState extends State<_RelationPosterTile> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _hovered = true),
@@ -881,15 +885,11 @@ class _RelationPosterTileState extends State<_RelationPosterTile> {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(11),
                   border: Border.all(
-                    color: _hovered
-                        ? RhodesPalette.accentCyan
-                        : const Color(0xFFE2E8F0),
+                    color: _hovered ? p.accent : p.cardBorder,
                   ),
                   boxShadow: [
                     BoxShadow(
-                      color: _hovered
-                          ? const Color(0x221C242B)
-                          : const Color(0x101C242B),
+                      color: p.shadowColor,
                       blurRadius: _hovered ? 14 : 6,
                       offset: const Offset(0, 4),
                     ),
@@ -941,9 +941,7 @@ class _RelationPosterTileState extends State<_RelationPosterTile> {
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
                   height: 1.3,
-                  color: _hovered
-                      ? RhodesPalette.accentCyanDark
-                      : RhodesPalette.textMain,
+                  color: _hovered ? p.accentText : p.textPrimary,
                 ),
               ),
             ],

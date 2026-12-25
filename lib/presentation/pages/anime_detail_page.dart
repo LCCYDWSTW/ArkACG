@@ -50,6 +50,25 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   BangumiSubjectBundle? _bundle;
   int _epChunkIndex = 0;
   bool _posterHovered = false;
+  bool _showOriginalSummary = false;
+
+  /// V4.3 拆分 Bangumi 简介中的中文简介与 `[简介原文]` 日文段落（默认仅展示中文，支持点击展开/收起）
+  static ({String cnPart, String? originalPart}) _splitSummaryOriginal(
+    String raw,
+  ) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return (cnPart: '', originalPart: null);
+    final m = RegExp(
+      r'(?:\r?\n)*\s*(?:\[|【)\s*(?:简介原文|簡介原文|原文简介|原文簡介|日文原文)\s*(?:\]|】)\s*[:：]?\s*',
+    ).firstMatch(trimmed);
+    if (m == null) return (cnPart: trimmed, originalPart: null);
+    final cn = trimmed.substring(0, m.start).trim();
+    final orig = trimmed.substring(m.end).trim();
+    if (cn.isEmpty || orig.isEmpty) {
+      return (cnPart: trimmed, originalPart: null);
+    }
+    return (cnPart: cn, originalPart: orig);
+  }
 
   @override
   void initState() {
@@ -63,6 +82,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     if (widget.item.work.id != oldWidget.item.work.id) {
       _bundle = null;
       _epChunkIndex = 0;
+      _showOriginalSummary = false;
     }
   }
 
@@ -159,8 +179,9 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
         .take(6)
         .toList();
 
+    final palette = AppThemePalette.of(context);
     return Material(
-      color: RhodesPalette.bgCanvas,
+      color: palette.canvasBg,
       child: RhodesGlobalCanvas(
         child: Stack(
           fit: StackFit.expand,
@@ -243,17 +264,18 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   }
 
   Widget _buildTopBar(String displayTitle) {
+    final p = AppThemePalette.of(context);
     return FrostedGlassBox(
       blur: 20,
       borderRadius: BorderRadius.zero,
       showHorizontalBorder: false,
-      color: const Color(0xB8F8FAFC),
-      borderColor: const Color(0xCCFFFFFF),
-      boxShadow: const [
+      color: p.navGlass,
+      borderColor: p.glassBorder,
+      boxShadow: [
         BoxShadow(
-          color: Color(0x0A1C242B),
+          color: p.shadowColor,
           blurRadius: 12,
-          offset: Offset(0, 2),
+          offset: const Offset(0, 2),
         ),
       ],
       child: Padding(
@@ -270,31 +292,31 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                     vertical: 6,
                   ),
                   decoration: BoxDecoration(
-                    color: RhodesPalette.accentCyan,
+                    color: p.accent,
                     borderRadius: BorderRadius.circular(999),
-                    boxShadow: const [
+                    boxShadow: [
                       BoxShadow(
-                        color: Color(0x2818C8C4),
+                        color: p.accent.withValues(alpha: 0.28),
                         blurRadius: 8,
-                        offset: Offset(0, 2),
+                        offset: const Offset(0, 2),
                       ),
                     ],
                   ),
-                  child: const Row(
+                  child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Icon(
                         Icons.arrow_back_rounded,
                         size: 15,
-                        color: Colors.white,
+                        color: p.onAccent,
                       ),
-                      SizedBox(width: 4),
+                      const SizedBox(width: 4),
                       Text(
                         '返回',
                         style: TextStyle(
                           fontSize: 12.5,
                           fontWeight: FontWeight.w600,
-                          color: Colors.white,
+                          color: p.onAccent,
                         ),
                       ),
                     ],
@@ -309,10 +331,10 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 displayTitle,
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 13.5,
                   fontWeight: FontWeight.w700,
-                  color: RhodesPalette.textSecondary,
+                  color: p.textSecondary,
                 ),
               ),
             ),
@@ -364,6 +386,8 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     required int resumeEp,
     required PlaybackMemoryEntry? memory,
   }) {
+    final p = AppThemePalette.of(context);
+    final summaryParts = _splitSummaryOriginal(summaryText);
     final playButtonLabel = (memory != null && memory.episodeNumber > 0)
         ? '继续观看 EP.${memory.episodeNumber.toString().padLeft(2, '0')}'
         : '立即观看';
@@ -389,7 +413,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
             ),
           ),
 
-        // 横向 + 底部平滑渐变可读性保护遮罩，自然融入下方罗德岛冷浅灰画布
+        // 横向 + 底部平滑渐变可读性保护遮罩（随浅昼 / 暗夜主题自动适配）
         Positioned.fill(
           child: DecoratedBox(
             decoration: BoxDecoration(
@@ -397,9 +421,9 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 begin: Alignment.centerLeft,
                 end: Alignment.centerRight,
                 colors: [
-                  const Color(0xFFEAF0F5).withValues(alpha: 0.88),
-                  const Color(0xFFEAF0F5).withValues(alpha: 0.72),
-                  const Color(0xFFEAF0F5).withValues(alpha: 0.56),
+                  p.heroMaskColor.withValues(alpha: p.isDark ? 0.90 : 0.88),
+                  p.heroMaskColor.withValues(alpha: p.isDark ? 0.78 : 0.72),
+                  p.heroMaskColor.withValues(alpha: p.isDark ? 0.64 : 0.56),
                 ],
               ),
             ),
@@ -413,9 +437,9 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 end: Alignment.bottomCenter,
                 stops: const [0.0, 0.62, 1.0],
                 colors: [
-                  const Color(0xFFF3F6FA).withValues(alpha: 0.42),
-                  const Color(0xFFE6EAEE).withValues(alpha: 0.25),
-                  RhodesPalette.bgCanvas,
+                  p.heroMaskColor.withValues(alpha: p.isDark ? 0.50 : 0.42),
+                  p.canvasBg.withValues(alpha: 0.28),
+                  p.canvasBg,
                 ],
               ),
             ),
@@ -453,7 +477,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                           decoration: BoxDecoration(
                             borderRadius: BorderRadius.circular(16),
                             border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.85),
+                              color: p.glassBorder,
                               width: 1.5,
                             ),
                             boxShadow: const [
@@ -485,10 +509,10 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                 : Container(
                                     color: const Color(0xFF151E2E),
                                     alignment: Alignment.center,
-                                    child: const Icon(
+                                    child: Icon(
                                       Icons.movie_filter_rounded,
                                       size: 44,
-                                      color: RhodesPalette.accentCyan,
+                                      color: p.accent,
                                     ),
                                   ),
                           ),
@@ -510,11 +534,11 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                               children: [
                                 Text(
                                   displayTitle,
-                                  style: const TextStyle(
+                                  style: TextStyle(
                                     fontSize: 30,
                                     fontWeight: FontWeight.w800,
                                     height: 1.2,
-                                    color: RhodesPalette.textMain,
+                                    color: p.textPrimary,
                                     letterSpacing: -0.3,
                                   ),
                                 ),
@@ -522,10 +546,10 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                   const SizedBox(height: 5),
                                   Text(
                                     originalSub,
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 14,
                                       fontWeight: FontWeight.w500,
-                                      color: RhodesPalette.textSecondary,
+                                      color: p.textSecondary,
                                     ),
                                   ),
                                 ],
@@ -540,17 +564,17 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                               vertical: 9,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.88),
+                              color: p.surfaceElevated,
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: RhodesPalette.accentGold
                                     .withValues(alpha: 0.42),
                               ),
-                              boxShadow: const [
+                              boxShadow: [
                                 BoxShadow(
-                                  color: Color(0x120F172A),
+                                  color: p.shadowColor,
                                   blurRadius: 12,
-                                  offset: Offset(0, 4),
+                                  offset: const Offset(0, 4),
                                 ),
                               ],
                             ),
@@ -564,7 +588,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                     const Icon(
                                       Icons.star_rounded,
                                       size: 20,
-                                      color: RhodesPalette.accentAmber,
+                                      color: RhodesPalette.accentGold,
                                     ),
                                     const SizedBox(width: 4),
                                     Text(
@@ -572,7 +596,9 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                       style: RhodesPalette.mono(
                                         fontSize: 21,
                                         fontWeight: FontWeight.w800,
-                                        color: RhodesPalette.accentAmber,
+                                        color: p.isDark
+                                            ? RhodesPalette.accentGold
+                                            : RhodesPalette.accentAmber,
                                       ),
                                     ),
                                   ],
@@ -587,7 +613,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                     style: RhodesPalette.mono(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w600,
-                                      color: RhodesPalette.textSecondary,
+                                      color: p.textSecondary,
                                     ),
                                   ),
                                 ],
@@ -610,16 +636,73 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                       ),
                       const SizedBox(height: 16),
 
-                      // 完整剧情简介
+                      // 完整剧情简介（V4.3：[简介原文] 默认折叠，点击「展开原文 ▾ / 收起原文 ▴」切换）
                       Container(
                         constraints: const BoxConstraints(maxWidth: 820),
-                        child: SelectableText(
-                          summaryText,
-                          style: const TextStyle(
-                            fontSize: 13.8,
-                            height: 1.72,
-                            color: RhodesPalette.textMain,
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SelectableText(
+                              summaryParts.cnPart,
+                              style: TextStyle(
+                                fontSize: 13.8,
+                                height: 1.72,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                            if (summaryParts.originalPart != null) ...[
+                              const SizedBox(height: 8),
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  onTap: () => setState(
+                                    () => _showOriginalSummary =
+                                        !_showOriginalSummary,
+                                  ),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 10,
+                                      vertical: 4,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: p.surfaceElevated,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: p.cardBorder),
+                                    ),
+                                    child: Text(
+                                      _showOriginalSummary
+                                          ? '收起原文 ▴'
+                                          : '展开原文 ▾',
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: p.accentText,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              if (_showOriginalSummary) ...[
+                                const SizedBox(height: 8),
+                                Container(
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color: p.surfaceMuted,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border.all(color: p.cardBorder),
+                                  ),
+                                  child: SelectableText(
+                                    summaryParts.originalPart!,
+                                    style: TextStyle(
+                                      fontSize: 12.6,
+                                      height: 1.68,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ],
                         ),
                       ),
                       const SizedBox(height: 20),
@@ -643,31 +726,31 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                   vertical: 11,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: RhodesPalette.accentCyan,
+                                  color: p.accent,
                                   borderRadius: BorderRadius.circular(999),
-                                  boxShadow: const [
+                                  boxShadow: [
                                     BoxShadow(
-                                      color: Color(0x3D18C8C4),
+                                      color: p.accent.withValues(alpha: 0.34),
                                       blurRadius: 16,
-                                      offset: Offset(0, 6),
+                                      offset: const Offset(0, 6),
                                     ),
                                   ],
                                 ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    const Icon(
+                                    Icon(
                                       Icons.play_arrow_rounded,
                                       size: 20,
-                                      color: Colors.white,
+                                      color: p.onAccent,
                                     ),
                                     const SizedBox(width: 6),
                                     Text(
                                       playButtonLabel,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 14,
                                         fontWeight: FontWeight.w700,
-                                        color: Colors.white,
+                                        color: p.onAccent,
                                       ),
                                     ),
                                   ],
@@ -686,14 +769,13 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                   vertical: 10,
                                 ),
                                 decoration: BoxDecoration(
-                                  color: Colors.white.withValues(alpha: 0.88),
+                                  color: p.surfaceElevated,
                                   borderRadius: BorderRadius.circular(999),
                                   border: Border.all(
-                                    color: RhodesPalette.accentCyan
-                                        .withValues(alpha: 0.38),
+                                    color: p.accent.withValues(alpha: 0.42),
                                   ),
                                 ),
-                                child: const Row(
+                                child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
                                     Text(
@@ -701,14 +783,14 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                       style: TextStyle(
                                         fontSize: 13,
                                         fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
+                                        color: p.accentText,
                                       ),
                                     ),
-                                    SizedBox(width: 4),
+                                    const SizedBox(width: 4),
                                     Icon(
                                       Icons.north_east_rounded,
                                       size: 14.5,
-                                      color: RhodesPalette.accentCyanDark,
+                                      color: p.accentText,
                                     ),
                                   ],
                                 ),
@@ -753,6 +835,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     required int resumeEp,
     required PlaybackMemoryEntry? memory,
   }) {
+    final p = AppThemePalette.of(context);
     const chunkSize = 30;
     final safeTotal = totalEps.clamp(1, 200);
     final chunkCount = (safeTotal / chunkSize).ceil();
@@ -767,14 +850,14 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
     return Container(
       padding: const EdgeInsets.all(20),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.93),
+        color: p.surface,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: const Color(0xFFE3E8EE)),
-        boxShadow: const [
+        border: Border.all(color: p.cardBorder),
+        boxShadow: [
           BoxShadow(
-            color: Color(0x0C1C242B),
+            color: p.shadowColor,
             blurRadius: 16,
-            offset: Offset(0, 4),
+            offset: const Offset(0, 4),
           ),
         ],
       ),
@@ -787,17 +870,17 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 width: 3.5,
                 height: 16,
                 decoration: BoxDecoration(
-                  color: RhodesPalette.accentCyan,
+                  color: p.accent,
                   borderRadius: BorderRadius.circular(4),
                 ),
               ),
               const SizedBox(width: 8),
-              const Text(
+              Text(
                 '选集',
                 style: TextStyle(
                   fontSize: 15,
                   fontWeight: FontWeight.w700,
-                  color: RhodesPalette.textMain,
+                  color: p.textPrimary,
                 ),
               ),
               const SizedBox(width: 10),
@@ -808,17 +891,17 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                     vertical: 3,
                   ),
                   decoration: BoxDecoration(
-                    color: RhodesPalette.accentCyan.withValues(alpha: 0.11),
+                    color: p.accent.withValues(alpha: 0.14),
                     borderRadius: BorderRadius.circular(999),
                   ),
                   child: Text(
                     hintLabel,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w600,
-                      color: RhodesPalette.accentCyanDark,
+                      color: p.accentText,
                     ),
                   ),
                 ),
@@ -841,9 +924,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                             vertical: 3.5,
                           ),
                           decoration: BoxDecoration(
-                            color: active
-                                ? RhodesPalette.accentCyan
-                                : const Color(0xFFF1F5F9),
+                            color: active ? p.accent : p.surfaceMuted,
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
@@ -851,9 +932,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                             style: RhodesPalette.mono(
                               fontSize: 11,
                               fontWeight: FontWeight.w700,
-                              color: active
-                                  ? Colors.white
-                                  : RhodesPalette.textSecondary,
+                              color: active ? p.onAccent : p.textSecondary,
                             ),
                           ),
                         ),
@@ -868,7 +947,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 style: RhodesPalette.mono(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: RhodesPalette.textMuted,
+                  color: p.textMuted,
                 ),
               ),
             ],
@@ -894,6 +973,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   }
 
   Widget _buildCollectionButton() {
+    final p = AppThemePalette.of(context);
     final currentStatus =
         widget.controller.getCollectionStatus(widget.item.work.id);
     final isCollected = currentStatus != null;
@@ -911,7 +991,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
         }
       },
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      color: const Color(0xF8FFFFFF),
+      color: p.surfaceElevated,
       itemBuilder: (_) => [
         PopupMenuItem(
           value: 'watching',
@@ -922,11 +1002,14 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 Icons.play_circle_outline_rounded,
                 size: 16,
                 color: currentStatus == CollectionStatus.watching
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
+                    ? p.accentText
+                    : p.textSecondary,
               ),
               const SizedBox(width: 8),
-              const Text('在看', style: TextStyle(fontSize: 12.5)),
+              Text(
+                '在看',
+                style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+              ),
             ],
           ),
         ),
@@ -939,11 +1022,14 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 Icons.bookmark_border_rounded,
                 size: 16,
                 color: currentStatus == CollectionStatus.wish
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
+                    ? p.accentText
+                    : p.textSecondary,
               ),
               const SizedBox(width: 8),
-              const Text('想看', style: TextStyle(fontSize: 12.5)),
+              Text(
+                '想看',
+                style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+              ),
             ],
           ),
         ),
@@ -956,11 +1042,14 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 Icons.check_circle_outline_rounded,
                 size: 16,
                 color: currentStatus == CollectionStatus.watched
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
+                    ? p.accentText
+                    : p.textSecondary,
               ),
               const SizedBox(width: 8),
-              const Text('看过', style: TextStyle(fontSize: 12.5)),
+              Text(
+                '看过',
+                style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+              ),
             ],
           ),
         ),
@@ -973,12 +1062,12 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 Icon(
                   Icons.star_outline_rounded,
                   size: 16,
-                  color: Color(0xFFDC2626),
+                  color: Color(0xFFEF4444),
                 ),
                 SizedBox(width: 8),
                 Text(
                   '取消收藏',
-                  style: TextStyle(fontSize: 12.5, color: Color(0xFFDC2626)),
+                  style: TextStyle(fontSize: 12.5, color: Color(0xFFEF4444)),
                 ),
               ],
             ),
@@ -989,13 +1078,11 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
         decoration: BoxDecoration(
           color: isCollected
-              ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.90),
+              ? p.accent.withValues(alpha: 0.16)
+              : p.surfaceElevated,
           borderRadius: BorderRadius.circular(999),
           border: Border.all(
-            color: isCollected
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
-                : const Color(0xFFD5E0EC),
+            color: isCollected ? p.accent.withValues(alpha: 0.55) : p.cardBorder,
           ),
         ),
         child: Row(
@@ -1004,9 +1091,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
             Icon(
               isCollected ? Icons.star_rounded : Icons.star_border_rounded,
               size: 16,
-              color: isCollected
-                  ? RhodesPalette.accentCyanDark
-                  : RhodesPalette.textSecondary,
+              color: isCollected ? p.accentText : p.textSecondary,
             ),
             const SizedBox(width: 5),
             Text(
@@ -1014,9 +1099,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
               style: TextStyle(
                 fontSize: 13,
                 fontWeight: FontWeight.w700,
-                color: isCollected
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textMain,
+                color: isCollected ? p.accentText : p.textPrimary,
               ),
             ),
           ],
@@ -1026,23 +1109,20 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   }
 
   Widget _metaChip(String text, {bool strong = false}) {
+    final p = AppThemePalette.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
       decoration: BoxDecoration(
-        color: strong
-            ? Colors.white.withValues(alpha: 0.88)
-            : Colors.white.withValues(alpha: 0.66),
+        color: strong ? p.surfaceElevated : p.surface,
         borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: strong ? const Color(0xFFD8E3EE) : const Color(0xFFE2E8F0),
-        ),
+        border: Border.all(color: p.cardBorder),
       ),
       child: Text(
         text,
         style: TextStyle(
           fontSize: 12,
           fontWeight: strong ? FontWeight.w700 : FontWeight.w600,
-          color: strong ? RhodesPalette.textMain : RhodesPalette.textSecondary,
+          color: strong ? p.textPrimary : p.textSecondary,
         ),
       ),
     );
@@ -1069,6 +1149,7 @@ class _DetailEpisodeButtonState extends State<_DetailEpisodeButton> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final active = widget.highlighted;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
@@ -1083,17 +1164,13 @@ class _DetailEpisodeButtonState extends State<_DetailEpisodeButton> {
           alignment: Alignment.center,
           decoration: BoxDecoration(
             color: active
-                ? RhodesPalette.accentCyan
-                : (_hovered
-                    ? RhodesPalette.accentCyan.withValues(alpha: 0.12)
-                    : const Color(0xFFF3F6FA)),
+                ? p.accent
+                : (_hovered ? p.accent.withValues(alpha: 0.14) : p.surfaceMuted),
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
               color: active
-                  ? RhodesPalette.accentCyan
-                  : (_hovered
-                      ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
-                      : const Color(0xFFE2E8F0)),
+                  ? p.accent
+                  : (_hovered ? p.accent.withValues(alpha: 0.55) : p.cardBorder),
             ),
           ),
           child: Text(
@@ -1102,10 +1179,8 @@ class _DetailEpisodeButtonState extends State<_DetailEpisodeButton> {
               fontSize: 12.5,
               fontWeight: FontWeight.w700,
               color: active
-                  ? Colors.white
-                  : (_hovered
-                      ? RhodesPalette.accentCyanDark
-                      : RhodesPalette.textSecondary),
+                  ? p.onAccent
+                  : (_hovered ? p.accentText : p.textSecondary),
             ),
           ),
         ),
@@ -1138,6 +1213,7 @@ class _DetailWinBtnState extends State<_DetailWinBtn> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Tooltip(
       message: widget.tooltip,
       child: MouseRegion(
@@ -1155,16 +1231,14 @@ class _DetailWinBtnState extends State<_DetailWinBtn> {
               color: _hovered
                   ? (widget.isClose
                       ? const Color(0xFFE11D48)
-                      : const Color(0x180F172A))
+                      : p.surfaceElevated)
                   : Colors.transparent,
               borderRadius: BorderRadius.circular(8),
             ),
             child: Icon(
               widget.icon,
               size: widget.iconSize,
-              color: _hovered && widget.isClose
-                  ? Colors.white
-                  : RhodesPalette.textSecondary,
+              color: _hovered && widget.isClose ? Colors.white : p.textSecondary,
             ),
           ),
         ),

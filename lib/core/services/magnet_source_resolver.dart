@@ -18,6 +18,7 @@ class TorrentSourceCandidate {
   final bool isTraditional;
   final int? episodeNumber;
   final String link; // magnet:?... 或 .torrent URL
+  final String torrentUrl; // V4.3: 保留上游 RSS 提供的 .torrent 种子直链，优先直传减少 DHT 冷启动等待
   final int sizeBytes;
   final String sourceSlotName;
   final int priorityScore;
@@ -42,6 +43,7 @@ class TorrentSourceCandidate {
     required this.isTraditional,
     required this.episodeNumber,
     required this.link,
+    this.torrentUrl = '',
     required this.sizeBytes,
     required this.sourceSlotName,
     required this.priorityScore,
@@ -55,6 +57,21 @@ class TorrentSourceCandidate {
     this.infoHash = '',
     this.matchedSources = const [],
   });
+
+  /// 是否具备有效 InfoHash 或可下载的 .torrent 链接
+  bool get hasValidTorrentRef {
+    if (infoHash.isNotEmpty || torrentUrl.isNotEmpty) return true;
+    final lower = link.toLowerCase();
+    return lower.contains('btih:') || lower.contains('.torrent');
+  }
+
+  /// V4.3 空壳 / 死种健康度标记（0 MB 且无种子直链、无有效 InfoHash 或 0 做种）
+  bool get isLowHealth {
+    if (!hasValidTorrentRef) return true;
+    if (seeders != null && seeders! <= 0) return true;
+    if (sizeBytes <= 0 && torrentUrl.isEmpty) return true;
+    return false;
+  }
 
   /// 合并后的索引源短徽章文本（如 "Nyaa · Mikan"）
   String get mergedSourcesLabel {
@@ -105,6 +122,7 @@ class TorrentSourceCandidate {
 
   TorrentSourceCandidate copyWith({
     String? link,
+    String? torrentUrl,
     int? sizeBytes,
     int? priorityScore,
     int? seeders,
@@ -128,6 +146,7 @@ class TorrentSourceCandidate {
         isTraditional: isTraditional,
         episodeNumber: episodeNumber,
         link: link ?? this.link,
+        torrentUrl: torrentUrl ?? this.torrentUrl,
         sizeBytes: sizeBytes ?? this.sizeBytes,
         sourceSlotName: sourceSlotName,
         priorityScore: priorityScore ?? this.priorityScore,
@@ -168,6 +187,8 @@ class TorrentSourceCandidate {
     }
     return '';
   }
+
+  bool get hasDirectTorrentUrl => torrentUrl.trim().isNotEmpty;
 
   String get formattedSize {
     if (sizeBytes <= 0) return '--';
@@ -216,6 +237,8 @@ class BtSourceGroupSummary {
     required this.sampleSubtitleTag,
     required this.representative,
   });
+
+  bool get isLowHealth => representative.isLowHealth;
 
   bool coversEpisode(int ep) =>
       hasUnrangedBatchPack ||
@@ -495,6 +518,20 @@ class MagnetSourceResolver {
           (_findElementTextByLocalName(item, 'infoHash') ?? '').trim();
 
       final fallbackLink = item.getElement('link')?.innerText.trim();
+      String torrentUrl = '';
+      if (link != null &&
+          (link.startsWith('http://') || link.startsWith('https://')) &&
+          (link.toLowerCase().contains('.torrent') ||
+              (enclosure?.getAttribute('type')?.toLowerCase().contains('bittorrent') ??
+                  false))) {
+        torrentUrl = link;
+      } else if (fallbackLink != null &&
+          (fallbackLink.startsWith('http://') ||
+              fallbackLink.startsWith('https://')) &&
+          fallbackLink.toLowerCase().contains('.torrent')) {
+        torrentUrl = fallbackLink;
+      }
+
       if (link == null || link.isEmpty) {
         if (infoHash.isNotEmpty) {
           link =
@@ -509,6 +546,7 @@ class MagnetSourceResolver {
         analyzeCandidate(
           title: rawTitle,
           link: link,
+          torrentUrl: torrentUrl,
           sizeBytes: sizeBytes,
           sourceSlotName: sourceSlotName,
           targetEpisode: targetEpisode,
@@ -675,6 +713,16 @@ class MagnetSourceResolver {
             : existing.priorityScore;
         final preferMagnet = normalizedItem.link.toLowerCase().startsWith('magnet:?') &&
             !existing.link.toLowerCase().startsWith('magnet:?');
+        // V4.3: 合并去重时同时保留 .torrent 种子直链（优先直传秒拿元数据）与 magnet 链接
+        final bestTorrentUrl = existing.torrentUrl.isNotEmpty
+            ? existing.torrentUrl
+            : (normalizedItem.torrentUrl.isNotEmpty
+                ? normalizedItem.torrentUrl
+                : (_looksLikeTorrentDownloadUrl(existing.link)
+                    ? existing.link
+                    : (_looksLikeTorrentDownloadUrl(normalizedItem.link)
+                        ? normalizedItem.link
+                        : '')));
 
         // 优先保留字段更全、做种更明确的主条目
         final base = (normalizedItem.priorityScore > existing.priorityScore ||
@@ -684,6 +732,7 @@ class MagnetSourceResolver {
 
         mergedByKey[key] = base.copyWith(
           link: preferMagnet ? normalizedItem.link : existing.link,
+          torrentUrl: bestTorrentUrl,
           sizeBytes: bestSize,
           priorityScore: bestScore,
           seeders: bestSeeders,
@@ -727,9 +776,16 @@ class MagnetSourceResolver {
     };
   }
 
+  static bool _looksLikeTorrentDownloadUrl(String raw) {
+    final lower = raw.trim().toLowerCase();
+    return (lower.startsWith('http://') || lower.startsWith('https://')) &&
+        lower.contains('.torrent');
+  }
+
   static TorrentSourceCandidate analyzeCandidate({
     required String title,
     required String link,
+    String torrentUrl = '',
     required int sizeBytes,
     required String sourceSlotName,
     int? targetEpisode,
@@ -855,6 +911,27 @@ class MagnetSourceResolver {
     }
 
     final canonicalHash = extractCanonicalInfoHash(link);
+    final resolvedTorrentUrl = torrentUrl.trim().isNotEmpty
+        ? torrentUrl.trim()
+        : (_looksLikeTorrentDownloadUrl(link) ? link.trim() : '');
+    final hasValidRef = canonicalHash.isNotEmpty ||
+        resolvedTorrentUrl.isNotEmpty ||
+        link.toLowerCase().contains('btih:');
+
+    // V4.3 空壳/死种严格降权沉底，绝不排在推荐前列误导点击
+    if (!hasValidRef) {
+      score -= 360;
+    }
+    if (seeders != null && seeders <= 0) {
+      score -= 180;
+    }
+    if (sizeBytes <= 0 && resolvedTorrentUrl.isEmpty) {
+      score -= 140;
+    }
+    if (resolvedTorrentUrl.isNotEmpty) {
+      score += 12; // 带 .torrent 种子直链可秒级导入元数据
+    }
+
     final shortSource = shortIndexSourceName(sourceSlotName);
 
     return TorrentSourceCandidate(
@@ -868,6 +945,7 @@ class MagnetSourceResolver {
       isTraditional: hasCht,
       episodeNumber: ep,
       link: link,
+      torrentUrl: resolvedTorrentUrl,
       sizeBytes: sizeBytes,
       sourceSlotName: sourceSlotName,
       priorityScore: score,
@@ -1109,6 +1187,14 @@ class MagnetSourceResolver {
     });
 
     summaries.sort((a, b) {
+      // V4.3: 全组均为无效空壳/死种的沉底排在最后
+      final aLowHealth = a.representative.isLowHealth &&
+          (a.maxSeeders != null && a.maxSeeders! <= 0);
+      final bLowHealth = b.representative.isLowHealth &&
+          (b.maxSeeders != null && b.maxSeeders! <= 0);
+      if (aLowHealth != bLowHealth) {
+        return aLowHealth ? 1 : -1;
+      }
       if (a.isPriorityFansub != b.isPriorityFansub) {
         return a.isPriorityFansub ? -1 : 1;
       }
@@ -1126,14 +1212,19 @@ class MagnetSourceResolver {
     return summaries;
   }
 
-  /// V4.1.1 智能自动锁定路线：
-  /// 在白名单顺位排序基础上，优先选择「明确包含当前目标集数且非 0 做种死种」的最高顺位组；
+  /// V4.1.1 / V4.3 智能自动锁定路线：
+  /// 在白名单顺位排序基础上，优先选择「明确包含当前目标集数且健康非空壳、非 0 做种」的最高顺位组；
   /// 当白名单第 1 名缺少目标集数或该集仅剩死种时，自动顺延选中下一名可用组（如 LoliHouse / 樱都），杜绝锁死在不可播组上。
   static BtSourceGroupSummary? pickRecommendedGroup(
     List<TorrentSourceCandidate> candidates, {
     required int targetEpisode,
+    Set<String> excludeSubGroups = const {},
   }) {
-    final groups = summarizeSourceGroups(candidates);
+    final excluded =
+        excludeSubGroups.map((s) => s.trim().toLowerCase()).toSet();
+    final groups = summarizeSourceGroups(candidates)
+        .where((g) => !excluded.contains(g.subGroup.trim().toLowerCase()))
+        .toList();
     if (groups.isEmpty) return null;
 
     List<TorrentSourceCandidate> matchingForGroup(String subGroup) {
@@ -1147,7 +1238,21 @@ class MagnetSourceResolver {
           .toList();
     }
 
-    // 第一优先级：包含目标集数 且 至少有一条非 0 做种（seeders > 0 或未报告做种数的 RSS 源）
+    // 第一优先级：包含目标集数 且 至少有一条健康非死种/非空壳（hasValidTorrentRef && (seeders == null || seeders > 0)）
+    for (final g in groups) {
+      final matches = matchingForGroup(g.subGroup);
+      if (matches.isNotEmpty &&
+          matches.any(
+            (c) =>
+                c.hasValidTorrentRef &&
+                (c.seeders == null || c.seeders! > 0) &&
+                (c.sizeBytes > 0 || c.torrentUrl.isNotEmpty),
+          )) {
+        return g;
+      }
+    }
+
+    // 第二优先级：包含目标集数且非 0 做种
     for (final g in groups) {
       final matches = matchingForGroup(g.subGroup);
       if (matches.isNotEmpty &&
@@ -1156,7 +1261,7 @@ class MagnetSourceResolver {
       }
     }
 
-    // 第二优先级：包含目标集数（即使显示 0 做种，仍可依赖 DHT/Tracker 尝试连接）
+    // 第三优先级：包含目标集数（即使显示 0 做种，仍可依赖 DHT/Tracker 尝试连接）
     for (final g in groups) {
       if (matchingForGroup(g.subGroup).isNotEmpty) {
         return g;

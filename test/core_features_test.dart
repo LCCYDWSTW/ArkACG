@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:anime_client/app/app_controller.dart';
+import 'package:anime_client/app/rhodes_theme.dart';
 import 'package:anime_client/core/cache/temp_cache_manager.dart';
 import 'package:anime_client/core/database/app_database.dart';
 import 'package:anime_client/core/kazumi/kazumi_engine.dart';
@@ -2614,6 +2615,234 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         onlyJapanese: false,
       );
       expect((allRegionMovies['filter'] as Map)['meta_tags'], ['剧场版']);
+    });
+  });
+
+  group('V4.3 BT Speed/Stability Overhaul & Global AppThemePalette System', () {
+    test('forces 127.0.0.1 / localhost / ::1 DIRECT proxy bypass even under custom proxy mode', () async {
+      expect(ProxyHttpClient.isLoopbackUri(Uri.parse('http://127.0.0.1:8090/stream')), isTrue);
+      expect(ProxyHttpClient.isLoopbackUri(Uri.parse('http://localhost:8090/torrents')), isTrue);
+      expect(ProxyHttpClient.isLoopbackUri(Uri.parse('http://[::1]:8090/echo')), isTrue);
+      expect(ProxyHttpClient.isLoopbackUri(Uri.parse('https://api.bgm.tv/v0/subjects')), isFalse);
+
+      expect(ProxyHttpClient.isLoopbackUrlString('http://127.0.0.1:18090/stream/ep01.mkv'), isTrue);
+      expect(ProxyHttpClient.isLoopbackUrlString('https://mikanime.tv/RSS'), isFalse);
+
+      final prevConfig = ProxyHttpClient.activeConfig;
+      try {
+        await ProxyHttpClient.applyConfig(
+          const NetworkProxyConfig(
+            mode: 'custom',
+            customProxyUrl: 'http://127.0.0.1:7890',
+          ),
+        );
+        expect(
+          ProxyHttpClient.resolveProxyDirectiveForUri(
+            Uri.parse('http://127.0.0.1:8090/stream/test.mkv'),
+          ),
+          'DIRECT',
+        );
+        expect(
+          ProxyHttpClient.resolveProxyDirectiveForUri(
+            Uri.parse('http://localhost:8090/settings'),
+          ),
+          'DIRECT',
+        );
+        expect(
+          ProxyHttpClient.resolveProxyDirectiveForUri(
+            Uri.parse('https://api.bgm.tv/v0/subjects'),
+          ),
+          contains('PROXY 127.0.0.1:7890'),
+        );
+      } finally {
+        await ProxyHttpClient.applyConfig(prevConfig);
+      }
+    });
+
+    test('injects deduplicated active public trackers & builds high-memory desktop TorrServer settings', () {
+      const bareMagnet =
+          'magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567'
+          '&tr=http%3A%2F%2Fopen.acgtracker.com%3A1096%2Fannounce';
+      final enriched = TorrServerManager.enrichMagnetWithTrackers(bareMagnet);
+      expect(enriched, contains('tracker.opentrackr.org'));
+      expect(enriched, contains('open.acgtracker.com'));
+      // 不应重复注入已存在的 acgtracker
+      final acgMatches =
+          RegExp(r'open\.acgtracker\.com').allMatches(enriched).length;
+      expect(acgMatches, 1);
+
+      final desktopCfg = TorrServerManager.buildDesktopOptimalSettings(
+        cacheLimitGb: 4.0,
+      );
+      expect(desktopCfg['UseDisk'], isFalse);
+      expect((desktopCfg['CacheSize'] as int), greaterThanOrEqualTo(96 * 1024 * 1024));
+      expect(desktopCfg['ReaderReadAHead'], 95);
+      expect(desktopCfg['PreloadCache'], 40);
+      expect((desktopCfg['ConnectionsLimit'] as int), greaterThanOrEqualTo(100));
+      expect(desktopCfg['ForceEncrypt'], isFalse);
+    });
+
+    test('filters <50MB junk/NCOP/PV files in file_stats and locks exact episode file_id in batch pack', () {
+      final rawStats = <Map<String, dynamic>>[
+        {'id': 1, 'path': 'Fonts/fonts.zip', 'length': 42 * 1024 * 1024},
+        {'id': 2, 'path': 'Extras/[VCB-Studio] Anime [NCOP][1080p].mkv', 'length': 85 * 1024 * 1024},
+        {'id': 3, 'path': 'Extras/[VCB-Studio] Anime [PV01][1080p].mp4', 'length': 35 * 1024 * 1024},
+        {'id': 4, 'path': '[VCB-Studio] Anime [01][Ma10p_1080p].mkv', 'length': 620 * 1024 * 1024},
+        {'id': 5, 'path': '[VCB-Studio] Anime [02][Ma10p_1080p].mkv', 'length': 640 * 1024 * 1024},
+        {'id': 6, 'path': '[VCB-Studio] Anime [03][Ma10p_1080p].mkv', 'length': 610 * 1024 * 1024},
+      ];
+
+      final videos = TorrServerManager.extractVideoFiles(rawStats);
+      // 应自动剔除 <50MB 的 zip/PV 以及 NCOP 特典
+      expect(videos.map((v) => v.id).toList(), [4, 5, 6]);
+
+      final ep2 = TorrServerManager.selectBestMainVideoFile(
+        rawStats,
+        targetEpisode: 2,
+      );
+      expect(ep2, isNotNull);
+      expect(ep2!.id, 5);
+      expect(ep2.fileName, contains('[02]'));
+
+      final ep3 = TorrServerManager.selectBestMainVideoFile(
+        rawStats,
+        targetEpisode: 3,
+      );
+      expect(ep3, isNotNull);
+      expect(ep3!.id, 6);
+    });
+
+    test('preserves .torrent direct URL on InfoHash merge, demotes empty-shell sources & supports fallback exclusion', () {
+      const hashA = '1111222233334444555566667777888899990000';
+      const hashDead = 'aaaa111122223333444455556666777788889999';
+
+      final nyaaItem = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 葬送的芙莉莲 - 01 [WebRip 1080p HEVC-10bit][简繁内封字幕]',
+        link: 'magnet:?xt=urn:btih:$hashA',
+        sizeBytes: 580 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 45,
+      );
+      final mikanItem = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 葬送的芙莉莲 - 01 [WebRip 1080p HEVC-10bit][简繁内封字幕]',
+        link: 'https://mikanime.tv/Download/20260101/$hashA.torrent',
+        torrentUrl: 'https://mikanime.tv/Download/20260101/$hashA.torrent',
+        sizeBytes: 580 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 12,
+      );
+      final deadShell = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 葬送的芙莉莲 - 01 [BDRip 1080p][简中]',
+        link: 'magnet:?xt=urn:btih:$hashDead',
+        sizeBytes: 0, // 0 MB 空壳 + 0 做种
+        sourceSlotName: 'DMHY',
+        seeders: 0,
+      );
+      final healthyBackup = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 葬送的芙莉莲 - 01 [1080p][简日双语]',
+        link: 'magnet:?xt=urn:btih:bbbb111122223333444455556666777788889999',
+        sizeBytes: 620 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 68,
+      );
+
+      final merged = MagnetSourceResolver.mergeDuplicateCandidates([
+        nyaaItem,
+        mikanItem,
+        deadShell,
+        healthyBackup,
+      ]);
+      // hashA 合并后应同时保留更高做种数(45)以及 Mikan 的 .torrent 直链
+      final mergedLoli = merged.firstWhere((c) => c.infoHash == hashA);
+      expect(mergedLoli.seeders, 45);
+      expect(mergedLoli.hasDirectTorrentUrl, isTrue);
+      expect(mergedLoli.torrentUrl, contains('.torrent'));
+
+      // 空壳 0MB/0种 必须被标记为低健康度并降权沉底
+      expect(deadShell.isLowHealth, isTrue);
+      final groups = MagnetSourceResolver.summarizeSourceGroups(merged);
+      expect(groups.last.subGroup, 'VCB-Studio');
+      expect(groups.last.isLowHealth, isTrue);
+
+      // 排除失败字幕组后自动选出下一个可用健康字幕组
+      final firstPick = MagnetSourceResolver.pickRecommendedGroup(
+        merged,
+        targetEpisode: 1,
+      );
+      expect(firstPick, isNotNull);
+      final nextPick = MagnetSourceResolver.pickRecommendedGroup(
+        merged,
+        targetEpisode: 1,
+        excludeSubGroups: {firstPick!.subGroup.toLowerCase()},
+      );
+      expect(nextPick, isNotNull);
+      expect(nextPick!.subGroup, isNot(firstPick.subGroup));
+      expect(nextPick.isLowHealth, isFalse);
+    });
+
+    test('AppThemePalette resolves light/dark/hybrid modes, custom HEX, auto high-contrast & persists theme.json', () async {
+      // 1. 8 套精选预设
+      expect(kThemePresetColors.length, 8);
+      expect(AppThemeConfig.formatHexColor(kThemePresetColors.first.color), '#18C8C4');
+
+      // 2. HEX 解析与格式化
+      expect(AppThemeConfig.parseHexColor('#F472B6'), const Color(0xFFF472B6));
+      expect(AppThemeConfig.parseHexColor('38bdf8'), const Color(0xFF38BDF8));
+      expect(AppThemeConfig.parseHexColor('not-a-hex'), isNull);
+
+      // 3. 3 种基底模式解析（含昼夜剧场 hybrid：外部浅色、播放页暗夜）
+      const lightCfg = AppThemeConfig(
+        baseMode: AppThemeBaseMode.light,
+        accentColorValue: 0xFF18C8C4,
+      );
+      const darkCfg = AppThemeConfig(
+        baseMode: AppThemeBaseMode.dark,
+        accentColorValue: 0xFFF472B6,
+      );
+      const hybridCfg = AppThemeConfig(
+        baseMode: AppThemeBaseMode.hybrid,
+        accentColorValue: 0xFF38BDF8,
+      );
+
+      expect(AppThemePalette.fromConfig(lightCfg, isPlayerPage: false).isDark, isFalse);
+      expect(AppThemePalette.fromConfig(lightCfg, isPlayerPage: true).isDark, isFalse);
+
+      expect(AppThemePalette.fromConfig(darkCfg, isPlayerPage: false).isDark, isTrue);
+      expect(AppThemePalette.fromConfig(darkCfg, isPlayerPage: true).isDark, isTrue);
+
+      expect(AppThemePalette.fromConfig(hybridCfg, isPlayerPage: false).isDark, isFalse);
+      expect(AppThemePalette.fromConfig(hybridCfg, isPlayerPage: true).isDark, isTrue);
+
+      // 4. 强调色自动对比度保护：亮黄用深字，深紫用白字
+      expect(
+        AppThemePalette.computeOnAccent(const Color(0xFFFACC15)),
+        const Color(0xFF0F172A),
+      );
+      expect(
+        AppThemePalette.computeOnAccent(const Color(0xFF6D28D9)),
+        Colors.white,
+      );
+
+      // 5. UserDataStore theme.json 持久化往返
+      final dir = await Directory.systemTemp.createTemp('arkacg_v43_theme_');
+      try {
+        final store = await UserDataStore.open(customRootDir: dir);
+        expect(store.themeConfig.baseMode, AppThemeBaseMode.light);
+
+        await store.saveThemeConfig(
+          const AppThemeConfig(
+            baseMode: AppThemeBaseMode.hybrid,
+            accentColorValue: 0xFF8B5CF6,
+          ),
+        );
+
+        final reloaded = await UserDataStore.open(customRootDir: dir);
+        expect(reloaded.themeConfig.baseMode, AppThemeBaseMode.hybrid);
+        expect(reloaded.themeConfig.accentColorValue, 0xFF8B5CF6);
+        expect(File(p.join(dir.path, 'theme.json')).existsSync(), isTrue);
+      } finally {
+        if (dir.existsSync()) await dir.delete(recursive: true);
+      }
     });
   });
 }

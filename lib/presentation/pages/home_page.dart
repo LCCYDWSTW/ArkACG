@@ -71,6 +71,7 @@ class _HeroSectionState extends State<HeroSection> {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     final viewportH = MediaQuery.sizeOf(context).height;
     final heroContentHeight = (viewportH * 0.72).clamp(520.0, 760.0);
     final totalHeroHeight = heroContentHeight + widget.topInset;
@@ -80,24 +81,24 @@ class _HeroSectionState extends State<HeroSection> {
       return Container(
         height: totalHeroHeight,
         padding: EdgeInsets.only(top: widget.topInset),
-        color: const Color(0xB8FFFFFF),
+        color: p.surface,
         alignment: Alignment.center,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
             if (widget.isLoading)
-              const CircularProgressIndicator(color: RhodesPalette.accentCyan)
+              CircularProgressIndicator(color: p.accent)
             else
-              const Icon(
+              Icon(
                 Icons.cloud_off_rounded,
-                color: RhodesPalette.accentCyan,
+                color: p.accent,
                 size: 40,
               ),
             const SizedBox(height: 14),
             Text(
               widget.sourceStatus,
-              style: const TextStyle(
-                color: RhodesPalette.textMuted,
+              style: TextStyle(
+                color: p.textMuted,
                 fontSize: 14,
               ),
             ),
@@ -105,8 +106,8 @@ class _HeroSectionState extends State<HeroSection> {
               const SizedBox(height: 14),
               ElevatedButton.icon(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: RhodesPalette.accentCyan,
-                  foregroundColor: Colors.white,
+                  backgroundColor: p.accent,
+                  foregroundColor: p.onAccent,
                   shape: const StadiumBorder(),
                 ),
                 onPressed: widget.onRefreshCatalog,
@@ -163,7 +164,7 @@ class _HeroSectionState extends State<HeroSection> {
                   ),
                 ),
               ),
-              // 从左到右平滑可读性保护遮罩
+              // 从左到右平滑可读性保护遮罩（随浅昼 / 暗夜主题自动切换底色）
               Positioned.fill(
                 child: IgnorePointer(
                   child: DecoratedBox(
@@ -172,9 +173,9 @@ class _HeroSectionState extends State<HeroSection> {
                         begin: Alignment.centerLeft,
                         end: Alignment.centerRight,
                         colors: [
-                          Color.fromRGBO(242, 245, 248, leftVeilAlpha),
-                          Color.fromRGBO(242, 245, 248, midVeilAlpha),
-                          Color.fromRGBO(242, 245, 248, rightVeilAlpha),
+                          p.heroMaskColor.withValues(alpha: leftVeilAlpha),
+                          p.heroMaskColor.withValues(alpha: midVeilAlpha),
+                          p.heroMaskColor.withValues(alpha: rightVeilAlpha),
                         ],
                         stops: const [0.0, 0.52, 1.0],
                       ),
@@ -195,15 +196,15 @@ class _HeroSectionState extends State<HeroSection> {
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                         colors: [
-                          const Color(0xFFF2F5F8).withValues(alpha: 0.44),
-                          const Color(0xFFF2F5F8).withValues(alpha: 0.0),
+                          p.heroMaskColor.withValues(alpha: 0.44),
+                          p.heroMaskColor.withValues(alpha: 0.0),
                         ],
                       ),
                     ),
                   ),
                 ),
               ),
-              // 底部平滑融入下方 #E6EAEE 画布与更新表区域
+              // 底部平滑融入下方画布与更新表区域
               Positioned(
                 left: 0,
                 right: 0,
@@ -216,9 +217,9 @@ class _HeroSectionState extends State<HeroSection> {
                         begin: Alignment.topCenter,
                         end: Alignment.bottomCenter,
                         colors: [
-                          RhodesPalette.bgCanvas.withValues(alpha: 0.0),
-                          RhodesPalette.bgCanvas.withValues(alpha: 0.56),
-                          RhodesPalette.bgCanvas,
+                          p.canvasBg.withValues(alpha: 0.0),
+                          p.canvasBg.withValues(alpha: 0.56),
+                          p.canvasBg,
                         ],
                         stops: const [0.0, 0.62, 1.0],
                       ),
@@ -234,9 +235,9 @@ class _HeroSectionState extends State<HeroSection> {
                       begin: Alignment.topCenter,
                       end: Alignment.bottomCenter,
                       colors: [
-                        const Color(0xC8FFFFFF),
-                        RhodesPalette.bgCanvas.withValues(alpha: 0.65),
-                        RhodesPalette.bgCanvas,
+                        p.surface,
+                        p.canvasBg.withValues(alpha: 0.65),
+                        p.canvasBg,
                       ],
                     ),
                   ),
@@ -332,6 +333,7 @@ class _HeroSectionState extends State<HeroSection> {
     required double titleFontSize,
     required bool isWide,
   }) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       onEnter: (_) => setState(() => _titleHovered = true),
@@ -352,14 +354,14 @@ class _HeroSectionState extends State<HeroSection> {
                   fontFamily: RhodesPalette.sansFont,
                   fontSize: titleFontSize,
                   fontWeight: FontWeight.w800,
-                  color: _titleHovered
-                      ? RhodesPalette.accentCyanDark
-                      : const Color(0xFF131A22),
+                  color: _titleHovered ? p.accentText : p.textPrimary,
                   letterSpacing: -0.7,
                   height: 1.15,
-                  shadows: const [
+                  shadows: [
                     Shadow(
-                      color: Color(0x70FFFFFF),
+                      color: p.isDark
+                          ? const Color(0x70000000)
+                          : const Color(0x70FFFFFF),
                       blurRadius: 14,
                     ),
                   ],
@@ -386,18 +388,16 @@ class _HeroSectionState extends State<HeroSection> {
                       vertical: 4.5,
                     ),
                     decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.82),
+                      color: p.surfaceElevated,
                       borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.96),
-                      ),
+                      border: Border.all(color: p.cardBorder),
                     ),
                     child: Text(
                       g,
-                      style: const TextStyle(
+                      style: TextStyle(
                         fontSize: 12.5,
                         fontWeight: FontWeight.w600,
-                        color: RhodesPalette.textSecondary,
+                        color: p.textSecondary,
                       ),
                     ),
                   ),
@@ -408,10 +408,10 @@ class _HeroSectionState extends State<HeroSection> {
                     vertical: 4.5,
                   ),
                   decoration: BoxDecoration(
-                    color: RhodesPalette.accentCyan.withValues(alpha: 0.14),
+                    color: p.accent.withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(999),
                     border: Border.all(
-                      color: RhodesPalette.accentCyan.withValues(alpha: 0.36),
+                      color: p.accent.withValues(alpha: 0.38),
                     ),
                   ),
                   child: Text(
@@ -419,16 +419,16 @@ class _HeroSectionState extends State<HeroSection> {
                     style: RhodesPalette.mono(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: RhodesPalette.accentCyanDark,
+                      color: p.accentText,
                     ),
                   ),
                 ),
                 Text(
                   '${work.year}年 · 全${work.totalEpisodes}集 · ${current.primaryEdition}',
-                  style: const TextStyle(
+                  style: TextStyle(
                     fontSize: 13.5,
                     fontWeight: FontWeight.w600,
-                    color: RhodesPalette.textSecondary,
+                    color: p.textSecondary,
                   ),
                 ),
               ],
@@ -442,9 +442,9 @@ class _HeroSectionState extends State<HeroSection> {
                 work.description,
                 maxLines: isWide ? 4 : 3,
                 overflow: TextOverflow.ellipsis,
-                style: const TextStyle(
+                style: TextStyle(
                   fontSize: 15,
-                  color: Color(0xFF2D3B4B),
+                  color: p.textSecondary,
                   height: 1.7,
                   fontWeight: FontWeight.w400,
                 ),
@@ -483,7 +483,7 @@ class _HeroSectionState extends State<HeroSection> {
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(20),
                 border: Border.all(
-                  color: Colors.white.withValues(alpha: 0.85),
+                  color: AppThemePalette.of(context).glassBorder,
                   width: 1.5,
                 ),
                 boxShadow: [
@@ -555,7 +555,8 @@ class _HeroSectionState extends State<HeroSection> {
                             width: 58,
                             height: 58,
                             decoration: BoxDecoration(
-                              color: RhodesPalette.accentCyan
+                              color: AppThemePalette.of(context)
+                                  .accent
                                   .withValues(alpha: 0.94),
                               shape: BoxShape.circle,
                               boxShadow: const [
@@ -566,9 +567,9 @@ class _HeroSectionState extends State<HeroSection> {
                                 ),
                               ],
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.play_arrow_rounded,
-                              color: Colors.white,
+                              color: AppThemePalette.of(context).onAccent,
                               size: 34,
                             ),
                           ),
@@ -698,10 +699,16 @@ class _PosterNavArrowState extends State<_PosterNavArrow> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: _hover
-                  ? RhodesPalette.accentCyan
+                  ? AppThemePalette.of(context).accent
                   : const Color(0x801C242B),
             ),
-            child: Icon(widget.icon, color: Colors.white, size: 22),
+            child: Icon(
+              widget.icon,
+              color: _hover
+                  ? AppThemePalette.of(context).onAccent
+                  : Colors.white,
+              size: 22,
+            ),
           ),
         ),
       ),

@@ -84,40 +84,76 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     super.dispose();
   }
 
+  void _syncWindowBackground(AppThemeConfig config) {
+    if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return;
+    try {
+      final win = WindowManager.instance.getCurrent();
+      if (win != null) {
+        final p = AppThemePalette.fromConfig(config);
+        win.backgroundColor = p.canvasBg.toNative();
+      }
+    } catch (_) {}
+  }
+
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'ArkACG',
-      debugShowCheckedModeBanner: false,
-      theme: RhodesPalette.buildLightTheme(),
-      builder: (_, child) => HiddenWebViewOverlayHost(
-        child: child ?? const SizedBox.shrink(),
-      ),
-      home: _error != null
-          ? Scaffold(
-              backgroundColor: RhodesPalette.bgCanvas,
-              body: Center(
-                child: Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Text(
-                    '初始化失败：$_error',
-                    style: const TextStyle(color: RhodesPalette.textMain),
+    final ctrl = _controller;
+    if (ctrl == null) {
+      return MaterialApp(
+        title: 'ArkACG',
+        debugShowCheckedModeBanner: false,
+        theme: RhodesPalette.buildLightTheme(),
+        builder: (_, child) => HiddenWebViewOverlayHost(
+          child: child ?? const SizedBox.shrink(),
+        ),
+        home: _error != null
+            ? Scaffold(
+                backgroundColor: RhodesPalette.bgCanvas,
+                body: Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(32),
+                    child: Text(
+                      '初始化失败：$_error',
+                      style: const TextStyle(color: RhodesPalette.textMain),
+                    ),
                   ),
                 ),
-              ),
-            )
-          : AnimatedSwitcher(
-              duration: const Duration(milliseconds: 260),
-              child: _controller == null
-                  ? Scaffold(
-                      key: const ValueKey('splash'),
-                      backgroundColor: RhodesPalette.bgCanvas,
-                      body: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Container(
-                              width: 68,
+              )
+            : _buildSplashScreen(),
+      );
+    }
+
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, _) {
+        final themeCfg = ctrl.themeConfig;
+        _syncWindowBackground(themeCfg);
+        return MaterialApp(
+          title: 'ArkACG',
+          debugShowCheckedModeBanner: false,
+          theme: RhodesPalette.buildTheme(themeCfg),
+          builder: (_, child) => HiddenWebViewOverlayHost(
+            child: child ?? const SizedBox.shrink(),
+          ),
+          home: MainShell(
+            key: const ValueKey('shell'),
+            controller: ctrl,
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildSplashScreen() {
+    return Scaffold(
+      key: const ValueKey('splash'),
+      backgroundColor: RhodesPalette.bgCanvas,
+      body: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 68,
                               height: 68,
                               decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(18),
@@ -159,15 +195,9 @@ class _BootstrapAppState extends State<_BootstrapApp> {
                                 color: RhodesPalette.textMuted,
                               ),
                             ),
-                          ],
-                        ),
-                      ),
-                    )
-                  : MainShell(
-                      key: const ValueKey('shell'),
-                      controller: _controller!,
-                    ),
-            ),
+          ],
+        ),
+      ),
     );
   }
 }

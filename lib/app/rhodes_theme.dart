@@ -2,7 +2,404 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
-/// 《明日方舟》罗德岛动态频道美学规范 — 1:1 对齐新版样板（EPOCUE 画廊 + 统一毛玻璃架构）
+/// V4.3 全站明暗基调枚举
+enum AppThemeBaseMode {
+  light('light', '罗德岛浅昼', '全站清爽冷浅灰毛玻璃'),
+  dark('dark', '影院暗夜', '全站深邃暗蓝灰战术观影风'),
+  hybrid('hybrid', '昼夜剧场', '浏览浅色通透 · 进播放页切暗夜');
+
+  const AppThemeBaseMode(this.key, this.label, this.subtitle);
+  final String key;
+  final String label;
+  final String subtitle;
+
+  static AppThemeBaseMode fromKey(String? raw) {
+    return switch (raw?.trim().toLowerCase()) {
+      'dark' => AppThemeBaseMode.dark,
+      'hybrid' => AppThemeBaseMode.hybrid,
+      _ => AppThemeBaseMode.light,
+    };
+  }
+}
+
+/// 预设主题强调色条目
+class ThemePresetColor {
+  const ThemePresetColor({
+    required this.name,
+    required this.hex,
+    required this.color,
+  });
+
+  final String name;
+  final String hex;
+  final Color color;
+}
+
+/// V4.3 内置 8 组高质感预设强调色
+const List<ThemePresetColor> kThemePresetColors = [
+  ThemePresetColor(name: '罗德岛青', hex: '#18C8C4', color: Color(0xFF18C8C4)),
+  ThemePresetColor(name: '芙莉莲冰蓝', hex: '#38BDF8', color: Color(0xFF38BDF8)),
+  ThemePresetColor(name: '星野樱粉', hex: '#F472B6', color: Color(0xFFF472B6)),
+  ThemePresetColor(name: '极光翠绿', hex: '#10B981', color: Color(0xFF10B981)),
+  ThemePresetColor(name: '辉夜绯红', hex: '#F43F5E', color: Color(0xFFF43F5E)),
+  ThemePresetColor(name: '流金琥珀', hex: '#F59E0B', color: Color(0xFFF59E0B)),
+  ThemePresetColor(name: '幻影紫罗兰', hex: '#8B5CF6', color: Color(0xFF8B5CF6)),
+  ThemePresetColor(name: '战术钛灰', hex: '#64748B', color: Color(0xFF64748B)),
+];
+
+/// V4.3 持久化主题配置（保存于 `user_data/theme.json`）
+class AppThemeConfig {
+  const AppThemeConfig({
+    this.baseMode = AppThemeBaseMode.light,
+    this.accentColorValue = defaultAccentValue,
+  });
+
+  static const int defaultAccentValue = 0xFF18C8C4;
+  static const AppThemeConfig defaultConfig = AppThemeConfig();
+
+  final AppThemeBaseMode baseMode;
+  final int accentColorValue;
+
+  Color get accentColor => Color(accentColorValue | 0xFF000000);
+  String get accentHex => formatHexColor(accentColor);
+
+  bool get isDefault =>
+      baseMode == AppThemeBaseMode.light &&
+      (accentColorValue | 0xFF000000) == defaultAccentValue;
+
+  bool isDarkFor({bool isPlayerPage = false}) {
+    return switch (baseMode) {
+      AppThemeBaseMode.dark => true,
+      AppThemeBaseMode.hybrid => isPlayerPage,
+      AppThemeBaseMode.light => false,
+    };
+  }
+
+  AppThemeConfig copyWith({
+    AppThemeBaseMode? baseMode,
+    int? accentColorValue,
+  }) =>
+      AppThemeConfig(
+        baseMode: baseMode ?? this.baseMode,
+        accentColorValue:
+            (accentColorValue ?? this.accentColorValue) | 0xFF000000,
+      );
+
+  /// 解析 `#RRGGBB` / `RRGGBB` / `0xFFRRGGBB` 十六进制色值；非法输入返回 null
+  static Color? parseHexColor(String raw) {
+    var s = raw.trim().toUpperCase();
+    if (s.startsWith('#')) {
+      s = s.substring(1);
+    } else if (s.startsWith('0X')) {
+      s = s.substring(2);
+    }
+    if (s.length == 6 && RegExp(r'^[0-9A-F]{6}$').hasMatch(s)) {
+      final rgb = int.tryParse(s, radix: 16);
+      if (rgb != null) return Color(0xFF000000 | rgb);
+    }
+    if (s.length == 8 && RegExp(r'^[0-9A-F]{8}$').hasMatch(s)) {
+      final argb = int.tryParse(s, radix: 16);
+      if (argb != null) return Color(0xFF000000 | (argb & 0x00FFFFFF));
+    }
+    return null;
+  }
+
+  /// 格式化为标准 `#RRGGBB` 大写字符串
+  static String formatHexColor(Color color) {
+    final r = (color.r * 255.0).round().clamp(0, 255);
+    final g = (color.g * 255.0).round().clamp(0, 255);
+    final b = (color.b * 255.0).round().clamp(0, 255);
+    return '#${r.toRadixString(16).padLeft(2, '0')}'
+            '${g.toRadixString(16).padLeft(2, '0')}'
+            '${b.toRadixString(16).padLeft(2, '0')}'
+        .toUpperCase();
+  }
+
+  Map<String, dynamic> toJson() => {
+        'baseMode': baseMode.key,
+        'accentHex': accentHex,
+        'accentColorValue': accentColorValue | 0xFF000000,
+      };
+
+  factory AppThemeConfig.fromJson(Map<String, dynamic> json) {
+    final mode = AppThemeBaseMode.fromKey(json['baseMode'] as String?);
+    Color? parsed;
+    final hexRaw = json['accentHex'] as String?;
+    if (hexRaw != null && hexRaw.trim().isNotEmpty) {
+      parsed = parseHexColor(hexRaw);
+    }
+    final intVal = parsed?.toARGB32() ??
+        ((json['accentColorValue'] as num?)?.toInt() ?? defaultAccentValue) |
+            0xFF000000;
+    return AppThemeConfig(
+      baseMode: mode,
+      accentColorValue: intVal,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is AppThemeConfig &&
+          baseMode == other.baseMode &&
+          (accentColorValue | 0xFF000000) ==
+              (other.accentColorValue | 0xFF000000);
+
+  @override
+  int get hashCode => Object.hash(baseMode, accentColorValue | 0xFF000000);
+}
+
+/// V4.3 全站统一主题 Token（ThemeExtension）：统一收口浅昼 / 暗夜 / 自定义强调色与高对比度前景色
+class AppThemePalette extends ThemeExtension<AppThemePalette> {
+  const AppThemePalette({
+    required this.isDark,
+    required this.canvasBg,
+    required this.canvasStart,
+    required this.canvasEnd,
+    required this.surface,
+    required this.surfaceElevated,
+    required this.surfaceMuted,
+    required this.navGlass,
+    required this.navGlassOverHero,
+    required this.glassBorder,
+    required this.cardBorder,
+    required this.hairline,
+    required this.textPrimary,
+    required this.textSecondary,
+    required this.textMuted,
+    required this.textPlaceholder,
+    required this.accent,
+    required this.accentHover,
+    required this.accentText,
+    required this.onAccent,
+    required this.heroMaskColor,
+    required this.shadowColor,
+    required this.wireframeColor,
+  });
+
+  final bool isDark;
+  final Color canvasBg;
+  final Color canvasStart;
+  final Color canvasEnd;
+  final Color surface;
+  final Color surfaceElevated;
+  final Color surfaceMuted;
+  final Color navGlass;
+  final Color navGlassOverHero;
+  final Color glassBorder;
+  final Color cardBorder;
+  final Color hairline;
+  final Color textPrimary;
+  final Color textSecondary;
+  final Color textMuted;
+  final Color textPlaceholder;
+  final Color accent;
+  final Color accentHover;
+  final Color accentText;
+  final Color onAccent;
+  final Color heroMaskColor;
+  final Color shadowColor;
+  final Color wireframeColor;
+
+  /// 语义化便捷别名（统一各页面卡片/顶栏/细描边/柔和强调底色）
+  Color get glassTopBar => navGlass;
+  Color get glassCard => surface;
+  Color get glassPill => surface;
+  Color get surfaceSubtle => surfaceMuted;
+  Color get borderSubtle => cardBorder;
+  Color get divider => hairline;
+  Color get accentSoft => accent.withValues(alpha: isDark ? 0.16 : 0.13);
+
+  /// 计算实心强调色底上的高对比度前景色（确保亮琥珀/浅粉/冰蓝等色上文字始终清晰可读）
+  static Color computeOnAccent(Color accent) {
+    return accent.computeLuminance() > 0.52
+        ? const Color(0xFF0F172A)
+        : Colors.white;
+  }
+
+  /// 计算用于浅/暗卡片表面文本的高可读强调色变体
+  static Color computeAccentText(Color accent, {required bool isDark}) {
+    final hsl = HSLColor.fromColor(accent);
+    if (isDark) {
+      final boostedL = hsl.lightness < 0.58 ? 0.64 : hsl.lightness;
+      return hsl.withLightness(boostedL.clamp(0.55, 0.80)).toColor();
+    } else {
+      final deepenedL = hsl.lightness > 0.42 ? 0.36 : hsl.lightness;
+      return hsl.withLightness(deepenedL.clamp(0.24, 0.42)).toColor();
+    }
+  }
+
+  static Color _computeHover(Color accent, {required bool isDark}) {
+    final hsl = HSLColor.fromColor(accent);
+    final delta = isDark ? 0.06 : -0.06;
+    return hsl
+        .withLightness((hsl.lightness + delta).clamp(0.18, 0.84))
+        .toColor();
+  }
+
+  factory AppThemePalette.light({
+    Color accent = const Color(0xFF18C8C4),
+  }) {
+    final solidAccent = Color(accent.toARGB32() | 0xFF000000);
+    return AppThemePalette(
+      isDark: false,
+      canvasBg: const Color(0xFFE6EAEE),
+      canvasStart: const Color(0xFFEDF1F5),
+      canvasEnd: const Color(0xFFDFE5EC),
+      surface: const Color(0xEEFFFFFF),
+      surfaceElevated: const Color(0xFAFFFFFF),
+      surfaceMuted: const Color(0xFFF3F6FA),
+      navGlass: const Color(0xC7F8FAFC),
+      navGlassOverHero: const Color(0x9EF8FAFC),
+      glassBorder: const Color(0xD9FFFFFF),
+      cardBorder: const Color(0xFFE2E8F0),
+      hairline: const Color(0x141C242B),
+      textPrimary: const Color(0xFF1C242B),
+      textSecondary: const Color(0xFF3B4854),
+      textMuted: const Color(0xFF5A6774),
+      textPlaceholder: const Color(0xFF8A98A8),
+      accent: solidAccent,
+      accentHover: _computeHover(solidAccent, isDark: false),
+      accentText: computeAccentText(solidAccent, isDark: false),
+      onAccent: computeOnAccent(solidAccent),
+      heroMaskColor: const Color(0xFFEAF0F5),
+      shadowColor: const Color(0x141C242B),
+      wireframeColor: const Color(0xFF8A99A8),
+    );
+  }
+
+  factory AppThemePalette.dark({
+    Color accent = const Color(0xFF18C8C4),
+  }) {
+    final solidAccent = Color(accent.toARGB32() | 0xFF000000);
+    return AppThemePalette(
+      isDark: true,
+      canvasBg: const Color(0xFF0D131C),
+      canvasStart: const Color(0xFF111826),
+      canvasEnd: const Color(0xFF090E15),
+      surface: const Color(0xEB151E2B),
+      surfaceElevated: const Color(0xF51B2637),
+      surfaceMuted: const Color(0xFF1D283A),
+      navGlass: const Color(0xE0111824),
+      navGlassOverHero: const Color(0xA6111824),
+      glassBorder: const Color(0xFF28364A),
+      cardBorder: const Color(0xFF263449),
+      hairline: const Color(0x22E2E8F0),
+      textPrimary: const Color(0xFFF1F5F9),
+      textSecondary: const Color(0xFFCBD5E1),
+      textMuted: const Color(0xFF94A3B8),
+      textPlaceholder: const Color(0xFF64748B),
+      accent: solidAccent,
+      accentHover: _computeHover(solidAccent, isDark: true),
+      accentText: computeAccentText(solidAccent, isDark: true),
+      onAccent: computeOnAccent(solidAccent),
+      heroMaskColor: const Color(0xFF0D131C),
+      shadowColor: const Color(0x45000000),
+      wireframeColor: const Color(0xFF64748B),
+    );
+  }
+
+  factory AppThemePalette.fromConfig(
+    AppThemeConfig config, {
+    bool isPlayerPage = false,
+  }) {
+    final dark = config.isDarkFor(isPlayerPage: isPlayerPage);
+    return dark
+        ? AppThemePalette.dark(accent: config.accentColor)
+        : AppThemePalette.light(accent: config.accentColor);
+  }
+
+  static AppThemePalette of(BuildContext context) {
+    return Theme.of(context).extension<AppThemePalette>() ??
+        AppThemePalette.light();
+  }
+
+  @override
+  AppThemePalette copyWith({
+    bool? isDark,
+    Color? canvasBg,
+    Color? canvasStart,
+    Color? canvasEnd,
+    Color? surface,
+    Color? surfaceElevated,
+    Color? surfaceMuted,
+    Color? navGlass,
+    Color? navGlassOverHero,
+    Color? glassBorder,
+    Color? cardBorder,
+    Color? hairline,
+    Color? textPrimary,
+    Color? textSecondary,
+    Color? textMuted,
+    Color? textPlaceholder,
+    Color? accent,
+    Color? accentHover,
+    Color? accentText,
+    Color? onAccent,
+    Color? heroMaskColor,
+    Color? shadowColor,
+    Color? wireframeColor,
+  }) {
+    return AppThemePalette(
+      isDark: isDark ?? this.isDark,
+      canvasBg: canvasBg ?? this.canvasBg,
+      canvasStart: canvasStart ?? this.canvasStart,
+      canvasEnd: canvasEnd ?? this.canvasEnd,
+      surface: surface ?? this.surface,
+      surfaceElevated: surfaceElevated ?? this.surfaceElevated,
+      surfaceMuted: surfaceMuted ?? this.surfaceMuted,
+      navGlass: navGlass ?? this.navGlass,
+      navGlassOverHero: navGlassOverHero ?? this.navGlassOverHero,
+      glassBorder: glassBorder ?? this.glassBorder,
+      cardBorder: cardBorder ?? this.cardBorder,
+      hairline: hairline ?? this.hairline,
+      textPrimary: textPrimary ?? this.textPrimary,
+      textSecondary: textSecondary ?? this.textSecondary,
+      textMuted: textMuted ?? this.textMuted,
+      textPlaceholder: textPlaceholder ?? this.textPlaceholder,
+      accent: accent ?? this.accent,
+      accentHover: accentHover ?? this.accentHover,
+      accentText: accentText ?? this.accentText,
+      onAccent: onAccent ?? this.onAccent,
+      heroMaskColor: heroMaskColor ?? this.heroMaskColor,
+      shadowColor: shadowColor ?? this.shadowColor,
+      wireframeColor: wireframeColor ?? this.wireframeColor,
+    );
+  }
+
+  @override
+  AppThemePalette lerp(ThemeExtension<AppThemePalette>? other, double t) {
+    if (other is! AppThemePalette) return this;
+    return AppThemePalette(
+      isDark: t < 0.5 ? isDark : other.isDark,
+      canvasBg: Color.lerp(canvasBg, other.canvasBg, t)!,
+      canvasStart: Color.lerp(canvasStart, other.canvasStart, t)!,
+      canvasEnd: Color.lerp(canvasEnd, other.canvasEnd, t)!,
+      surface: Color.lerp(surface, other.surface, t)!,
+      surfaceElevated: Color.lerp(surfaceElevated, other.surfaceElevated, t)!,
+      surfaceMuted: Color.lerp(surfaceMuted, other.surfaceMuted, t)!,
+      navGlass: Color.lerp(navGlass, other.navGlass, t)!,
+      navGlassOverHero:
+          Color.lerp(navGlassOverHero, other.navGlassOverHero, t)!,
+      glassBorder: Color.lerp(glassBorder, other.glassBorder, t)!,
+      cardBorder: Color.lerp(cardBorder, other.cardBorder, t)!,
+      hairline: Color.lerp(hairline, other.hairline, t)!,
+      textPrimary: Color.lerp(textPrimary, other.textPrimary, t)!,
+      textSecondary: Color.lerp(textSecondary, other.textSecondary, t)!,
+      textMuted: Color.lerp(textMuted, other.textMuted, t)!,
+      textPlaceholder: Color.lerp(textPlaceholder, other.textPlaceholder, t)!,
+      accent: Color.lerp(accent, other.accent, t)!,
+      accentHover: Color.lerp(accentHover, other.accentHover, t)!,
+      accentText: Color.lerp(accentText, other.accentText, t)!,
+      onAccent: Color.lerp(onAccent, other.onAccent, t)!,
+      heroMaskColor: Color.lerp(heroMaskColor, other.heroMaskColor, t)!,
+      shadowColor: Color.lerp(shadowColor, other.shadowColor, t)!,
+      wireframeColor: Color.lerp(wireframeColor, other.wireframeColor, t)!,
+    );
+  }
+}
+
+/// 《明日方舟》罗德岛动态频道美学规范 — V4.3 兼容静态回退常量 + 动态 AppThemePalette 主题工厂
 class RhodesPalette {
   static const Color bgCanvas = Color(0xFFE6EAEE);
   static const Color bgCanvasStart = Color(0xFFEDF1F5);
@@ -53,36 +450,55 @@ class RhodesPalette {
     );
   }
 
-  static ThemeData buildLightTheme() {
+  /// V4.3 根据 [AppThemeConfig] 与页面场景构造统一 ThemeData（含 AppThemePalette 扩展）
+  static ThemeData buildTheme(
+    AppThemeConfig config, {
+    bool isPlayerPage = false,
+  }) {
+    final palette = AppThemePalette.fromConfig(
+      config,
+      isPlayerPage: isPlayerPage,
+    );
+    final brightness = palette.isDark ? Brightness.dark : Brightness.light;
+    final baseText =
+        palette.isDark ? ThemeData.dark().textTheme : ThemeData.light().textTheme;
+
     return ThemeData(
       useMaterial3: true,
-      brightness: Brightness.light,
-      scaffoldBackgroundColor: bgCanvas,
+      brightness: brightness,
+      scaffoldBackgroundColor: palette.canvasBg,
       fontFamily: sansFont,
       colorScheme: ColorScheme.fromSeed(
-        seedColor: accentCyan,
-        primary: accentCyan,
-        surface: bgCanvas,
-        onSurface: textMain,
+        seedColor: palette.accent,
+        brightness: brightness,
+        primary: palette.accent,
+        onPrimary: palette.onAccent,
+        surface: palette.surface,
+        onSurface: palette.textPrimary,
       ),
-      textTheme: const TextTheme().apply(
-        bodyColor: textMain,
-        displayColor: textMain,
+      dividerColor: palette.hairline,
+      textTheme: baseText.apply(
+        bodyColor: palette.textPrimary,
+        displayColor: palette.textPrimary,
         fontFamily: sansFont,
       ),
+      extensions: [palette],
     );
   }
+
+  static ThemeData buildLightTheme() =>
+      buildTheme(AppThemeConfig.defaultConfig);
 }
 
-/// 磨砂毛玻璃容器（还原 .glass-nav / .glass-panel / .glass-card-strong）
+/// 磨砂毛玻璃容器（V4.3 自动响应当前 AppThemePalette 浅昼 / 暗夜主题）
 class FrostedGlassBox extends StatelessWidget {
   const FrostedGlassBox({
     super.key,
     required this.child,
     this.blur = 22,
     this.borderRadius = const BorderRadius.all(Radius.circular(18)),
-    this.color = const Color(0xB8FFFFFF),
-    this.borderColor = const Color(0xD9FFFFFF),
+    this.color,
+    this.borderColor,
     this.borderWidth = 1.0,
     this.padding,
     this.boxShadow,
@@ -92,8 +508,8 @@ class FrostedGlassBox extends StatelessWidget {
   final Widget child;
   final double blur;
   final BorderRadius borderRadius;
-  final Color color;
-  final Color borderColor;
+  final Color? color;
+  final Color? borderColor;
   final double borderWidth;
   final EdgeInsetsGeometry? padding;
   final List<BoxShadow>? boxShadow;
@@ -101,21 +517,24 @@ class FrostedGlassBox extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppThemePalette.of(context);
+    final resolvedColor = color ?? palette.surface;
+    final resolvedBorder = borderColor ?? palette.glassBorder;
     final border = showHorizontalBorder
-        ? Border.all(color: borderColor, width: borderWidth)
+        ? Border.all(color: resolvedBorder, width: borderWidth)
         : Border.symmetric(
-            horizontal: BorderSide(color: borderColor, width: borderWidth),
+            horizontal: BorderSide(color: resolvedBorder, width: borderWidth),
           );
 
     return Container(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
         boxShadow: boxShadow ??
-            const [
+            [
               BoxShadow(
-                color: Color(0x121C242B),
+                color: palette.shadowColor,
                 blurRadius: 34,
-                offset: Offset(0, 12),
+                offset: const Offset(0, 12),
               ),
             ],
       ),
@@ -126,7 +545,7 @@ class FrostedGlassBox extends StatelessWidget {
           child: Container(
             padding: padding,
             decoration: BoxDecoration(
-              color: color,
+              color: resolvedColor,
               borderRadius: borderRadius,
               border: border,
             ),
@@ -138,45 +557,53 @@ class FrostedGlassBox extends StatelessWidget {
   }
 }
 
-/// 全局固定罗德岛建筑线框背景（带动态氛围光斑、交叉准星、曲线、星芒与右上等宽水印）
+/// 全局固定罗德岛建筑线框背景（V4.3 支持浅昼冷灰与暗夜深蓝灰战术双基调 + 强调色氛围光斑）
 class RhodesGlobalCanvas extends StatelessWidget {
   const RhodesGlobalCanvas({
     super.key,
     required this.child,
-    this.glowColor1 = const Color(0x3318C8C4),
-    this.glowColor2 = const Color(0x3893C5FD),
+    this.glowColor1,
+    this.glowColor2,
   });
 
   final Widget child;
-  final Color glowColor1;
-  final Color glowColor2;
+  final Color? glowColor1;
+  final Color? glowColor2;
 
   @override
   Widget build(BuildContext context) {
+    final palette = AppThemePalette.of(context);
+    final c1 = glowColor1 ??
+        palette.accent.withValues(alpha: palette.isDark ? 0.14 : 0.20);
+    final c2 = glowColor2 ??
+        (palette.isDark
+            ? const Color(0x2238BDF8)
+            : const Color(0x3893C5FD));
+
     return Container(
-      decoration: const BoxDecoration(
+      decoration: BoxDecoration(
         gradient: LinearGradient(
-          begin: Alignment(-0.3, -1.0),
-          end: Alignment(0.4, 1.0),
+          begin: const Alignment(-0.3, -1.0),
+          end: const Alignment(0.4, 1.0),
           colors: [
-            RhodesPalette.bgCanvasStart,
-            RhodesPalette.bgCanvas,
-            RhodesPalette.bgCanvasEnd,
+            palette.canvasStart,
+            palette.canvasBg,
+            palette.canvasEnd,
           ],
-          stops: [0.0, 0.55, 1.0],
+          stops: const [0.0, 0.55, 1.0],
         ),
       ),
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 动态双氛围光斑（随首页精选番剧柔和过渡）
+          // 动态双氛围光斑（随首页精选番剧与主题强调色柔和过渡）
           AnimatedContainer(
             duration: const Duration(milliseconds: 550),
             decoration: BoxDecoration(
               gradient: RadialGradient(
                 center: const Alignment(-0.56, -0.64),
                 radius: 0.92,
-                colors: [glowColor1, Colors.transparent],
+                colors: [c1, Colors.transparent],
               ),
             ),
           ),
@@ -186,14 +613,17 @@ class RhodesGlobalCanvas extends StatelessWidget {
               gradient: RadialGradient(
                 center: const Alignment(0.60, -0.32),
                 radius: 0.96,
-                colors: [glowColor2, Colors.transparent],
+                colors: [c2, Colors.transparent],
               ),
             ),
           ),
           // 建筑线框、曲线、准星与四芒星装饰
           IgnorePointer(
             child: CustomPaint(
-              painter: _RhodesGlobalWireframePainter(),
+              painter: _RhodesGlobalWireframePainter(
+                baseColor: palette.wireframeColor,
+                isDark: palette.isDark,
+              ),
             ),
           ),
           // 右上角复古终端水印
@@ -206,7 +636,8 @@ class RhodesGlobalCanvas extends StatelessWidget {
                 style: RhodesPalette.mono(
                   fontSize: 11,
                   letterSpacing: 3.2,
-                  color: RhodesPalette.textMuted.withValues(alpha: 0.30),
+                  color: palette.textMuted
+                      .withValues(alpha: palette.isDark ? 0.20 : 0.30),
                 ),
               ),
             ),
@@ -219,20 +650,28 @@ class RhodesGlobalCanvas extends StatelessWidget {
 }
 
 class _RhodesGlobalWireframePainter extends CustomPainter {
+  const _RhodesGlobalWireframePainter({
+    required this.baseColor,
+    required this.isDark,
+  });
+
+  final Color baseColor;
+  final bool isDark;
+
   @override
   void paint(Canvas canvas, Size size) {
     final linePaint = Paint()
-      ..color = const Color(0xFF8A99A8).withValues(alpha: 0.18)
+      ..color = baseColor.withValues(alpha: isDark ? 0.14 : 0.18)
       ..strokeWidth = 1.0
       ..style = PaintingStyle.stroke;
 
     final crossPaint = Paint()
-      ..color = const Color(0xFF8A99A8).withValues(alpha: 0.34)
+      ..color = baseColor.withValues(alpha: isDark ? 0.24 : 0.34)
       ..strokeWidth = 1.0
       ..style = PaintingStyle.stroke;
 
     final starPaint = Paint()
-      ..color = const Color(0xFF8A99A8).withValues(alpha: 0.28)
+      ..color = baseColor.withValues(alpha: isDark ? 0.20 : 0.28)
       ..style = PaintingStyle.fill;
 
     final topY = size.height * 0.12;
@@ -341,5 +780,6 @@ class _RhodesGlobalWireframePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+  bool shouldRepaint(covariant _RhodesGlobalWireframePainter oldDelegate) =>
+      oldDelegate.baseColor != baseColor || oldDelegate.isDark != isDark;
 }

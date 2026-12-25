@@ -366,6 +366,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
 
   @override
   Widget build(BuildContext context) {
+    final pal = AppThemePalette.of(context);
     final ctrl = widget.controller;
     final history = ctrl.continueWatchingItems.take(5).toList();
     final telemetry = ctrl.mpvService.telemetry;
@@ -398,25 +399,25 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
           child: FrostedGlassBox(
             blur: 26,
             borderRadius: BorderRadius.zero,
-            color: const Color(0xE0F4F7FA),
-            borderColor: Colors.white,
-            boxShadow: const [
+            color: pal.glassTopBar.withValues(alpha: pal.isDark ? 0.94 : 0.90),
+            borderColor: pal.glassBorder,
+            boxShadow: [
               BoxShadow(
-                color: Color(0x381C242B),
+                color: pal.shadowColor,
                 blurRadius: 48,
-                offset: Offset(-12, 0),
+                offset: const Offset(-12, 0),
               ),
             ],
             child: Column(
               children: [
-                // Pure White 40px Console Top Bar
+                // 40px Console Top Bar
                 Container(
                   height: 40,
-                  color: Colors.white,
                   padding: const EdgeInsets.symmetric(horizontal: 20),
-                  decoration: const BoxDecoration(
+                  decoration: BoxDecoration(
+                    color: pal.surfaceElevated,
                     border: Border(
-                      bottom: BorderSide(color: RhodesPalette.hairline),
+                      bottom: BorderSide(color: pal.divider),
                     ),
                   ),
                   child: Row(
@@ -440,7 +441,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                             style: RhodesPalette.mono(
                               fontSize: 12,
                               fontWeight: FontWeight.w600,
-                              color: RhodesPalette.textMuted,
+                              color: pal.textMuted,
                             ),
                           ),
                         ],
@@ -452,13 +453,13 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                           child: Container(
                             width: 24,
                             height: 24,
-                            decoration: const BoxDecoration(
-                              color: RhodesPalette.accentCyan,
+                            decoration: BoxDecoration(
+                              color: pal.accent,
                               shape: BoxShape.circle,
                             ),
-                            child: const Icon(
+                            child: Icon(
                               Icons.close_rounded,
-                              color: Colors.white,
+                              color: pal.onAccent,
                               size: 15,
                             ),
                           ),
@@ -484,12 +485,12 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  const Text(
+                                  Text(
                                     '继续观看（防归零续播）',
                                     style: TextStyle(
                                       fontSize: 13.5,
                                       fontWeight: FontWeight.w700,
-                                      color: RhodesPalette.textMain,
+                                      color: pal.textPrimary,
                                     ),
                                   ),
                                   Row(
@@ -623,17 +624,17 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     style: RhodesPalette.mono(
                                       fontSize: 10.5,
                                       fontWeight: FontWeight.w600,
-                                      color: RhodesPalette.accentCyan,
+                                      color: pal.accentText,
                                     ),
                                   ),
                                 ],
                               ),
                               const SizedBox(height: 5),
-                              const Text(
+                              Text(
                                 '本体零内置外站，支持导入本地 .json、粘贴规则、订阅仓库、换域名秒修与后台隐藏 WebView2 嗅探。',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: RhodesPalette.textMuted,
+                                  color: pal.textMuted,
                                   height: 1.4,
                                 ),
                               ),
@@ -642,8 +643,8 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                 width: double.infinity,
                                 child: ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
-                                    backgroundColor: RhodesPalette.accentCyan,
-                                    foregroundColor: Colors.white,
+                                    backgroundColor: pal.accent,
+                                    foregroundColor: pal.onAccent,
                                     elevation: 0,
                                     shape: RoundedRectangleBorder(
                                       borderRadius: BorderRadius.circular(12),
@@ -927,26 +928,25 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                           padding: const EdgeInsets.symmetric(
                                             vertical: 7,
                                           ),
-                                          decoration: BoxDecoration(
-                                            color: active
-                                                ? RhodesPalette.accentCyan
-                                                : Colors.black
-                                                    .withValues(alpha: 0.04),
-                                            borderRadius:
-                                                BorderRadius.circular(10),
-                                          ),
-                                          child: Text(
-                                            m.$2,
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: active
-                                                  ? FontWeight.w600
-                                                  : FontWeight.w500,
+                                            decoration: BoxDecoration(
                                               color: active
-                                                  ? Colors.white
-                                                  : const Color(0xFF4B5866),
+                                                  ? pal.accent
+                                                  : pal.surfaceSubtle,
+                                              borderRadius:
+                                                  BorderRadius.circular(10),
                                             ),
-                                          ),
+                                            child: Text(
+                                              m.$2,
+                                              style: TextStyle(
+                                                fontSize: 11,
+                                                fontWeight: active
+                                                    ? FontWeight.w600
+                                                    : FontWeight.w500,
+                                                color: active
+                                                    ? pal.onAccent
+                                                    : pal.textSecondary,
+                                              ),
+                                            ),
                                         ),
                                       ),
                                     ),
@@ -990,8 +990,8 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   const SizedBox(width: 8),
                                   ElevatedButton(
                                     style: ElevatedButton.styleFrom(
-                                      backgroundColor: RhodesPalette.accentCyan,
-                                      foregroundColor: Colors.white,
+                                      backgroundColor: pal.accent,
+                                      foregroundColor: pal.onAccent,
                                       elevation: 0,
                                       padding: const EdgeInsets.symmetric(
                                         horizontal: 12,
@@ -1394,13 +1394,14 @@ class _ConsoleCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.80),
+        color: p.surfaceElevated.withValues(alpha: p.isDark ? 0.90 : 0.84),
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: highlightBorder ? RhodesPalette.accentCyan : Colors.white,
+          color: highlightBorder ? p.accent : p.borderSubtle,
           width: highlightBorder ? 1.6 : 1.0,
         ),
       ),
@@ -1422,6 +1423,7 @@ class _TinyChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -1429,9 +1431,7 @@ class _TinyChip extends StatelessWidget {
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
           decoration: BoxDecoration(
-            color: accent
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.16)
-                : Colors.black.withValues(alpha: 0.05),
+            color: accent ? p.accentSoft : p.surfaceSubtle,
             borderRadius: BorderRadius.circular(999),
           ),
           child: Text(
@@ -1439,9 +1439,7 @@ class _TinyChip extends StatelessWidget {
             style: TextStyle(
               fontSize: 10.5,
               fontWeight: FontWeight.w600,
-              color: accent
-                  ? RhodesPalette.accentCyanDark
-                  : RhodesPalette.textSecondary,
+              color: accent ? p.accentText : p.textSecondary,
             ),
           ),
         ),
@@ -1465,12 +1463,13 @@ class _KvRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
-          style: const TextStyle(fontSize: 12, color: RhodesPalette.textMuted),
+          style: TextStyle(fontSize: 12, color: p.textMuted),
         ),
         const SizedBox(width: 8),
         Flexible(
@@ -1478,9 +1477,9 @@ class _KvRow extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (dot) ...[
-                const CircleAvatar(
+                CircleAvatar(
                   radius: 3.5,
-                  backgroundColor: RhodesPalette.accentCyan,
+                  backgroundColor: p.accent,
                 ),
                 const SizedBox(width: 6),
               ],
@@ -1493,12 +1492,12 @@ class _KvRow extends StatelessWidget {
                       ? RhodesPalette.mono(
                           fontSize: 11.5,
                           fontWeight: FontWeight.w600,
-                          color: RhodesPalette.textMain,
+                          color: p.textPrimary,
                         )
-                      : const TextStyle(
+                      : TextStyle(
                           fontSize: 12,
                           fontWeight: FontWeight.w600,
-                          color: RhodesPalette.textMain,
+                          color: p.textPrimary,
                         ),
                 ),
               ),
