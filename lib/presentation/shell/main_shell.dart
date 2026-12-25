@@ -736,9 +736,9 @@ class _MainShellState extends State<MainShell> {
                                 ),
                               ),
 
-                              // 6. 最右侧：V4.3 调色盘按钮 + Labs 烧瓶按钮 + 圆形「我」头像按钮 + 窗口控制钮
+                              // 6. 最右侧：V4.3.1 显性「主题」调色盘胶囊按钮 + Labs 烧瓶按钮 + 圆形「我」头像按钮 + 窗口控制钮
                               Tooltip(
-                                message: '主题与调色盘',
+                                message: '主题与调色盘（当前：${ctrl.themeConfig.baseMode.label}）',
                                 child: MouseRegion(
                                   cursor: SystemMouseCursors.click,
                                   child: GestureDetector(
@@ -752,10 +752,13 @@ class _MainShellState extends State<MainShell> {
                                     child: AnimatedContainer(
                                       duration:
                                           const Duration(milliseconds: 160),
-                                      width: 36,
-                                      height: 36,
+                                      height: 34,
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 11,
+                                      ),
                                       decoration: BoxDecoration(
-                                        shape: BoxShape.circle,
+                                        borderRadius:
+                                            BorderRadius.circular(999),
                                         color: _showPalettePanel
                                             ? palette.accent
                                             : palette.surfaceElevated,
@@ -766,35 +769,47 @@ class _MainShellState extends State<MainShell> {
                                         ),
                                         boxShadow: [
                                           BoxShadow(
-                                            color: palette.shadowColor,
+                                            color: _showPalettePanel
+                                                ? palette.accent
+                                                    .withValues(alpha: 0.25)
+                                                : palette.shadowColor,
                                             blurRadius: 8,
                                             offset: const Offset(0, 2),
                                           ),
                                         ],
                                       ),
-                                      child: Stack(
-                                        alignment: Alignment.center,
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
                                         children: [
+                                          Container(
+                                            width: 8,
+                                            height: 8,
+                                            decoration: BoxDecoration(
+                                              color: _showPalettePanel
+                                                  ? palette.onAccent
+                                                  : palette.accent,
+                                              shape: BoxShape.circle,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
                                           Icon(
                                             Icons.palette_outlined,
-                                            size: 18,
+                                            size: 15.5,
                                             color: _showPalettePanel
                                                 ? palette.onAccent
                                                 : palette.textPrimary,
                                           ),
-                                          if (!_showPalettePanel)
-                                            Positioned(
-                                              top: 6,
-                                              right: 6,
-                                              child: Container(
-                                                width: 6.5,
-                                                height: 6.5,
-                                                decoration: BoxDecoration(
-                                                  color: palette.accent,
-                                                  shape: BoxShape.circle,
-                                                ),
-                                              ),
+                                          const SizedBox(width: 4),
+                                          Text(
+                                            '主题',
+                                            style: TextStyle(
+                                              fontSize: 12,
+                                              fontWeight: FontWeight.w700,
+                                              color: _showPalettePanel
+                                                  ? palette.onAccent
+                                                  : palette.textPrimary,
                                             ),
+                                          ),
                                         ],
                                       ),
                                     ),

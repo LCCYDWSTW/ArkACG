@@ -65,13 +65,27 @@ class TorrentSourceCandidate {
     return lower.contains('btih:') || lower.contains('.torrent');
   }
 
-  /// V4.3 空壳 / 死种健康度标记（0 MB 且无种子直链、无有效 InfoHash 或 0 做种）
-  bool get isLowHealth {
-    if (!hasValidTorrentRef) return true;
-    if (seeders != null && seeders! <= 0) return true;
-    if (sizeBytes <= 0 && torrentUrl.isEmpty) return true;
-    return false;
-  }
+  /// 是否拥有真实可信的视频体积（>= 1 MB，过滤 DMHY length="1" 或 .torrent 元数据小体积）
+  bool get hasKnownSize =>
+      sizeBytes >= MagnetSourceResolver.minPlausibleVideoSizeBytes;
+
+  /// 已知真实体积（未知时返回 null，严禁将 0/1 字节当作 0 MB 渲染）
+  int? get knownSizeBytes => hasKnownSize ? sizeBytes : null;
+
+  /// 是否已确认死种或缺少有效种子引用
+  bool get isConfirmedDead =>
+      !hasValidTorrentRef || (seeders != null && seeders! <= 0);
+
+  /// V4.3.1 已验证活跃源：非死种，且具有正做种数或 .torrent 种子直链
+  bool get isVerifiedActive =>
+      !isConfirmedDead &&
+      ((seeders != null && seeders! > 0) || hasDirectTorrentUrl);
+
+  /// 3 档可用性健康等级：2=已验证活跃源 > 1=信息缺失纯磁力 > 0=确认死种/无效
+  int get healthTier => isConfirmedDead ? 0 : (isVerifiedActive ? 2 : 1);
+
+  /// 低健康度标记（确认死种，或既无做种/种子直链又无有效体积的空壳条目）
+  bool get isLowHealth => isConfirmedDead || (!isVerifiedActive && !hasKnownSize);
 
   /// 合并后的索引源短徽章文本（如 "Nyaa · Mikan"）
   String get mergedSourcesLabel {
@@ -94,13 +108,29 @@ class TorrentSourceCandidate {
     return (tier: 'B', label: 'B级 · 常规压制');
   }
 
-  /// 清晰体积与预估码率（合集自动折算单集均摊大小与单集真实均摊码率）
+  /// 计算合集均集字节数（totalSizeBytes / episodeCount）；非合集或未知体积返回 null
+  double? computeAverageEpisodeBytes({int fallbackEpisodeCount = 12}) {
+    if (!hasKnownSize || !isBatchPack) return null;
+    final epCount = resolveBatchEpisodeCount(
+      fallbackEpisodeCount: fallbackEpisodeCount,
+    );
+    return sizeBytes / epCount;
+  }
+
+  int resolveBatchEpisodeCount({int fallbackEpisodeCount = 12}) {
+    if (episodeRangeStart != null && episodeRangeEnd != null) {
+      return (episodeRangeEnd! - episodeRangeStart! + 1).clamp(1, 200);
+    }
+    return fallbackEpisodeCount.clamp(2, 200);
+  }
+
+  /// 清晰体积与预估码率（未知体积绝不输出 0 MB / 0.0 Mbps；合集精确按 totalSizeBytes / episodeCount 均摊）
   String formatSizeAndBitrate({int fallbackEpisodeCount = 12}) {
-    if (sizeBytes <= 0) return '体积未知';
+    if (!hasKnownSize) return '体积未知';
     if (isBatchPack) {
-      final epCount = (episodeRangeStart != null && episodeRangeEnd != null)
-          ? (episodeRangeEnd! - episodeRangeStart! + 1).clamp(1, 200)
-          : fallbackEpisodeCount.clamp(2, 200);
+      final epCount = resolveBatchEpisodeCount(
+        fallbackEpisodeCount: fallbackEpisodeCount,
+      );
       final perEpBytes = sizeBytes / epCount;
       final perEpMb = perEpBytes / (1024 * 1024);
       final perEpMbps = (perEpBytes * 8.0) / (1440.0 * 1000000.0);
@@ -191,7 +221,7 @@ class TorrentSourceCandidate {
   bool get hasDirectTorrentUrl => torrentUrl.trim().isNotEmpty;
 
   String get formattedSize {
-    if (sizeBytes <= 0) return '--';
+    if (!hasKnownSize) return '体积未知';
     if (sizeBytes >= 1024 * 1024 * 1024) {
       return '${(sizeBytes / (1024 * 1024 * 1024)).toStringAsFixed(2)} GB';
     }
@@ -224,6 +254,9 @@ class BtSourceGroupSummary {
   final int topPriorityScore;
   final String sampleSubtitleTag;
   final TorrentSourceCandidate representative;
+  final int healthTier; // 2=已验证活跃 > 1=信息缺失 > 0=确认死种/无效
+  final bool hasDirectTorrentUrl;
+  final bool hasKnownSize;
 
   const BtSourceGroupSummary({
     required this.subGroup,
@@ -236,9 +269,15 @@ class BtSourceGroupSummary {
     required this.topPriorityScore,
     required this.sampleSubtitleTag,
     required this.representative,
+    this.healthTier = 1,
+    this.hasDirectTorrentUrl = false,
+    this.hasKnownSize = false,
   });
 
-  bool get isLowHealth => representative.isLowHealth;
+  bool get isConfirmedDead => healthTier == 0;
+  bool get isVerifiedActive => healthTier >= 2;
+  bool get isLowHealth =>
+      isConfirmedDead || (!isVerifiedActive && !hasKnownSize);
 
   bool coversEpisode(int ep) =>
       hasUnrangedBatchPack ||
@@ -246,11 +285,41 @@ class BtSourceGroupSummary {
       coveredEpisodes.contains(ep);
 }
 
-/// 可配置 RSS / 磁力片源检索与智能排序器（V2.1）：
-/// - 优先用简体中文番名搜索（自动剔除“第X季/Season/剧场版/副标题”等干扰后缀，无结果时自动缩短词或回退日文原名）
-/// - 支持 Mikan 多镜像自动故障切换 (`mikanani.me` <-> `mikanime.tv`) 与 acg.rip / dmhy 并发聚合
+/// 可配置 RSS / 磁力片源检索与智能排序器（V4.3.1）：
+/// - 优先用简体中文番名搜索，并自动为 Nyaa 并发附带日文原名/精简主词补全做种数与体积
+/// - 支持 Mikan 多镜像自动故障切换 (`mikanani.me` <-> `mikanime.tv`) 与 Nyaa / DMHY 并发聚合去重
 class MagnetSourceResolver {
   static const _mikanMirrors = ['mikanani.me', 'mikanime.tv'];
+
+  /// 真实视频文件体积下限（1 MB），过滤 DMHY `<enclosure length="1">` 或 `.torrent` 元数据小体积
+  static const int minPlausibleVideoSizeBytes = 1024 * 1024;
+
+  /// 为 Nyaa 并发检索构造多别名关键词（简中主词 + 日文原名精简主词），最大化 InfoHash 合并补全做种数
+  static List<String> buildNyaaAliasKeywords({
+    required String primaryQuery,
+    required String titleCn,
+    String? originalTitle,
+  }) {
+    final aliases = <String>[];
+    void addUnique(String s) {
+      final clean = s.trim();
+      if (clean.length >= 2 && !aliases.contains(clean)) {
+        aliases.add(clean);
+      }
+    }
+
+    addUnique(primaryQuery);
+    if (originalTitle != null && originalTitle.trim().isNotEmpty) {
+      final cleanedOrig = cleanSearchKeyword(originalTitle);
+      addUnique(cleanedOrig);
+      final shortOrig =
+          cleanedOrig.split(RegExp(r'[：:／/\|～~—－]')).first.trim();
+      if (shortOrig.length >= 2) {
+        addUnique(shortOrig);
+      }
+    }
+    return aliases.take(3).toList();
+  }
 
   /// 生成分级搜索关键词队列：[清洗后的简中主名, 缩短核心简中名, 清洗后的日文原名]
   static List<String> buildSearchKeywords({
@@ -349,23 +418,38 @@ class MagnetSourceResolver {
     for (int ki = 0; ki < keywords.length; ki++) {
       final kw = keywords[ki];
       onProgress?.call('正在用「$kw」并发检索 ${activeSlots.length} 个片源插槽...');
-      // 各 BT 源独立隔离超时，互不阻塞拖垮
-      final futures = activeSlots.map((slot) {
+      // 各 BT 源独立隔离超时，互不阻塞拖垮；V4.3.1 对 Nyaa 并发附带日文原名补全做种数与种子直链
+      final futures = <Future<List<TorrentSourceCandidate>>>[];
+      for (final slot in activeSlots) {
         final urlTemplate = (slot.config['url'] as String? ?? '').trim();
-        return _querySlotWithMirrorFailover(
-          slotName: slot.name,
-          urlTemplate: urlTemplate,
-          query: kw,
-          targetEpisode: targetEpisode,
-          diagnostics: diagnostics,
-        ).timeout(
-          const Duration(seconds: 14),
-          onTimeout: () {
-            diagnostics.add('${slot.name} 独立检索超时，已自动跳过');
-            return const <TorrentSourceCandidate>[];
-          },
-        );
-      }).toList();
+        final isNyaa = shortIndexSourceName(slot.name) == 'Nyaa' ||
+            urlTemplate.toLowerCase().contains('nyaa');
+        final queriesForSlot = isNyaa && ki == 0
+            ? buildNyaaAliasKeywords(
+                primaryQuery: kw,
+                titleCn: animeTitle,
+                originalTitle: originalTitle,
+              )
+            : <String>[kw];
+
+        for (final q in queriesForSlot) {
+          futures.add(
+            _querySlotWithMirrorFailover(
+              slotName: slot.name,
+              urlTemplate: urlTemplate,
+              query: q,
+              targetEpisode: targetEpisode,
+              diagnostics: diagnostics,
+            ).timeout(
+              const Duration(seconds: 14),
+              onTimeout: () {
+                diagnostics.add('${slot.name}（「$q」）独立检索超时，已自动跳过');
+                return const <TorrentSourceCandidate>[];
+              },
+            ),
+          );
+        }
+      }
 
       final nested = await Future.wait(futures);
       for (final list in nested) {
@@ -384,6 +468,8 @@ class MagnetSourceResolver {
         }
 
         merged.sort((a, b) {
+          final byTier = b.healthTier.compareTo(a.healthTier);
+          if (byTier != 0) return byTier;
           final byScore = b.priorityScore.compareTo(a.priorityScore);
           if (byScore != 0) return byScore;
           final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
@@ -494,18 +580,41 @@ class MagnetSourceResolver {
 
       final enclosure = item.getElement('enclosure');
       String? link = enclosure?.getAttribute('url')?.trim();
-      final lengthAttr = enclosure?.getAttribute('length');
-      int sizeBytes = int.tryParse(lengthAttr ?? '') ?? 0;
 
-      // 兼容 Mikan <torrent><contentLength> 与 Nyaa <nyaa:size> / <nyaa:seeders> / <nyaa:infoHash>
-      if (sizeBytes <= 0) {
-        final contentLenEl = item.findAllElements('contentLength').firstOrNull;
-        sizeBytes = int.tryParse(contentLenEl?.innerText.trim() ?? '') ?? 0;
+      // V4.3.1 严格视频体积解析链（彻底消灭 DMHY length="1" / 命名空间漏读导致的假 0 MB）：
+      // 1) Mikan <torrent xmlns="..."><contentLength>（按本地节点名匹配，兼容任意 xmlns）
+      // 2) <enclosure length="...">（仅接受 >= 1 MB 的真实视频体积，剔除 length="1" 等占位符）
+      // 3) Nyaa <nyaa:size>
+      // 4) <description> 文本体积正则提取（如 502.4MB / 1.45GB），仍无则保留 0（未知）
+      int sizeBytes = 0;
+      final contentLenText = _findElementTextByLocalName(item, 'contentLength');
+      final contentLenVal = int.tryParse(contentLenText ?? '') ?? 0;
+      if (contentLenVal >= minPlausibleVideoSizeBytes) {
+        sizeBytes = contentLenVal;
       }
-      if (sizeBytes <= 0) {
-        final nyaaSizeText =
-            _findElementTextByLocalName(item, 'size') ?? '';
-        sizeBytes = _parseHumanFileSize(nyaaSizeText);
+      if (sizeBytes < minPlausibleVideoSizeBytes) {
+        final lengthAttr = enclosure?.getAttribute('length')?.trim();
+        final encVal = int.tryParse(lengthAttr ?? '') ?? 0;
+        if (encVal >= minPlausibleVideoSizeBytes) {
+          sizeBytes = encVal;
+        }
+      }
+      if (sizeBytes < minPlausibleVideoSizeBytes) {
+        final nyaaSizeText = _findElementTextByLocalName(item, 'size') ?? '';
+        final parsedNyaa = _parseHumanFileSize(nyaaSizeText);
+        if (parsedNyaa >= minPlausibleVideoSizeBytes) {
+          sizeBytes = parsedNyaa;
+        }
+      }
+      if (sizeBytes < minPlausibleVideoSizeBytes) {
+        final descText = item.getElement('description')?.innerText ?? '';
+        final parsedDesc = _parseHumanFileSize(descText);
+        if (parsedDesc >= minPlausibleVideoSizeBytes) {
+          sizeBytes = parsedDesc;
+        }
+      }
+      if (sizeBytes < minPlausibleVideoSizeBytes) {
+        sizeBytes = 0;
       }
 
       final seeders = int.tryParse(
@@ -705,12 +814,10 @@ class MagnetSourceResolver {
         }
         final bestSeeders = _maxNullableInt(existing.seeders, normalizedItem.seeders);
         final bestLeechers = _maxNullableInt(existing.leechers, normalizedItem.leechers);
-        final bestSize = normalizedItem.sizeBytes > existing.sizeBytes
+        final bestSize = (normalizedItem.hasKnownSize &&
+                normalizedItem.sizeBytes > existing.sizeBytes)
             ? normalizedItem.sizeBytes
-            : existing.sizeBytes;
-        final bestScore = normalizedItem.priorityScore > existing.priorityScore
-            ? normalizedItem.priorityScore
-            : existing.priorityScore;
+            : (existing.hasKnownSize ? existing.sizeBytes : 0);
         final preferMagnet = normalizedItem.link.toLowerCase().startsWith('magnet:?') &&
             !existing.link.toLowerCase().startsWith('magnet:?');
         // V4.3: 合并去重时同时保留 .torrent 种子直链（优先直传秒拿元数据）与 magnet 链接
@@ -724,11 +831,49 @@ class MagnetSourceResolver {
                         ? normalizedItem.link
                         : '')));
 
-        // 优先保留字段更全、做种更明确的主条目
-        final base = (normalizedItem.priorityScore > existing.priorityScore ||
-                (normalizedItem.seeders ?? -1) > (existing.seeders ?? -1))
-            ? normalizedItem
-            : existing;
+        // V4.3.1 优先保留带中文标题/中文字幕标签/中文白名单字幕组的主条目，同时融合 Nyaa 的真实做种数、体积与种子直链
+        bool preferChineseMeta(TorrentSourceCandidate c) {
+          final hasKana = RegExp(r'[\u3040-\u30FF]').hasMatch(c.title);
+          final groupHasCjk = RegExp(r'[\u4E00-\u9FFF]').hasMatch(c.subGroup);
+          return c.isSimplified ||
+              c.isTraditional ||
+              (groupHasCjk && !hasKana);
+        }
+
+        final existingPreferCn = preferChineseMeta(existing);
+        final incomingPreferCn = preferChineseMeta(normalizedItem);
+        final TorrentSourceCandidate base;
+        if (existing.isPriorityFansub != normalizedItem.isPriorityFansub) {
+          base = existing.isPriorityFansub ? existing : normalizedItem;
+        } else if (existingPreferCn != incomingPreferCn) {
+          base = existingPreferCn ? existing : normalizedItem;
+        } else {
+          base = (normalizedItem.priorityScore > existing.priorityScore ||
+                  (normalizedItem.seeders ?? -1) > (existing.seeders ?? -1))
+              ? normalizedItem
+              : existing;
+        }
+
+        // 合并后若补齐了体积 / 做种 / 种子直链，同步修正综合优先级分
+        int bestScore = normalizedItem.priorityScore > existing.priorityScore
+            ? normalizedItem.priorityScore
+            : existing.priorityScore;
+        final wasMissingMeta =
+            !base.hasKnownSize && base.torrentUrl.isEmpty && base.seeders == null;
+        if (wasMissingMeta &&
+            (bestSize >= minPlausibleVideoSizeBytes ||
+                bestTorrentUrl.isNotEmpty ||
+                (bestSeeders != null && bestSeeders > 0))) {
+          bestScore += 140;
+        }
+        if ((base.seeders == null || base.seeders! <= 0) &&
+            bestSeeders != null &&
+            bestSeeders > 0) {
+          bestScore += (bestSeeders.clamp(0, 200) ~/ 4) + 20;
+        }
+        if (base.torrentUrl.isEmpty && bestTorrentUrl.isNotEmpty) {
+          bestScore += 16;
+        }
 
         mergedByKey[key] = base.copyWith(
           link: preferMagnet ? normalizedItem.link : existing.link,
@@ -850,12 +995,16 @@ class MagnetSourceResolver {
       subtitleTag = '繁中';
     }
 
+    // 规范化体积：小于 1 MB 的占位值（如 DMHY length="1"）一律按未知（0）处理
+    final normalizedSizeBytes =
+        sizeBytes >= minPlausibleVideoSizeBytes ? sizeBytes : 0;
+
     // V4.1.1：先剥离 Ma10p / 10bit / x265 / 1080p 等编码参数再提取单集号，杜绝把 10bit/Ma10p 误判为 EP.10；
     // 同时结合显式关键词与 > 4.5 GB 无单集号大体积特征精准识别 VCB-Studio 等蓝光全集合集包。
     final candidateSingleEp = _extractOptionalEpisode(title);
     final batchInfo = _detectBatchPack(
       title,
-      sizeBytes: sizeBytes,
+      sizeBytes: normalizedSizeBytes,
       parsedSingleEp: candidateSingleEp,
     );
     final bool isBatchPack = batchInfo.isBatch;
@@ -918,18 +1067,22 @@ class MagnetSourceResolver {
         resolvedTorrentUrl.isNotEmpty ||
         link.toLowerCase().contains('btih:');
 
-    // V4.3 空壳/死种严格降权沉底，绝不排在推荐前列误导点击
+    // V4.3.1 真实可用性权重：已验证活跃源 > 信息缺失纯磁力 > 确认死种(0做种)/空壳
     if (!hasValidRef) {
       score -= 360;
     }
     if (seeders != null && seeders <= 0) {
-      score -= 180;
+      score -= 220;
+    } else if (seeders != null && seeders > 0) {
+      score += 24; // 确认有活跃做种节点
     }
-    if (sizeBytes <= 0 && resolvedTorrentUrl.isEmpty) {
+    if (normalizedSizeBytes <= 0 &&
+        resolvedTorrentUrl.isEmpty &&
+        (seeders == null || seeders <= 0)) {
       score -= 140;
     }
     if (resolvedTorrentUrl.isNotEmpty) {
-      score += 12; // 带 .torrent 种子直链可秒级导入元数据
+      score += 18; // 带 .torrent 种子直链可秒级导入元数据
     }
 
     final shortSource = shortIndexSourceName(sourceSlotName);
@@ -946,7 +1099,7 @@ class MagnetSourceResolver {
       episodeNumber: ep,
       link: link,
       torrentUrl: resolvedTorrentUrl,
-      sizeBytes: sizeBytes,
+      sizeBytes: normalizedSizeBytes,
       sourceSlotName: sourceSlotName,
       priorityScore: score,
       seeders: seeders,
@@ -1042,8 +1195,9 @@ class MagnetSourceResolver {
       ),
       ' ',
     );
-    // 5. 方括号 8 位十六进制 CRC32 校验码（如 [10A4F8C2]）与括号内 4 位年份（如 [2022]）
+    // 5. 方括号 8 位十六进制 CRC32 校验码（如 [10A4F8C2]）、ISO 日期（2026-07-12）与括号内 4 位年份（如 [2022]）
     s = s.replaceAll(RegExp(r'\[[0-9A-Fa-f]{8}\]'), ' ');
+    s = s.replaceAll(RegExp(r'\b(?:19|20)\d{2}[-./]\d{1,2}[-./]\d{1,2}\b'), ' ');
     s = s.replaceAll(RegExp(r'[\[\(【](?:19|20)\d{2}[\]\)】]'), ' ');
     // 6. 独立季号标记（如 Season 2 / S2 / S02 / 第2季，注意保留 S01E05 连写格式供后续提取）
     s = s.replaceAll(
@@ -1137,17 +1291,27 @@ class MagnetSourceResolver {
       bool hasBatch = false;
       bool hasUnrangedBatch = false;
       bool isPriority = false;
+      bool hasDirectTorrent = false;
+      bool hasKnownSize = false;
+      int maxHealthTier = 0;
       int? maxSeeders;
-      int topScore = -1;
+      int topScore = -999999;
       String sampleSubTag = '';
       TorrentSourceCandidate representative = list.first;
 
       for (final c in list) {
         if (c.isPriorityFansub) isPriority = true;
+        if (c.hasDirectTorrentUrl) hasDirectTorrent = true;
+        if (c.hasKnownSize) hasKnownSize = true;
+        if (c.healthTier > maxHealthTier) maxHealthTier = c.healthTier;
         if (c.seeders != null && (maxSeeders == null || c.seeders! > maxSeeders)) {
           maxSeeders = c.seeders;
         }
-        if (c.priorityScore > topScore) {
+        // 组代表优先选健康档位更高、其次综合分更高的条目
+        final betterRep = c.healthTier > representative.healthTier ||
+            (c.healthTier == representative.healthTier &&
+                c.priorityScore > topScore);
+        if (betterRep || topScore == -999999) {
           topScore = c.priorityScore;
           sampleSubTag = c.subtitleTag;
           representative = c;
@@ -1182,19 +1346,20 @@ class MagnetSourceResolver {
           topPriorityScore: topScore,
           sampleSubtitleTag: sampleSubTag,
           representative: representative,
+          healthTier: maxHealthTier,
+          hasDirectTorrentUrl: hasDirectTorrent,
+          hasKnownSize: hasKnownSize,
         ),
       );
     });
 
     summaries.sort((a, b) {
-      // V4.3: 全组均为无效空壳/死种的沉底排在最后
-      final aLowHealth = a.representative.isLowHealth &&
-          (a.maxSeeders != null && a.maxSeeders! <= 0);
-      final bLowHealth = b.representative.isLowHealth &&
-          (b.maxSeeders != null && b.maxSeeders! <= 0);
-      if (aLowHealth != bLowHealth) {
-        return aLowHealth ? 1 : -1;
+      // V4.3.1 真实可用性优先排序：
+      // 1) 已验证活跃源（有正做种或 .torrent 直链，tier=2） > 信息缺失纯磁力（tier=1） > 确认死种/无效（tier=0）
+      if (a.healthTier != b.healthTier) {
+        return b.healthTier.compareTo(a.healthTier);
       }
+      // 2) 同可用性档位内：顶级白名单字幕组按口碑顺位优先置顶
       if (a.isPriorityFansub != b.isPriorityFansub) {
         return a.isPriorityFansub ? -1 : 1;
       }
@@ -1203,8 +1368,22 @@ class MagnetSourceResolver {
         final rankB = priorityFansubRank(b.subGroup, b.representative.title);
         if (rankA != rankB) return rankA.compareTo(rankB);
       }
+      // 3) 其次优先带简/繁中文字幕（避免英文 Nyaa Raw 压过有做种的中文字幕组）
+      final aHasCnSub =
+          a.representative.isSimplified || a.representative.isTraditional;
+      final bHasCnSub =
+          b.representative.isSimplified || b.representative.isTraditional;
+      if (aHasCnSub != bHasCnSub) {
+        return aHasCnSub ? -1 : 1;
+      }
+      // 4) 再按明确体积与综合分/做种数排序
+      if (a.hasKnownSize != b.hasKnownSize) {
+        return a.hasKnownSize ? -1 : 1;
+      }
       final byScore = b.topPriorityScore.compareTo(a.topPriorityScore);
       if (byScore != 0) return byScore;
+      final bySeed = (b.maxSeeders ?? -1).compareTo(a.maxSeeders ?? -1);
+      if (bySeed != 0) return bySeed;
       final byCov = b.coveredEpisodes.length.compareTo(a.coveredEpisodes.length);
       if (byCov != 0) return byCov;
       return b.itemCount.compareTo(a.itemCount);
@@ -1212,9 +1391,10 @@ class MagnetSourceResolver {
     return summaries;
   }
 
-  /// V4.1.1 / V4.3 智能自动锁定路线：
-  /// 在白名单顺位排序基础上，优先选择「明确包含当前目标集数且健康非空壳、非 0 做种」的最高顺位组；
-  /// 当白名单第 1 名缺少目标集数或该集仅剩死种时，自动顺延选中下一名可用组（如 LoliHouse / 樱都），杜绝锁死在不可播组上。
+  /// V4.3.1 智能自动锁定路线：
+  /// 1) 优先锁定包含目标集数的「已验证活跃源」（正做种或 .torrent 直链，白名单顺位优先）
+  /// 2) 其次锁定包含目标集数的「信息缺失但非死种」组
+  /// 3) 确认 0 做种的死种绝不自动抢先锁死
   static BtSourceGroupSummary? pickRecommendedGroup(
     List<TorrentSourceCandidate> candidates, {
     required int targetEpisode,
@@ -1238,38 +1418,31 @@ class MagnetSourceResolver {
           .toList();
     }
 
-    // 第一优先级：包含目标集数 且 至少有一条健康非死种/非空壳（hasValidTorrentRef && (seeders == null || seeders > 0)）
+    // 第一优先级：包含目标集数 且 属于已验证活跃源（正做种或 .torrent 直链）
     for (final g in groups) {
       final matches = matchingForGroup(g.subGroup);
-      if (matches.isNotEmpty &&
-          matches.any(
-            (c) =>
-                c.hasValidTorrentRef &&
-                (c.seeders == null || c.seeders! > 0) &&
-                (c.sizeBytes > 0 || c.torrentUrl.isNotEmpty),
-          )) {
+      if (matches.isNotEmpty && matches.any((c) => c.isVerifiedActive)) {
         return g;
       }
     }
 
-    // 第二优先级：包含目标集数且非 0 做种
+    // 第二优先级：包含目标集数 且 非确认死种（信息缺失但有效磁力）
     for (final g in groups) {
       final matches = matchingForGroup(g.subGroup);
-      if (matches.isNotEmpty &&
-          matches.any((c) => c.seeders == null || c.seeders! > 0)) {
+      if (matches.isNotEmpty && matches.any((c) => !c.isConfirmedDead)) {
         return g;
       }
     }
 
-    // 第三优先级：包含目标集数（即使显示 0 做种，仍可依赖 DHT/Tracker 尝试连接）
+    // 第三优先级：包含目标集数（仅剩 0 做种条目时的最后尝试）
     for (final g in groups) {
       if (matchingForGroup(g.subGroup).isNotEmpty) {
         return g;
       }
     }
 
-    // 兜底：无任何组命中该集时保留顺位第一组
-    return groups.first;
+    // 兜底：无任何组命中该集时优先返回首个非死种组
+    return groups.where((g) => !g.isConfirmedDead).firstOrNull ?? groups.first;
   }
 
   /// 在已锁定的固定字幕组内严格匹配目标集数；若该组未收录此集则返回 null（绝不静默跳组）

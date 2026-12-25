@@ -2823,26 +2823,188 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         Colors.white,
       );
 
-      // 5. UserDataStore theme.json 持久化往返
+      // 5. UserDataStore theme.json 持久化往返（首次默认「昼夜剧场」，已有配置严格尊重）
       final dir = await Directory.systemTemp.createTemp('arkacg_v43_theme_');
       try {
         final store = await UserDataStore.open(customRootDir: dir);
-        expect(store.themeConfig.baseMode, AppThemeBaseMode.light);
+        expect(store.themeConfig.baseMode, AppThemeBaseMode.hybrid);
 
         await store.saveThemeConfig(
           const AppThemeConfig(
-            baseMode: AppThemeBaseMode.hybrid,
+            baseMode: AppThemeBaseMode.light,
             accentColorValue: 0xFF8B5CF6,
           ),
         );
 
         final reloaded = await UserDataStore.open(customRootDir: dir);
-        expect(reloaded.themeConfig.baseMode, AppThemeBaseMode.hybrid);
+        expect(reloaded.themeConfig.baseMode, AppThemeBaseMode.light);
         expect(reloaded.themeConfig.accentColorValue, 0xFF8B5CF6);
         expect(File(p.join(dir.path, 'theme.json')).existsSync(), isTrue);
       } finally {
         if (dir.existsSync()) await dir.delete(recursive: true);
       }
+    });
+  });
+
+  group('V4.3.1 BT Metadata Fix (No Fake 0 MB), Batch Math & Availability-First Ranking', () {
+    test('parses Mikan namespaced <contentLength>, DMHY length=1 description fallback & never outputs 0 MB / 0.0 Mbps', () {
+      const mikanXml = '''<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>[喵萌奶茶屋&amp;LoliHouse] 相反的你和我 - 01 [WebRip 1080p HEVC-10bit][简繁日内封字幕]</title>
+      <torrent xmlns="https://mikanani.me/0.1/">
+        <contentLength>526385152</contentLength>
+      </torrent>
+      <enclosure type="application/x-bittorrent" length="24576" url="https://mikanani.me/Download/20261218/6ac6a31982d5525bb071530acaf5b1fdd9b75dc5.torrent" />
+    </item>
+  </channel>
+</rss>''';
+
+      final mikanItems = MagnetSourceResolver.parseRssXml(
+        mikanXml,
+        sourceSlotName: 'Mikan',
+      );
+      expect(mikanItems.length, 1);
+      expect(mikanItems.first.sizeBytes, 526385152);
+      expect(mikanItems.first.hasKnownSize, isTrue);
+      expect(mikanItems.first.formatSizeAndBitrate(), contains('502 MB'));
+      expect(mikanItems.first.hasDirectTorrentUrl, isTrue);
+
+      // DMHY enclosure length="1"：能从 description 提取则提取，提取不到则保留未知（严禁渲染 0 MB / 0.0 Mbps）
+      const dmhyXml = '''<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0">
+  <channel>
+    <item>
+      <title>[LoliHouse] 相反的你和我 - 02 [1080p][简中]</title>
+      <description><![CDATA[文件大小: 502.4MB，简繁内封字幕]]></description>
+      <enclosure url="magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567" length="1" type="application/x-bittorrent" />
+    </item>
+    <item>
+      <title>[SweetSub] 相反的你和我 - 03 [1080p][简中]</title>
+      <description><![CDATA[无体积描述文本]]></description>
+      <enclosure url="magnet:?xt=urn:btih:1123456789abcdef0123456789abcdef01234567" length="1" type="application/x-bittorrent" />
+    </item>
+  </channel>
+</rss>''';
+
+      final dmhyItems = MagnetSourceResolver.parseRssXml(
+        dmhyXml,
+        sourceSlotName: 'DMHY',
+      );
+      expect(dmhyItems.length, 2);
+      final withDescSize =
+          dmhyItems.firstWhere((c) => c.subGroup == 'LoliHouse');
+      expect(withDescSize.hasKnownSize, isTrue);
+      expect(withDescSize.sizeBytes, greaterThan(500 * 1024 * 1024));
+
+      final unknownSize = dmhyItems.firstWhere((c) => c.subGroup == 'SweetSub');
+      expect(unknownSize.sizeBytes, 0);
+      expect(unknownSize.hasKnownSize, isFalse);
+      expect(unknownSize.knownSizeBytes, isNull);
+      final formattedUnknown = unknownSize.formatSizeAndBitrate();
+      expect(formattedUnknown, '体积未知');
+      expect(formattedUnknown, isNot(contains('0 MB')));
+      expect(formattedUnknown, isNot(contains('0.0 Mbps')));
+    });
+
+    test('computes exact batch per-episode average size (5.03 GB / 15 eps = 343 MB/集)', () {
+      final totalBytes = (5.03 * 1024 * 1024 * 1024).round();
+      final batch = MagnetSourceResolver.analyzeCandidate(
+        title: '[7³ACG] 相反的你和我 [01-15 合集][BDrip 1080p x265][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:6ac6a31982d5525bb071530acaf5b1fdd9b75dc5',
+        sizeBytes: totalBytes,
+        sourceSlotName: 'Mikan',
+        seeders: 8,
+      );
+
+      expect(batch.isBatchPack, isTrue);
+      expect(batch.resolveBatchEpisodeCount(fallbackEpisodeCount: 12), 15);
+      final avgBytes = batch.computeAverageEpisodeBytes(fallbackEpisodeCount: 12)!;
+      expect((avgBytes / (1024 * 1024)).round(), 343);
+
+      final text = batch.formatSizeAndBitrate(fallbackEpisodeCount: 12);
+      expect(text, contains('5.03 GB'));
+      expect(text, contains('15集'));
+      expect(text, contains('均 343 MB/集'));
+      expect(text, isNot(contains('705 MB/集')));
+    });
+
+    test('ranks verified active sources (seeders / .torrent) above unverified bare-magnet whitelist entries and merges Nyaa JP aliases', () {
+      final nyaaAliases = MagnetSourceResolver.buildNyaaAliasKeywords(
+        primaryQuery: '相反的你和我',
+        titleCn: '相反的你和我 第二季',
+        originalTitle: '正反対な君と僕 第2期',
+      );
+      expect(nyaaAliases, containsAll(['相反的你和我', '正反対な君と僕']));
+
+      // 头部白名单但来自 DMHY 无体积、无做种、无 .torrent 直链（信息缺失纯磁力，tier=1）
+      final bareWhitelistNeko = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 相反的你和我 - 01 [1080p][简日双语]',
+        link: 'magnet:?xt=urn:btih:aaaa000011112222333344445555666677778888',
+        sizeBytes: 1, // DMHY 假 1 字节
+        sourceSlotName: 'DMHY',
+      );
+      // 确认 0 做种死种（tier=0）
+      final deadWhitelistVcb = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 相反的你和我 - 01 [BDRip 1080p][简中]',
+        link: 'magnet:?xt=urn:btih:bbbb000011112222333344445555666677778888',
+        sizeBytes: 620 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 0,
+      );
+      // 非白名单但已验证活跃源：8 做种 + 502 MB + 种子直链（tier=2）
+      final verifiedActive73 = MagnetSourceResolver.analyzeCandidate(
+        title: '[7³ACG] 相反的你和我 - 01 [BDrip 1080p x265][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:6ac6a31982d5525bb071530acaf5b1fdd9b75dc5',
+        torrentUrl:
+            'https://mikanani.me/Download/20261218/6ac6a31982d5525bb071530acaf5b1fdd9b75dc5.torrent',
+        sizeBytes: 502 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 8,
+      );
+
+      expect(verifiedActive73.healthTier, 2);
+      expect(bareWhitelistNeko.healthTier, 1);
+      expect(deadWhitelistVcb.healthTier, 0);
+
+      final groups = MagnetSourceResolver.summarizeSourceGroups([
+        bareWhitelistNeko,
+        deadWhitelistVcb,
+        verifiedActive73,
+      ]);
+      // 必须按 活跃已验证(7³ACG) > 信息缺失纯磁力(喵萌奶茶屋) > 确认死种(VCB-Studio) 排序
+      expect(
+        groups.map((g) => g.subGroup).toList(),
+        ['7³ACG', '喵萌奶茶屋', 'VCB-Studio'],
+      );
+
+      final autoLocked = MagnetSourceResolver.pickRecommendedGroup(
+        [bareWhitelistNeko, deadWhitelistVcb, verifiedActive73],
+        targetEpisode: 1,
+      );
+      expect(autoLocked, isNotNull);
+      expect(autoLocked!.subGroup, '7³ACG');
+
+      // 同 InfoHash 合并测试：DMHY(无做种无体积中文) + Nyaa(日文原名 + 12做种 + 520MB + .torrent)
+      final nyaaJpSameHash = MagnetSourceResolver.analyzeCandidate(
+        title: '[Nekomoe] Seihantai na Kimi to Boku 正反対な君と僕 - 01 [1080p]',
+        link: 'magnet:?xt=urn:btih:aaaa000011112222333344445555666677778888',
+        torrentUrl: 'https://nyaa.si/download/2199999.torrent',
+        sizeBytes: 520 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 12,
+      );
+      final fused = MagnetSourceResolver.mergeDuplicateCandidates([
+        bareWhitelistNeko,
+        nyaaJpSameHash,
+      ]);
+      expect(fused.length, 1);
+      expect(fused.first.subGroup, '喵萌奶茶屋'); // 保留中文白名单标题与字幕组
+      expect(fused.first.seeders, 12); // 补齐 Nyaa 真实做种数
+      expect(fused.first.sizeBytes, 520 * 1024 * 1024); // 补齐真实体积
+      expect(fused.first.hasDirectTorrentUrl, isTrue); // 补齐 .torrent 直链
+      expect(fused.first.healthTier, 2); // 跃升为已验证活跃源
     });
   });
 }

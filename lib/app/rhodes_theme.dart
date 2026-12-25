@@ -47,10 +47,10 @@ const List<ThemePresetColor> kThemePresetColors = [
   ThemePresetColor(name: '战术钛灰', hex: '#64748B', color: Color(0xFF64748B)),
 ];
 
-/// V4.3 持久化主题配置（保存于 `user_data/theme.json`）
+/// V4.3.1 持久化主题配置（保存于 `user_data/theme.json`；首次未保存时默认「昼夜剧场」）
 class AppThemeConfig {
   const AppThemeConfig({
-    this.baseMode = AppThemeBaseMode.light,
+    this.baseMode = AppThemeBaseMode.hybrid,
     this.accentColorValue = defaultAccentValue,
   });
 
@@ -64,7 +64,7 @@ class AppThemeConfig {
   String get accentHex => formatHexColor(accentColor);
 
   bool get isDefault =>
-      baseMode == AppThemeBaseMode.light &&
+      baseMode == AppThemeBaseMode.hybrid &&
       (accentColorValue | 0xFF000000) == defaultAccentValue;
 
   bool isDarkFor({bool isPlayerPage = false}) {

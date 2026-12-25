@@ -2071,9 +2071,10 @@ class PlayerPageState extends State<PlayerPage> {
               ),
             ),
 
-            // V4.3 播放页调色盘快捷按钮
+            // V4.3.1 播放页显性「主题」调色盘胶囊按钮（带当前强调色圆点）
             Tooltip(
-              message: '调色盘与主题配色',
+              message:
+                  '主题与调色盘（当前：${widget.controller.themeConfig.baseMode.label}）',
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
@@ -2082,19 +2083,46 @@ class PlayerPageState extends State<PlayerPage> {
                   ),
                   child: AnimatedContainer(
                     duration: const Duration(milliseconds: 160),
-                    width: 30,
-                    height: 30,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 5,
+                    ),
                     decoration: BoxDecoration(
-                      shape: BoxShape.circle,
+                      borderRadius: BorderRadius.circular(999),
                       color: _palettePopoverOpen ? p.accent : p.surfaceSubtle,
                       border: Border.all(
                         color: _palettePopoverOpen ? p.accent : p.borderSubtle,
                       ),
                     ),
-                    child: Icon(
-                      Icons.palette_outlined,
-                      size: 16,
-                      color: _palettePopoverOpen ? p.onAccent : p.accentText,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Container(
+                          width: 7.5,
+                          height: 7.5,
+                          decoration: BoxDecoration(
+                            color: _palettePopoverOpen ? p.onAccent : p.accent,
+                            shape: BoxShape.circle,
+                          ),
+                        ),
+                        const SizedBox(width: 5),
+                        Icon(
+                          Icons.palette_outlined,
+                          size: 14,
+                          color:
+                              _palettePopoverOpen ? p.onAccent : p.accentText,
+                        ),
+                        const SizedBox(width: 4),
+                        Text(
+                          '主题',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color:
+                                _palettePopoverOpen ? p.onAccent : p.textPrimary,
+                          ),
+                        ),
+                      ],
                     ),
                   ),
                 ),
@@ -4235,11 +4263,16 @@ class PlayerPageState extends State<PlayerPage> {
                                                     : p.textMuted,
                                               ),
                                               _MiniStatusBadge(
-                                                label: rep.formatSizeAndBitrate(
-                                                  fallbackEpisodeCount: epCount,
-                                                ),
+                                                label: rep.hasKnownSize
+                                                    ? rep.formatSizeAndBitrate(
+                                                        fallbackEpisodeCount:
+                                                            epCount,
+                                                      )
+                                                    : '体积未知',
                                                 bg: p.surfaceSubtle,
-                                                fg: p.textSecondary,
+                                                fg: rep.hasKnownSize
+                                                    ? p.textSecondary
+                                                    : p.textMuted,
                                               ),
                                               if (g.hasBatchPack)
                                                 _MiniStatusBadge(
@@ -4263,9 +4296,15 @@ class PlayerPageState extends State<PlayerPage> {
                                                       ? const Color(0xFFFCA5A5)
                                                       : const Color(0xFFDC2626),
                                                 )
+                                              else if (g.isConfirmedDead)
+                                                _MiniStatusBadge(
+                                                  label: '0 做种 · 死种',
+                                                  bg: p.surfaceSubtle,
+                                                  fg: p.textMuted,
+                                                )
                                               else if (isLowHealth)
                                                 _MiniStatusBadge(
-                                                  label: '可能较慢',
+                                                  label: '待验证',
                                                   bg: p.surfaceSubtle,
                                                   fg: p.textMuted,
                                                 ),
