@@ -74,9 +74,13 @@ class RankingSection extends StatefulWidget {
     required this.movieItems,
     required this.cacheManager,
     required this.onOpenPlayer,
+    this.onQuickPlay,
     this.selectedPastQuarter,
     this.isLoadingPastQuarter = false,
     this.onSelectPastQuarter,
+    this.sortMode = 'rank',
+    this.isLoadingSortMode = false,
+    this.onSelectSortMode,
     this.galleryStyle = 'stacked',
   });
 
@@ -86,9 +90,13 @@ class RankingSection extends StatefulWidget {
   final List<AnimeShowcaseItem> movieItems;
   final TempCacheManager cacheManager;
   final ValueChanged<AnimeShowcaseItem> onOpenPlayer;
+  final ValueChanged<AnimeShowcaseItem>? onQuickPlay;
   final AnimeSeasonQuarter? selectedPastQuarter;
   final bool isLoadingPastQuarter;
   final Future<void> Function(AnimeSeasonQuarter quarter)? onSelectPastQuarter;
+  final String sortMode; // 'heat' | 'rank'
+  final bool isLoadingSortMode;
+  final Future<void> Function(String mode)? onSelectSortMode;
   final String galleryStyle; // 'stacked' | 'flat'
 
   @override
@@ -272,6 +280,107 @@ class _RankingSectionState extends State<RankingSection> {
     );
   }
 
+  Widget _buildSortModeToggle() {
+    final isHeat = widget.sortMode == 'heat';
+    return FrostedGlassBox(
+      blur: 20,
+      borderRadius: BorderRadius.circular(999),
+      color: const Color(0xD9FFFFFF),
+      borderColor: Colors.white,
+      padding: const EdgeInsets.all(3.5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _sortModePill(
+            label: '人气热度',
+            icon: Icons.local_fire_department_rounded,
+            active: isHeat,
+            onTap: () {
+              if (!isHeat) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectSortMode?.call('heat');
+              }
+            },
+          ),
+          const SizedBox(width: 3),
+          _sortModePill(
+            label: '口碑评分',
+            icon: Icons.star_rounded,
+            active: !isHeat,
+            onTap: () {
+              if (isHeat) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectSortMode?.call('rank');
+              }
+            },
+          ),
+          if (widget.isLoadingSortMode) ...[
+            const SizedBox(width: 8),
+            const SizedBox(
+              width: 13,
+              height: 13,
+              child: CircularProgressIndicator(
+                strokeWidth: 2,
+                color: RhodesPalette.accentCyan,
+              ),
+            ),
+            const SizedBox(width: 6),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _sortModePill({
+    required String label,
+    required IconData icon,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      child: GestureDetector(
+        onTap: onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 170),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5.5),
+          decoration: BoxDecoration(
+            color: active ? RhodesPalette.accentCyan : Colors.transparent,
+            borderRadius: BorderRadius.circular(999),
+            boxShadow: active
+                ? const [
+                    BoxShadow(
+                      color: Color(0x2B18C8C4),
+                      blurRadius: 8,
+                      offset: Offset(0, 2),
+                    ),
+                  ]
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 13.5,
+                color: active ? Colors.white : RhodesPalette.textSecondary,
+              ),
+              const SizedBox(width: 4),
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                  color: active ? Colors.white : RhodesPalette.textSecondary,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final pool = _activePool;
@@ -284,48 +393,56 @@ class _RankingSectionState extends State<RankingSection> {
 
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final galleryHeight = (viewportHeight * 0.52).clamp(400.0, 480.0);
+    final modePrefix = widget.sortMode == 'heat' ? 'heat_' : '';
     final galleryCategoryKey = _selectedCat == 'past'
-        ? 'past_${_activePastQuarter.key}'
-        : _selectedCat;
+        ? '${modePrefix}past_${_activePastQuarter.key}'
+        : '$modePrefix$_selectedCat';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 36, 28, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Section Header + 「过去季度」专属历史季度选择条
+          // Section Header + 双榜维度切换（「人气热度」|「口碑评分」）+ 「过去季度」历史季度选择条
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             spacing: 14,
             runSpacing: 10,
             children: [
-              FrostedGlassBox(
-                blur: 20,
-                borderRadius: BorderRadius.circular(999),
-                color: const Color(0xD6FFFFFF),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 16,
-                  vertical: 7,
-                ),
-                child: const Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    CircleAvatar(
-                      radius: 5,
-                      backgroundColor: RhodesPalette.accentCyan,
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  FrostedGlassBox(
+                    blur: 20,
+                    borderRadius: BorderRadius.circular(999),
+                    color: const Color(0xD6FFFFFF),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 7,
                     ),
-                    SizedBox(width: 8),
-                    Text(
-                      '排行',
-                      style: TextStyle(
-                        fontSize: 15,
-                        fontWeight: FontWeight.w700,
-                        color: RhodesPalette.textMain,
-                      ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircleAvatar(
+                          radius: 5,
+                          backgroundColor: RhodesPalette.accentCyan,
+                        ),
+                        SizedBox(width: 8),
+                        Text(
+                          '排行',
+                          style: TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                            color: RhodesPalette.textMain,
+                          ),
+                        ),
+                      ],
                     ),
-                  ],
-                ),
+                  ),
+                  const SizedBox(width: 12),
+                  _buildSortModeToggle(),
+                ],
               ),
               if (_selectedCat == 'past') _buildPastQuarterSelectorBar(),
             ],
@@ -364,11 +481,13 @@ class _RankingSectionState extends State<RankingSection> {
               final gallery = _RankingCarouselGallery(
                 categoryKey: galleryCategoryKey,
                 items: top5,
-                isLoading: _selectedCat == 'past' && widget.isLoadingPastQuarter,
+                isLoading: widget.isLoadingSortMode ||
+                    (_selectedCat == 'past' && widget.isLoadingPastQuarter),
                 galleryHeight: galleryHeight,
                 galleryStyle: widget.galleryStyle,
                 cacheManager: widget.cacheManager,
                 onOpenPlayer: widget.onOpenPlayer,
+                onQuickPlay: widget.onQuickPlay,
               );
 
               if (wide) {
@@ -579,6 +698,7 @@ class _RankingCarouselGallery extends StatefulWidget {
     required this.galleryStyle,
     required this.cacheManager,
     required this.onOpenPlayer,
+    this.onQuickPlay,
   });
 
   final String categoryKey;
@@ -588,6 +708,7 @@ class _RankingCarouselGallery extends StatefulWidget {
   final String galleryStyle; // 'stacked' | 'flat'
   final TempCacheManager cacheManager;
   final ValueChanged<AnimeShowcaseItem> onOpenPlayer;
+  final ValueChanged<AnimeShowcaseItem>? onQuickPlay;
 
   @override
   State<_RankingCarouselGallery> createState() =>
@@ -956,7 +1077,7 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
               },
               onPlay: () {
                 if (isCentered) {
-                  widget.onOpenPlayer(item);
+                  (widget.onQuickPlay ?? widget.onOpenPlayer)(item);
                 } else {
                   _animateToVirtual(virtualIdx.toDouble());
                 }

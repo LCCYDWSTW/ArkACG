@@ -2418,4 +2418,202 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(ctrl.effectiveHudVisible, isFalse);
     });
   });
+
+  group('V4.2 Ranking Heat/Rank Dual-Mode, Movie WEB-Film Merge & Category Format Filter', () {
+    test('buildSearchRankingPayload switches cleanly between heat and rank across all/movie/season/past', () {
+      final now = DateTime(2026, 12, 25);
+
+      // 1. 人气热度：总排行
+      final allHeat = BangumiService.buildSearchRankingPayload(
+        category: 'all',
+        now: now,
+        sortMode: 'heat',
+      );
+      expect(allHeat['sort'], 'heat');
+      final allHeatFilter = allHeat['filter'] as Map<String, dynamic>;
+      expect(allHeatFilter['meta_tags'], ['日本']);
+      expect(allHeatFilter.containsKey('rank'), isFalse);
+
+      // 2. 人气热度：剧场排行
+      final movieHeat = BangumiService.buildSearchRankingPayload(
+        category: 'movie',
+        now: now,
+        sortMode: 'heat',
+      );
+      expect(movieHeat['sort'], 'heat');
+      final movieHeatFilter = movieHeat['filter'] as Map<String, dynamic>;
+      expect(movieHeatFilter['meta_tags'], ['日本', '剧场版']);
+
+      // 3. 人气热度 vs 口碑评分：过去季度
+      const pastQ = AnimeSeasonQuarter(year: 2024, quarter: 2);
+      final pastHeat = BangumiService.buildSearchRankingPayload(
+        category: 'past',
+        now: now,
+        pastQuarter: pastQ,
+        sortMode: 'heat',
+      );
+      expect(pastHeat['sort'], 'heat');
+      expect((pastHeat['filter'] as Map)['meta_tags'], ['日本', 'TV']);
+      expect((pastHeat['filter'] as Map).containsKey('rank'), isFalse);
+
+      final pastRank = BangumiService.buildSearchRankingPayload(
+        category: 'past',
+        now: now,
+        pastQuarter: pastQ,
+        sortMode: 'rank',
+      );
+      expect(pastRank['sort'], 'rank');
+      expect((pastRank['filter'] as Map)['rank'], ['>0']);
+    });
+
+    test('mergeMovieHeatWithWebFilms merges popular 1-ep WEB anime films, rejects series/shorts, deduplicates & sorts by heat', () {
+      final theatrical = [
+        const RemoteAnimeEntry(
+          id: 'bgm_160209',
+          bangumiId: 160209,
+          titleCn: '你的名字。',
+          titleOriginal: '君の名は。',
+          description: '新海诚现象级剧场版',
+          score: '8.0',
+          numericScore: 8.0,
+          ratingTotal: 25000,
+          collectionTotal: 42000,
+          year: 2016,
+          airDateStr: '2016-08-26',
+          airDay: 5,
+          airTime: '2016-08-26',
+          posterUrl: 'https://example.com/yourname.jpg',
+          totalEpisodes: 1,
+          categories: ['movie'],
+          rawMetaTags: ['日本', '剧场版'],
+        ),
+        const RemoteAnimeEntry(
+          id: 'bgm_500001',
+          bangumiId: 500001,
+          titleCn: '经典剧场版B',
+          titleOriginal: '劇場版アニメB',
+          description: '剧场版测试',
+          score: '7.9',
+          numericScore: 7.9,
+          ratingTotal: 8000,
+          collectionTotal: 15000,
+          year: 2023,
+          airDateStr: '2023-05-01',
+          airDay: 1,
+          airTime: '2023-05-01',
+          posterUrl: 'https://example.com/b.jpg',
+          totalEpisodes: 1,
+          categories: ['movie'],
+          rawMetaTags: ['日本', '剧场版'],
+        ),
+      ];
+
+      final webCandidates = [
+        // 重复条目（应去重）
+        theatrical.first,
+        // 单话高热流媒体动画电影（如《超时空辉夜姬》类型，应合并并按热度排到第 2 名）
+        const RemoteAnimeEntry(
+          id: 'bgm_600001',
+          bangumiId: 600001,
+          titleCn: '超时空辉夜姬',
+          titleOriginal: '超時空かぐや姫',
+          description: '热门流媒体单话动画长片',
+          score: '7.8',
+          numericScore: 7.8,
+          ratingTotal: 9500,
+          collectionTotal: 28000,
+          year: 2026,
+          airDateStr: '2026-01-22',
+          airDay: 4,
+          airTime: '2026-01-22',
+          posterUrl: 'https://example.com/kaguya.jpg',
+          totalEpisodes: 1,
+          categories: ['movie'],
+          rawMetaTags: ['日本', 'WEB'],
+        ),
+        // 多集 WEB 连载（totalEpisodes != 1，应排除）
+        const RemoteAnimeEntry(
+          id: 'bgm_600002',
+          bangumiId: 600002,
+          titleCn: '多集网飞番',
+          titleOriginal: 'ネットシリーズ',
+          description: '10集连载',
+          score: '8.2',
+          numericScore: 8.2,
+          ratingTotal: 12000,
+          collectionTotal: 35000,
+          year: 2025,
+          airDateStr: '2025-03-01',
+          airDay: 6,
+          airTime: '2025-03-01',
+          posterUrl: 'https://example.com/series.jpg',
+          totalEpisodes: 10,
+          categories: ['movie'],
+          rawMetaTags: ['日本', 'WEB'],
+        ),
+        // 短片/PV（应排除）
+        const RemoteAnimeEntry(
+          id: 'bgm_600003',
+          bangumiId: 600003,
+          titleCn: '某游戏联动宣传片PV',
+          titleOriginal: 'プロモ短片',
+          description: '短片',
+          score: '7.5',
+          numericScore: 7.5,
+          ratingTotal: 500,
+          collectionTotal: 30000,
+          year: 2025,
+          airDateStr: '2025-06-01',
+          airDay: 0,
+          airTime: '2025-06-01',
+          posterUrl: 'https://example.com/pv.jpg',
+          totalEpisodes: 1,
+          categories: ['movie'],
+          rawMetaTags: ['日本', 'WEB', '短片'],
+        ),
+      ];
+
+      final merged = BangumiService.mergeMovieHeatWithWebFilms(
+        theatricalMovies: theatrical,
+        webCandidates: webCandidates,
+      );
+
+      expect(merged.map((e) => e.id).toList(), [
+        'bgm_160209',
+        'bgm_600001',
+        'bgm_500001',
+      ]);
+    });
+
+    test('formatMetaTagFor and buildCategorySearchPayload intersect format, tags, studio, year & onlyJapanese cleanly', () {
+      expect(BangumiService.formatMetaTagFor('全部'), isNull);
+      expect(BangumiService.formatMetaTagFor('TV 番剧'), 'TV');
+      expect(BangumiService.formatMetaTagFor('剧场版'), '剧场版');
+      expect(BangumiService.formatMetaTagFor('OVA / 特别篇'), 'OVA');
+      expect(BangumiService.formatMetaTagFor('WEB 动画'), 'WEB');
+
+      final kyoaniMovies = BangumiService.buildCategorySearchPayload(
+        formatFilter: '剧场版',
+        tags: const ['治愈', '恋爱'],
+        studioTag: '京都动画',
+        yearFilter: '2015–2019',
+        sortBy: 'score',
+        onlyJapanese: true,
+      );
+      expect(kyoaniMovies['sort'], 'rank');
+      final filter = kyoaniMovies['filter'] as Map<String, dynamic>;
+      expect(filter['type'], [2]);
+      expect(filter['meta_tags'], ['日本', '剧场版']);
+      expect(filter['tag'], ['治愈', '恋爱', '京都动画']);
+      expect(filter['air_date'], ['>=2015-01-01', '<=2019-12-31']);
+      expect(filter['rank'], ['>0']);
+
+      // 关闭仅日番但保留剧场版形式时，meta_tags 仍正确携带 ['剧场版']
+      final allRegionMovies = BangumiService.buildCategorySearchPayload(
+        formatFilter: '剧场版',
+        onlyJapanese: false,
+      );
+      expect((allRegionMovies['filter'] as Map)['meta_tags'], ['剧场版']);
+    });
+  });
 }

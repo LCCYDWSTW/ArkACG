@@ -21,6 +21,7 @@ class BangumiDetailSection extends StatefulWidget {
     required this.onOpenRelatedAnime,
     required this.onShowToast,
     this.onBundleLoaded,
+    this.showSummaryInDetailCard = true,
   });
 
   final AppController controller;
@@ -29,6 +30,7 @@ class BangumiDetailSection extends StatefulWidget {
   final ValueChanged<AnimeShowcaseItem> onOpenRelatedAnime;
   final ValueChanged<String> onShowToast;
   final ValueChanged<BangumiSubjectBundle?>? onBundleLoaded;
+  final bool showSummaryInDetailCard;
 
   @override
   State<BangumiDetailSection> createState() => _BangumiDetailSectionState();
@@ -165,9 +167,11 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                       ),
                     ),
                     const SizedBox(width: 8),
-                    const Text(
-                      '剧情简介与评分分布',
-                      style: TextStyle(
+                    Text(
+                      widget.showSummaryInDetailCard
+                          ? '剧情简介与评分分布'
+                          : '评分分布与制作档案',
+                      style: const TextStyle(
                         fontSize: 15,
                         fontWeight: FontWeight.w700,
                         color: RhodesPalette.textMain,
@@ -262,23 +266,25 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                 ),
                 const SizedBox(height: 14),
 
-                // 剧情简介 + 评分分布
+                // 剧情简介 + 评分分布（在独立详情页中简介已在顶部 Hero 展示，此处聚焦评分分布与标签/制作档案）
                 LayoutBuilder(
                   builder: (context, box) {
                     final wide = box.maxWidth >= 780;
                     final leftInfo = Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        SelectableText(
-                          summaryText,
-                          style: const TextStyle(
-                            fontSize: 13.5,
-                            height: 1.72,
-                            color: RhodesPalette.textMain,
+                        if (widget.showSummaryInDetailCard)
+                          SelectableText(
+                            summaryText,
+                            style: const TextStyle(
+                              fontSize: 13.5,
+                              height: 1.72,
+                              color: RhodesPalette.textMain,
+                            ),
                           ),
-                        ),
                         if (tags.isNotEmpty) ...[
-                          const SizedBox(height: 12),
+                          if (widget.showSummaryInDetailCard)
+                            const SizedBox(height: 12),
                           Wrap(
                             spacing: 6,
                             runSpacing: 6,

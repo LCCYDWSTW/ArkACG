@@ -59,12 +59,23 @@ class AppController extends ChangeNotifier {
   bool _isLoadingCatalog = true;
   String _catalogSourceStatus = '正在同步 Bangumi 简中番剧库...';
   List<AnimeShowcaseItem> _heroItems = const [];
-  final Map<String, List<AnimeShowcaseItem>> _rankingByTab = {
-    'season': const [],
-    'past': const [],
-    'all': const [],
-    'movie': const [],
+  final Map<String, Map<String, List<AnimeShowcaseItem>>> _rankingByModeAndTab =
+      {
+    'rank': {
+      'season': const [],
+      'past': const [],
+      'all': const [],
+      'movie': const [],
+    },
+    'heat': {
+      'season': const [],
+      'past': const [],
+      'all': const [],
+      'movie': const [],
+    },
   };
+  String _rankingSortMode = 'rank'; // 'heat' | 'rank'
+  bool _isLoadingRankingMode = false;
   List<AnimeShowcaseItem> _calendarItemsJapanese = const [];
   List<AnimeShowcaseItem> _calendarItemsAll = const [];
   final Map<String, List<AnimeShowcaseItem>> _seasonScheduleCache = {};
@@ -90,8 +101,13 @@ class AppController extends ChangeNotifier {
   List<AnimeShowcaseItem> get calendarItemsAll => _calendarItemsAll;
   AnimeSeasonQuarter get selectedPastQuarter => _selectedPastQuarter;
   bool get isLoadingPastQuarter => _isLoadingPastQuarter;
-  List<AnimeShowcaseItem> rankingForTab(String tab) =>
-      _rankingByTab[tab] ?? const [];
+  String get rankingSortMode => _rankingSortMode;
+  bool get isLoadingRankingMode => _isLoadingRankingMode;
+  List<AnimeShowcaseItem> rankingForTab(String tab) {
+    final primary = _rankingByModeAndTab[_rankingSortMode]?[tab] ?? const [];
+    if (primary.isNotEmpty) return primary;
+    return _rankingByModeAndTab['rank']?[tab] ?? const [];
+  }
 
   /// V3.8 按任意历史季度获取「更新表」真实番剧（当季新番用清洗后的 /calendar，历史季按 YYYY + 季度动态拉取并缓存）
   Future<List<AnimeShowcaseItem>> loadSeasonSchedule(
@@ -119,12 +135,92 @@ class AppController extends ChangeNotifier {
     return mapped;
   }
 
-  /// V3.8 排行页「过去季度」切换任意历史年份/季度并实时拉取纯正日番榜单
+  /// V4.2 排行页切换「人气热度 (`heat`) / 口碑评分 (`rank`)」双维度并实时拉取四榜
+  Future<void> setRankingSortMode(String mode) async {
+    final normalized = mode == 'heat' ? 'heat' : 'rank';
+    if (_rankingSortMode == normalized &&
+        (_rankingByModeAndTab[normalized]?['all']?.isNotEmpty ?? false)) {
+      return;
+    }
+    _rankingSortMode = normalized;
+
+    final bucket = _rankingByModeAndTab[normalized]!;
+    final hasAllData = (bucket['all']?.isNotEmpty ?? false) &&
+        (bucket['movie']?.isNotEmpty ?? false);
+    if (hasAllData) {
+      _isLoadingRankingMode = false;
+      notifyListeners();
+      return;
+    }
+
+    _isLoadingRankingMode = true;
+    notifyListeners();
+
+    Future<List<RemoteAnimeEntry>> safeFetch(
+      Future<List<RemoteAnimeEntry>> Function() fn,
+      Future<List<RemoteAnimeEntry>?> Function() fallback,
+    ) async {
+      try {
+        final live = await fn();
+        if (live.isNotEmpty) return live;
+      } catch (_) {}
+      return (await fallback()) ?? const [];
+    }
+
+    final pastQ = _selectedPastQuarter;
+    final res = await Future.wait([
+      safeFetch(
+        () => bangumiService.fetchRanking('season', sortMode: normalized),
+        () => bangumiService.readCachedRanking('season', sortMode: normalized),
+      ),
+      safeFetch(
+        () => bangumiService.fetchRanking(
+          'past',
+          pastQuarter: pastQ,
+          sortMode: normalized,
+        ),
+        () => bangumiService.readCachedRanking(
+          'past',
+          pastQuarter: pastQ,
+          sortMode: normalized,
+        ),
+      ),
+      safeFetch(
+        () => bangumiService.fetchRanking('all', sortMode: normalized),
+        () => bangumiService.readCachedRanking('all', sortMode: normalized),
+      ),
+      safeFetch(
+        () => bangumiService.fetchRanking('movie', sortMode: normalized),
+        () => bangumiService.readCachedRanking('movie', sortMode: normalized),
+      ),
+    ]);
+
+    if (res[0].isNotEmpty) {
+      bucket['season'] = res[0].map(_entryToShowcase).toList();
+    }
+    if (res[1].isNotEmpty) {
+      final mappedPast = res[1].map(_entryToShowcase).toList();
+      bucket['past'] = mappedPast;
+      _pastQuarterRankingCache['${normalized}_${pastQ.key}'] = mappedPast;
+    }
+    if (res[2].isNotEmpty) {
+      bucket['all'] = res[2].map(_entryToShowcase).toList();
+    }
+    if (res[3].isNotEmpty) {
+      bucket['movie'] = res[3].map(_entryToShowcase).toList();
+    }
+
+    _isLoadingRankingMode = false;
+    notifyListeners();
+  }
+
+  /// V3.8 / V4.2 排行页「过去季度」切换任意历史年份/季度并按当前维度实时拉取纯正日番榜单
   Future<void> loadPastQuarterRanking(AnimeSeasonQuarter quarter) async {
     _selectedPastQuarter = quarter;
-    final key = quarter.key;
+    final mode = _rankingSortMode;
+    final key = '${mode}_${quarter.key}';
     if (_pastQuarterRankingCache.containsKey(key)) {
-      _rankingByTab['past'] = _pastQuarterRankingCache[key]!;
+      _rankingByModeAndTab[mode]!['past'] = _pastQuarterRankingCache[key]!;
       _isLoadingPastQuarter = false;
       notifyListeners();
       return;
@@ -138,23 +234,24 @@ class AppController extends ChangeNotifier {
       fetched = await bangumiService.fetchRanking(
         'past',
         pastQuarter: quarter,
+        sortMode: mode,
       );
     } catch (_) {
       fetched = (await bangumiService.readCachedRanking(
             'past',
             pastQuarter: quarter,
+            sortMode: mode,
           )) ??
           const [];
     }
 
-    // 防止快速连切季度时旧请求覆盖新选择
-    if (_selectedPastQuarter != quarter) return;
+    if (_selectedPastQuarter != quarter || _rankingSortMode != mode) return;
 
     final mapped = fetched.map(_entryToShowcase).toList();
     if (mapped.isNotEmpty) {
       _pastQuarterRankingCache[key] = mapped;
     }
-    _rankingByTab['past'] = mapped;
+    _rankingByModeAndTab[mode]!['past'] = mapped;
     _isLoadingPastQuarter = false;
     notifyListeners();
   }
@@ -277,14 +374,17 @@ class AppController extends ChangeNotifier {
 
       _calendarItemsJapanese = cleanedCalJp.map(_entryToShowcase).toList();
       _calendarItemsAll = cleanedCalAll.map(_entryToShowcase).toList();
-      _rankingByTab['season'] = season.map(_entryToShowcase).toList();
-      _rankingByTab['past'] = past.map(_entryToShowcase).toList();
+      _rankingByModeAndTab['rank']!['season'] =
+          season.map(_entryToShowcase).toList();
+      _rankingByModeAndTab['rank']!['past'] =
+          past.map(_entryToShowcase).toList();
       if (past.isNotEmpty) {
-        _pastQuarterRankingCache[_selectedPastQuarter.key] =
-            _rankingByTab['past']!;
+        _pastQuarterRankingCache['rank_${_selectedPastQuarter.key}'] =
+            _rankingByModeAndTab['rank']!['past']!;
       }
-      _rankingByTab['all'] = all.map(_entryToShowcase).toList();
-      _rankingByTab['movie'] = movie.map(_entryToShowcase).toList();
+      _rankingByModeAndTab['rank']!['all'] = all.map(_entryToShowcase).toList();
+      _rankingByModeAndTab['rank']!['movie'] =
+          movie.map(_entryToShowcase).toList();
       final selectedHeroes = selectQualifiedHeroEntries(
         seasonal: season,
         past: past,
@@ -371,23 +471,32 @@ class AppController extends ChangeNotifier {
     }
 
     final pastQ = _selectedPastQuarter;
+    final activeMode = _rankingSortMode;
     final results = await Future.wait([
       safeFetch(bangumiService.fetchCalendar, bangumiService.readCachedCalendar),
       safeFetch(
-        () => bangumiService.fetchRanking('season'),
-        () => bangumiService.readCachedRanking('season'),
+        () => bangumiService.fetchRanking('season', sortMode: activeMode),
+        () => bangumiService.readCachedRanking('season', sortMode: activeMode),
       ),
       safeFetch(
-        () => bangumiService.fetchRanking('past', pastQuarter: pastQ),
-        () => bangumiService.readCachedRanking('past', pastQuarter: pastQ),
+        () => bangumiService.fetchRanking(
+          'past',
+          pastQuarter: pastQ,
+          sortMode: activeMode,
+        ),
+        () => bangumiService.readCachedRanking(
+          'past',
+          pastQuarter: pastQ,
+          sortMode: activeMode,
+        ),
       ),
       safeFetch(
-        () => bangumiService.fetchRanking('all'),
-        () => bangumiService.readCachedRanking('all'),
+        () => bangumiService.fetchRanking('all', sortMode: activeMode),
+        () => bangumiService.readCachedRanking('all', sortMode: activeMode),
       ),
       safeFetch(
-        () => bangumiService.fetchRanking('movie'),
-        () => bangumiService.readCachedRanking('movie'),
+        () => bangumiService.fetchRanking('movie', sortMode: activeMode),
+        () => bangumiService.readCachedRanking('movie', sortMode: activeMode),
       ),
     ]);
 
@@ -411,19 +520,20 @@ class AppController extends ChangeNotifier {
       onlyJapanese: false,
     );
 
+    final modeBucket = _rankingByModeAndTab[activeMode]!;
     if (season.isNotEmpty) {
-      _rankingByTab['season'] = season.map(_entryToShowcase).toList();
+      modeBucket['season'] = season.map(_entryToShowcase).toList();
     }
     if (past.isNotEmpty && _selectedPastQuarter == pastQ) {
       final mappedPast = past.map(_entryToShowcase).toList();
-      _rankingByTab['past'] = mappedPast;
-      _pastQuarterRankingCache[pastQ.key] = mappedPast;
+      modeBucket['past'] = mappedPast;
+      _pastQuarterRankingCache['${activeMode}_${pastQ.key}'] = mappedPast;
     }
     if (all.isNotEmpty) {
-      _rankingByTab['all'] = all.map(_entryToShowcase).toList();
+      modeBucket['all'] = all.map(_entryToShowcase).toList();
     }
     if (movie.isNotEmpty) {
-      _rankingByTab['movie'] = movie.map(_entryToShowcase).toList();
+      modeBucket['movie'] = movie.map(_entryToShowcase).toList();
     }
     if (calendarRaw.isNotEmpty) {
       _calendarItemsJapanese = calendarJp.map(_entryToShowcase).toList();
@@ -1177,9 +1287,10 @@ class AppController extends ChangeNotifier {
     );
   }
 
-  /// V4.0 分类页多维组合筛选
+  /// V4.0 / V4.2 分类页多维组合筛选（新增 形式/载体 筛选）
   Future<({List<AnimeShowcaseItem> items, int total, bool hasMore})>
       fetchCategoryAnimePage({
+    String formatFilter = '全部',
     List<String> tags = const [],
     String? studio,
     String yearFilter = '全部',
@@ -1189,6 +1300,7 @@ class AppController extends ChangeNotifier {
     int offset = 0,
   }) async {
     final res = await bangumiService.fetchCategoryAnime(
+      formatFilter: formatFilter,
       tags: tags,
       studio: studio,
       yearFilter: yearFilter,

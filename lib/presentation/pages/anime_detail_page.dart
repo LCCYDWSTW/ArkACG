@@ -1,0 +1,1174 @@
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:ui';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:window_manager/window_manager.dart';
+
+import '../../app/app_controller.dart';
+import '../../app/rhodes_theme.dart';
+import '../../core/network/cached_image_provider.dart';
+import '../../core/services/bangumi_service.dart';
+import '../../core/storage/user_data_store.dart';
+import '../../domain/models/anime_models.dart';
+import '../player_modal/bangumi_detail_section.dart';
+
+/// V4.2 独立「动画标题详情页」：
+/// - 顶部氛围模糊 Hero：左高清竖版大海报 + 右主标题/原名/年份集数标签/大号 Bangumi 评分/完整简介 + 「▶ 立即观看」「收藏」「萌娘百科 ↗」
+/// - 下方主体区（统一 16px 圆角与间距）：紧凑横向选集网格（点击任意集数直接携带集数跳转播放页）+ 完整 Bangumi 评分分布/CV/Staff/系列关联
+class AnimeDetailPage extends StatefulWidget {
+  const AnimeDetailPage({
+    super.key,
+    required this.controller,
+    required this.item,
+    required this.onBack,
+    required this.onStartPlay,
+    required this.onOpenRelatedDetail,
+    required this.onShowToast,
+    required this.onMinimizeWindow,
+    required this.onToggleMaximizeWindow,
+    required this.onCloseApp,
+    required this.isWindowMaximized,
+  });
+
+  final AppController controller;
+  final AnimeShowcaseItem item;
+  final VoidCallback onBack;
+  final void Function(AnimeShowcaseItem item, {int? episode}) onStartPlay;
+  final ValueChanged<AnimeShowcaseItem> onOpenRelatedDetail;
+  final ValueChanged<String> onShowToast;
+  final VoidCallback onMinimizeWindow;
+  final VoidCallback onToggleMaximizeWindow;
+  final VoidCallback onCloseApp;
+  final bool isWindowMaximized;
+
+  @override
+  State<AnimeDetailPage> createState() => _AnimeDetailPageState();
+}
+
+class _AnimeDetailPageState extends State<AnimeDetailPage> {
+  BangumiSubjectBundle? _bundle;
+  int _epChunkIndex = 0;
+  bool _posterHovered = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.controller.addListener(_onControllerChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant AnimeDetailPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.item.work.id != oldWidget.item.work.id) {
+      _bundle = null;
+      _epChunkIndex = 0;
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.controller.removeListener(_onControllerChanged);
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _openMoegirlWiki(String title) async {
+    final encoded = Uri.encodeComponent(title.trim());
+    final url = 'https://zh.moegirl.org.cn/$encoded';
+    try {
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', url]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [url]);
+      } else {
+        await Process.run('xdg-open', [url]);
+      }
+      widget.onShowToast('已在浏览器打开萌娘百科：$title');
+    } catch (e) {
+      widget.onShowToast('无法打开浏览器：$e');
+    }
+  }
+
+  String _fmtTime(int sec) {
+    final s = sec < 0 ? 0 : sec;
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final work = widget.item.work;
+    final detail = _bundle?.detail;
+    final mem = widget.controller.getPlaybackMemory(work.id);
+    final resumeEp = mem != null && mem.episodeNumber > 0
+        ? mem.episodeNumber
+        : widget.item.lastEpisodeNumber;
+
+    final displayTitle = (detail?.displayTitle.isNotEmpty == true)
+        ? detail!.displayTitle
+        : work.title;
+    final originalSub = (detail?.name.isNotEmpty == true &&
+            detail!.name != displayTitle)
+        ? detail.name
+        : (work.originalTitle.isNotEmpty && work.originalTitle != displayTitle
+            ? work.originalTitle
+            : '');
+    final posterUrl = (detail?.posterUrl.isNotEmpty == true)
+        ? detail!.posterUrl
+        : (work.hasPoster ? work.posterUrl : work.bannerUrl);
+    final airDateLabel = (detail?.date.isNotEmpty == true)
+        ? '放送 ${detail!.date}'
+        : '${work.year}年';
+    final totalEps = (detail?.eps != null && detail!.eps > 0)
+        ? detail.eps
+        : work.totalEpisodes.clamp(1, 200);
+    final scoreStr = (detail != null && detail.score > 0)
+        ? detail.score.toStringAsFixed(1)
+        : (work.score.trim().isNotEmpty &&
+                work.score.trim() != '0' &&
+                work.score.trim() != '0.0'
+            ? work.score.trim()
+            : '暂无');
+    final ratingTotal = detail?.ratingTotal ?? 0;
+    final summaryText = (detail?.summary.isNotEmpty == true)
+        ? detail!.summary
+        : (work.description.isNotEmpty ? work.description : '暂无详细剧情简介');
+
+    final genreTags = ((detail != null && detail.tags.isNotEmpty)
+            ? detail.tags
+            : work.categories)
+        .where(
+          (c) => !const {
+            'all',
+            'season',
+            'seasonal',
+            'past',
+            'top',
+            'movie',
+            'calendar',
+            'local',
+            'category',
+            'search',
+            '日本',
+            'TV',
+          }.contains(c),
+        )
+        .take(6)
+        .toList();
+
+    return Material(
+      color: RhodesPalette.bgCanvas,
+      child: RhodesGlobalCanvas(
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SingleChildScrollView(
+              padding: const EdgeInsets.only(bottom: 48),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  // ==================== 1. 顶部氛围模糊 Hero 区 ====================
+                  _buildHeroBanner(
+                    posterUrl: posterUrl,
+                    displayTitle: displayTitle,
+                    originalSub: originalSub,
+                    airDateLabel: airDateLabel,
+                    totalEps: totalEps,
+                    scoreStr: scoreStr,
+                    ratingTotal: ratingTotal,
+                    rank: detail?.rank ?? 0,
+                    summaryText: summaryText,
+                    genreTags: genreTags,
+                    resumeEp: resumeEp,
+                    memory: mem,
+                  ),
+
+                  // ==================== 2. 下方主体内容区（选集 + 完整 Bangumi 资料） ====================
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    child: Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 1260),
+                        child: LayoutBuilder(
+                          builder: (context, box) {
+                            final contentW = box.maxWidth;
+                            return Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                const SizedBox(height: 16),
+                                _buildEpisodesCard(
+                                  totalEps: totalEps,
+                                  resumeEp: resumeEp,
+                                  memory: mem,
+                                ),
+                                BangumiDetailSection(
+                                  controller: widget.controller,
+                                  item: widget.item,
+                                  width: contentW,
+                                  showSummaryInDetailCard: false,
+                                  onBundleLoaded: (b) {
+                                    if (mounted) {
+                                      setState(() => _bundle = b);
+                                    }
+                                  },
+                                  onOpenRelatedAnime: widget.onOpenRelatedDetail,
+                                  onShowToast: widget.onShowToast,
+                                ),
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+
+            // ==================== 3. 悬浮 52px 轻磨砂顶栏（返回 + 拖动 + 窗口控制） ====================
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              height: 52,
+              child: _buildTopBar(displayTitle),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildTopBar(String displayTitle) {
+    return FrostedGlassBox(
+      blur: 20,
+      borderRadius: BorderRadius.zero,
+      showHorizontalBorder: false,
+      color: const Color(0xB8F8FAFC),
+      borderColor: const Color(0xCCFFFFFF),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x0A1C242B),
+          blurRadius: 12,
+          offset: Offset(0, 2),
+        ),
+      ],
+      child: Padding(
+        padding: const EdgeInsets.only(left: 18, right: 12),
+        child: Row(
+          children: [
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: widget.onBack,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: RhodesPalette.accentCyan,
+                    borderRadius: BorderRadius.circular(999),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x2818C8C4),
+                        blurRadius: 8,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.arrow_back_rounded,
+                        size: 15,
+                        color: Colors.white,
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        '返回',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 360),
+              child: Text(
+                displayTitle,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.textSecondary,
+                ),
+              ),
+            ),
+            const Expanded(
+              child: DragToMoveArea(
+                child: SizedBox.expand(),
+              ),
+            ),
+            if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) ...[
+              _DetailWinBtn(
+                icon: Icons.remove_rounded,
+                tooltip: '最小化',
+                onTap: widget.onMinimizeWindow,
+              ),
+              const SizedBox(width: 3),
+              _DetailWinBtn(
+                icon: widget.isWindowMaximized
+                    ? Icons.filter_none_rounded
+                    : Icons.crop_square_rounded,
+                iconSize: widget.isWindowMaximized ? 13 : 14,
+                tooltip: widget.isWindowMaximized ? '还原' : '最大化',
+                onTap: widget.onToggleMaximizeWindow,
+              ),
+              const SizedBox(width: 3),
+              _DetailWinBtn(
+                icon: Icons.close_rounded,
+                tooltip: '关闭并自动清理缓存',
+                isClose: true,
+                onTap: widget.onCloseApp,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildHeroBanner({
+    required String posterUrl,
+    required String displayTitle,
+    required String originalSub,
+    required String airDateLabel,
+    required int totalEps,
+    required String scoreStr,
+    required int ratingTotal,
+    required int rank,
+    required String summaryText,
+    required List<String> genreTags,
+    required int resumeEp,
+    required PlaybackMemoryEntry? memory,
+  }) {
+    final playButtonLabel = (memory != null && memory.episodeNumber > 0)
+        ? '继续观看 EP.${memory.episodeNumber.toString().padLeft(2, '0')}'
+        : '立即观看';
+
+    return Stack(
+      children: [
+        // 底层全幅高斯模糊氛围背景（无竖直裁切接缝）
+        if (posterUrl.isNotEmpty)
+          Positioned.fill(
+            child: ClipRect(
+              child: ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                child: Transform.scale(
+                  scale: 1.16,
+                  child: RhodesCachedImage(
+                    url: posterUrl,
+                    cacheManager: widget.controller.cacheManager,
+                    fit: BoxFit.cover,
+                    alignment: Alignment.center,
+                  ),
+                ),
+              ),
+            ),
+          ),
+
+        // 横向 + 底部平滑渐变可读性保护遮罩，自然融入下方罗德岛冷浅灰画布
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [
+                  const Color(0xFFEAF0F5).withValues(alpha: 0.88),
+                  const Color(0xFFEAF0F5).withValues(alpha: 0.72),
+                  const Color(0xFFEAF0F5).withValues(alpha: 0.56),
+                ],
+              ),
+            ),
+          ),
+        ),
+        Positioned.fill(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                stops: const [0.0, 0.62, 1.0],
+                colors: [
+                  const Color(0xFFF3F6FA).withValues(alpha: 0.42),
+                  const Color(0xFFE6EAEE).withValues(alpha: 0.25),
+                  RhodesPalette.bgCanvas,
+                ],
+              ),
+            ),
+          ),
+        ),
+
+        // 前景内容：左大海报 + 右标题/元数据/评分/简介/主行动按钮组
+        Padding(
+          padding: const EdgeInsets.fromLTRB(28, 76, 28, 26),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 1260),
+              child: LayoutBuilder(
+                builder: (context, box) {
+                  final wide = box.maxWidth >= 740;
+                  final posterW = wide ? 216.0 : 156.0;
+                  final posterH = wide ? 306.0 : 222.0;
+
+                  final posterWidget = MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    onEnter: (_) => setState(() => _posterHovered = true),
+                    onExit: (_) => setState(() => _posterHovered = false),
+                    child: GestureDetector(
+                      onTap: () => widget.onStartPlay(
+                        widget.item,
+                        episode: resumeEp,
+                      ),
+                      child: AnimatedScale(
+                        scale: _posterHovered ? 1.02 : 1.0,
+                        duration: const Duration(milliseconds: 200),
+                        curve: Curves.easeOutCubic,
+                        child: Container(
+                          width: posterW,
+                          height: posterH,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                              color: Colors.white.withValues(alpha: 0.85),
+                              width: 1.5,
+                            ),
+                            boxShadow: const [
+                              BoxShadow(
+                                color: Color(0x300F172A),
+                                blurRadius: 28,
+                                offset: Offset(0, 12),
+                              ),
+                              BoxShadow(
+                                color: Color(0x140F172A),
+                                blurRadius: 8,
+                                offset: Offset(0, 3),
+                              ),
+                            ],
+                          ),
+                          child: ClipRRect(
+                            borderRadius: BorderRadius.circular(14.5),
+                            child: posterUrl.isNotEmpty
+                                ? RhodesCachedImage(
+                                    url: posterUrl,
+                                    cacheManager:
+                                        widget.controller.cacheManager,
+                                    width: posterW,
+                                    height: posterH,
+                                    cacheWidth: 640,
+                                    fit: BoxFit.cover,
+                                    alignment: const Alignment(0, -0.15),
+                                  )
+                                : Container(
+                                    color: const Color(0xFF151E2E),
+                                    alignment: Alignment.center,
+                                    child: const Icon(
+                                      Icons.movie_filter_rounded,
+                                      size: 44,
+                                      color: RhodesPalette.accentCyan,
+                                    ),
+                                  ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+
+                  final infoWidget = Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      // 标题 + 大号 Bangumi 评分徽章
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  displayTitle,
+                                  style: const TextStyle(
+                                    fontSize: 30,
+                                    fontWeight: FontWeight.w800,
+                                    height: 1.2,
+                                    color: RhodesPalette.textMain,
+                                    letterSpacing: -0.3,
+                                  ),
+                                ),
+                                if (originalSub.isNotEmpty) ...[
+                                  const SizedBox(height: 5),
+                                  Text(
+                                    originalSub,
+                                    style: const TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w500,
+                                      color: RhodesPalette.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                          const SizedBox(width: 16),
+                          // 大号 Bangumi 评分与排名徽章
+                          Container(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 9,
+                            ),
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.88),
+                              borderRadius: BorderRadius.circular(14),
+                              border: Border.all(
+                                color: RhodesPalette.accentGold
+                                    .withValues(alpha: 0.42),
+                              ),
+                              boxShadow: const [
+                                BoxShadow(
+                                  color: Color(0x120F172A),
+                                  blurRadius: 12,
+                                  offset: Offset(0, 4),
+                                ),
+                              ],
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.end,
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.star_rounded,
+                                      size: 20,
+                                      color: RhodesPalette.accentAmber,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      scoreStr,
+                                      style: RhodesPalette.mono(
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.w800,
+                                        color: RhodesPalette.accentAmber,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                if (ratingTotal > 0 || rank > 0) ...[
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    [
+                                      if (ratingTotal > 0) '$ratingTotal人评',
+                                      if (rank > 0) 'Bangumi #$rank',
+                                    ].join(' · '),
+                                    style: RhodesPalette.mono(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: RhodesPalette.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+
+                      // 元信息胶囊行（放送日期 / 全集数 / 核心题材）
+                      Wrap(
+                        spacing: 7,
+                        runSpacing: 7,
+                        children: [
+                          _metaChip(airDateLabel, strong: true),
+                          _metaChip('全 $totalEps 话', strong: true),
+                          for (final tag in genreTags) _metaChip(tag),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+
+                      // 完整剧情简介
+                      Container(
+                        constraints: const BoxConstraints(maxWidth: 820),
+                        child: SelectableText(
+                          summaryText,
+                          style: const TextStyle(
+                            fontSize: 13.8,
+                            height: 1.72,
+                            color: RhodesPalette.textMain,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 20),
+
+                      // 主行动按钮组：▶ 立即观看（自动接断点集数）+ 收藏/追番状态 + 萌娘百科 ↗
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 10,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => widget.onStartPlay(
+                                widget.item,
+                                episode: resumeEp,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 22,
+                                  vertical: 11,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: RhodesPalette.accentCyan,
+                                  borderRadius: BorderRadius.circular(999),
+                                  boxShadow: const [
+                                    BoxShadow(
+                                      color: Color(0x3D18C8C4),
+                                      blurRadius: 16,
+                                      offset: Offset(0, 6),
+                                    ),
+                                  ],
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(
+                                      Icons.play_arrow_rounded,
+                                      size: 20,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 6),
+                                    Text(
+                                      playButtonLabel,
+                                      style: const TextStyle(
+                                        fontSize: 14,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                          _buildCollectionButton(),
+                          MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: () => _openMoegirlWiki(displayTitle),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 15,
+                                  vertical: 10,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.88),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: RhodesPalette.accentCyan
+                                        .withValues(alpha: 0.38),
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Text(
+                                      '萌娘百科',
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
+                                        color: RhodesPalette.accentCyanDark,
+                                      ),
+                                    ),
+                                    SizedBox(width: 4),
+                                    Icon(
+                                      Icons.north_east_rounded,
+                                      size: 14.5,
+                                      color: RhodesPalette.accentCyanDark,
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  );
+
+                  if (!wide) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        posterWidget,
+                        const SizedBox(height: 18),
+                        infoWidget,
+                      ],
+                    );
+                  }
+
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      posterWidget,
+                      const SizedBox(width: 28),
+                      Expanded(child: infoWidget),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildEpisodesCard({
+    required int totalEps,
+    required int resumeEp,
+    required PlaybackMemoryEntry? memory,
+  }) {
+    const chunkSize = 30;
+    final safeTotal = totalEps.clamp(1, 200);
+    final chunkCount = (safeTotal / chunkSize).ceil();
+    final activeChunk = _epChunkIndex.clamp(0, chunkCount - 1);
+    final startEp = activeChunk * chunkSize + 1;
+    final endEp = math.min((activeChunk + 1) * chunkSize, safeTotal);
+
+    final hintLabel = (memory != null && memory.episodeNumber > 0)
+        ? '上次看到 EP.${memory.episodeNumber.toString().padLeft(2, '0')} · ${_fmtTime(memory.positionSeconds)}（${memory.sourceRouteBadge}）'
+        : '点击任意集数直接进入播放页';
+
+    return Container(
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.93),
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: const Color(0xFFE3E8EE)),
+        boxShadow: const [
+          BoxShadow(
+            color: Color(0x0C1C242B),
+            blurRadius: 16,
+            offset: Offset(0, 4),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 3.5,
+                height: 16,
+                decoration: BoxDecoration(
+                  color: RhodesPalette.accentCyan,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                '选集',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w700,
+                  color: RhodesPalette.textMain,
+                ),
+              ),
+              const SizedBox(width: 10),
+              Flexible(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: RhodesPalette.accentCyan.withValues(alpha: 0.11),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    hintLabel,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w600,
+                      color: RhodesPalette.accentCyanDark,
+                    ),
+                  ),
+                ),
+              ),
+              const Spacer(),
+              if (chunkCount > 1) ...[
+                Wrap(
+                  spacing: 5,
+                  children: List.generate(math.min(chunkCount, 6), (c) {
+                    final s = c * chunkSize + 1;
+                    final e = math.min((c + 1) * chunkSize, safeTotal);
+                    final active = c == activeChunk;
+                    return MouseRegion(
+                      cursor: SystemMouseCursors.click,
+                      child: GestureDetector(
+                        onTap: () => setState(() => _epChunkIndex = c),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: active
+                                ? RhodesPalette.accentCyan
+                                : const Color(0xFFF1F5F9),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${s.toString().padLeft(2, '0')}–${e.toString().padLeft(2, '0')}',
+                            style: RhodesPalette.mono(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: active
+                                  ? Colors.white
+                                  : RhodesPalette.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    );
+                  }),
+                ),
+                const SizedBox(width: 12),
+              ],
+              Text(
+                '共 $safeTotal 集',
+                style: RhodesPalette.mono(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  color: RhodesPalette.textMuted,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: List.generate(endEp - startEp + 1, (i) {
+              final ep = startEp + i;
+              final isLastWatched =
+                  memory != null && memory.episodeNumber == ep;
+              return _DetailEpisodeButton(
+                label: ep.toString().padLeft(2, '0'),
+                highlighted: isLastWatched,
+                onTap: () => widget.onStartPlay(widget.item, episode: ep),
+              );
+            }),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCollectionButton() {
+    final currentStatus =
+        widget.controller.getCollectionStatus(widget.item.work.id);
+    final isCollected = currentStatus != null;
+
+    return PopupMenuButton<String>(
+      tooltip: '收藏与追番状态',
+      onSelected: (val) async {
+        if (val == 'none') {
+          await widget.controller.setCollectionStatus(widget.item, null);
+          widget.onShowToast('已移出收藏');
+        } else {
+          final st = CollectionStatus.fromKey(val);
+          await widget.controller.setCollectionStatus(widget.item, st);
+          widget.onShowToast('已标记为「${st.label}」');
+        }
+      },
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+      color: const Color(0xF8FFFFFF),
+      itemBuilder: (_) => [
+        PopupMenuItem(
+          value: 'watching',
+          height: 36,
+          child: Row(
+            children: [
+              Icon(
+                Icons.play_circle_outline_rounded,
+                size: 16,
+                color: currentStatus == CollectionStatus.watching
+                    ? RhodesPalette.accentCyanDark
+                    : RhodesPalette.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              const Text('在看', style: TextStyle(fontSize: 12.5)),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'wish',
+          height: 36,
+          child: Row(
+            children: [
+              Icon(
+                Icons.bookmark_border_rounded,
+                size: 16,
+                color: currentStatus == CollectionStatus.wish
+                    ? RhodesPalette.accentCyanDark
+                    : RhodesPalette.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              const Text('想看', style: TextStyle(fontSize: 12.5)),
+            ],
+          ),
+        ),
+        PopupMenuItem(
+          value: 'watched',
+          height: 36,
+          child: Row(
+            children: [
+              Icon(
+                Icons.check_circle_outline_rounded,
+                size: 16,
+                color: currentStatus == CollectionStatus.watched
+                    ? RhodesPalette.accentCyanDark
+                    : RhodesPalette.textSecondary,
+              ),
+              const SizedBox(width: 8),
+              const Text('看过', style: TextStyle(fontSize: 12.5)),
+            ],
+          ),
+        ),
+        if (isCollected)
+          const PopupMenuItem(
+            value: 'none',
+            height: 36,
+            child: Row(
+              children: [
+                Icon(
+                  Icons.star_outline_rounded,
+                  size: 16,
+                  color: Color(0xFFDC2626),
+                ),
+                SizedBox(width: 8),
+                Text(
+                  '取消收藏',
+                  style: TextStyle(fontSize: 12.5, color: Color(0xFFDC2626)),
+                ),
+              ],
+            ),
+          ),
+      ],
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 160),
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+        decoration: BoxDecoration(
+          color: isCollected
+              ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
+              : Colors.white.withValues(alpha: 0.90),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: isCollected
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
+                : const Color(0xFFD5E0EC),
+          ),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              isCollected ? Icons.star_rounded : Icons.star_border_rounded,
+              size: 16,
+              color: isCollected
+                  ? RhodesPalette.accentCyanDark
+                  : RhodesPalette.textSecondary,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              isCollected ? currentStatus.label : '收藏 / 追番',
+              style: TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+                color: isCollected
+                    ? RhodesPalette.accentCyanDark
+                    : RhodesPalette.textMain,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _metaChip(String text, {bool strong = false}) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+      decoration: BoxDecoration(
+        color: strong
+            ? Colors.white.withValues(alpha: 0.88)
+            : Colors.white.withValues(alpha: 0.66),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: strong ? const Color(0xFFD8E3EE) : const Color(0xFFE2E8F0),
+        ),
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: strong ? FontWeight.w700 : FontWeight.w600,
+          color: strong ? RhodesPalette.textMain : RhodesPalette.textSecondary,
+        ),
+      ),
+    );
+  }
+}
+
+class _DetailEpisodeButton extends StatefulWidget {
+  const _DetailEpisodeButton({
+    required this.label,
+    required this.highlighted,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool highlighted;
+  final VoidCallback onTap;
+
+  @override
+  State<_DetailEpisodeButton> createState() => _DetailEpisodeButtonState();
+}
+
+class _DetailEpisodeButtonState extends State<_DetailEpisodeButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final active = widget.highlighted;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          width: 70,
+          height: 38,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            color: active
+                ? RhodesPalette.accentCyan
+                : (_hovered
+                    ? RhodesPalette.accentCyan.withValues(alpha: 0.12)
+                    : const Color(0xFFF3F6FA)),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(
+              color: active
+                  ? RhodesPalette.accentCyan
+                  : (_hovered
+                      ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
+                      : const Color(0xFFE2E8F0)),
+            ),
+          ),
+          child: Text(
+            widget.label,
+            style: RhodesPalette.mono(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w700,
+              color: active
+                  ? Colors.white
+                  : (_hovered
+                      ? RhodesPalette.accentCyanDark
+                      : RhodesPalette.textSecondary),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DetailWinBtn extends StatefulWidget {
+  const _DetailWinBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.isClose = false,
+    this.iconSize = 15,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback onTap;
+  final bool isClose;
+  final double iconSize;
+
+  @override
+  State<_DetailWinBtn> createState() => _DetailWinBtnState();
+}
+
+class _DetailWinBtnState extends State<_DetailWinBtn> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return Tooltip(
+      message: widget.tooltip,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            width: 30,
+            height: 28,
+            alignment: Alignment.center,
+            decoration: BoxDecoration(
+              color: _hovered
+                  ? (widget.isClose
+                      ? const Color(0xFFE11D48)
+                      : const Color(0x180F172A))
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(8),
+            ),
+            child: Icon(
+              widget.icon,
+              size: widget.iconSize,
+              color: _hovered && widget.isClose
+                  ? Colors.white
+                  : RhodesPalette.textSecondary,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}

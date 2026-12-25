@@ -16,31 +16,36 @@ import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/kazumi/kazumi_rule.dart';
 import '../../core/network/cached_image_provider.dart';
-import '../../core/services/bangumi_service.dart';
 import '../../core/services/magnet_source_resolver.dart';
 import '../../core/services/player_backdrop_picker.dart';
 import '../../core/storage/user_data_store.dart';
 import '../../core/streaming/torrserver_manager.dart';
 import '../../domain/models/anime_models.dart';
-import 'bangumi_detail_section.dart';
 import 'player_hud_controller.dart';
 import 'player_shortcut_guard.dart';
 
 enum PlayerSourceMode { online, bt, local }
 
-/// V3.5 一屏剧场播放页（左 16:9 视频 + 右侧等高片源栏 + 底部通栏选集 + 播控条字幕浮层）：
-/// - 居中主容器最大宽 1440px，左右留白 24px；1080p/2K 桌面窗口下一屏完整容纳
-/// - 顶栏 52px：左「← 返回 + 番剧标题 + 评分 + EP.XX + 实时硬件/网速胶囊」| 中拖动区 | 右 `- □ ×`
-/// - 中段严格等高：左 16:9 圆角视频卡片（`videoWidth × videoHeight`）+ 16px 间距 + 右侧片源面板（`sideWidth × videoHeight`，内部局部滚动）
-/// - 底部通栏选集卡片：宽度 = `videoWidth + 16 + sideWidth`，左右边缘与上方严丝合缝对齐
-/// - 移除独立字幕/状态大卡片，字幕轨道/外挂 ASS/OpenCC 繁转简/时间轴偏移收纳进播放器底部控制条「字幕」向上浮层
+// V4.2 暗色战术剧场统一配色（彻底消除左黑右白生硬割裂）
+const Color _kTheaterBg = Color(0xFF0E131B);
+const Color _kTheaterTopBar = Color(0xEB131A25);
+const Color _kTheaterPanel = Color(0xFF161E2B);
+const Color _kTheaterCard = Color(0xFF1D2737);
+const Color _kTheaterBorder = Color(0xFF273548);
+const Color _kTheaterText = Color(0xFFF1F5F9);
+const Color _kTheaterSubText = Color(0xFF94A3B8);
+
+/// V4.2 一屏暗色沉浸剧场播放页（左 16:9 视频 + 右侧暗色战术片源栏 + 底部紧凑选集 + 顶栏「番剧详情」跳转）：
+/// - 专注一屏观影体验，完整简介/评分分布/CV/Staff/系列关联已独立迁移至 AnimeDetailPage
 class PlayerPage extends StatefulWidget {
   const PlayerPage({
     super.key,
     required this.controller,
     required this.item,
+    this.initialEpisode,
     this.initialVideoPath,
     required this.onBack,
+    this.onOpenDetail,
     required this.onOpenRuleManager,
     required this.onShowToast,
     required this.onMinimizeWindow,
@@ -52,8 +57,10 @@ class PlayerPage extends StatefulWidget {
 
   final AppController controller;
   final AnimeShowcaseItem item;
+  final int? initialEpisode;
   final String? initialVideoPath;
   final VoidCallback onBack;
+  final VoidCallback? onOpenDetail;
   final VoidCallback onOpenRuleManager;
   final ValueChanged<String> onShowToast;
   final VoidCallback onMinimizeWindow;
@@ -80,7 +87,6 @@ class PlayerPageState extends State<PlayerPage> {
   late final PlayerHudController _hudCtrl;
   bool _subtitlePopoverOpen = false;
   bool _isDropHovering = false;
-  BangumiSubjectBundle? _detailBundle;
   String _lastHwdecBadge = '';
 
   // V4.0: 快捷键长按 2.0x 倍速 / OSD / 截图动作提示 / 续播提示
@@ -182,7 +188,9 @@ class PlayerPageState extends State<PlayerPage> {
     _hudCtrl = PlayerHudController();
     widget.controller.addListener(_onControllerUpdated);
 
-    _activeEp = widget.item.lastEpisodeNumber;
+    _activeEp = (widget.initialEpisode != null && widget.initialEpisode! > 0)
+        ? widget.initialEpisode!
+        : widget.item.lastEpisodeNumber;
     _t2sEnabled = widget.controller.settings.defaultT2sEnabled;
     _onlineSearchCtrl = TextEditingController(
       text: MagnetSourceResolver.cleanSearchKeyword(widget.item.work.title),
@@ -234,7 +242,6 @@ class PlayerPageState extends State<PlayerPage> {
       _hudCtrl.updatePlaybackState(isRealMedia: false, isPlaying: false);
       _posNotifier.value = Duration.zero;
       _bufNotifier.value = Duration.zero;
-      _detailBundle = null;
       _hasFirstVideoFrame = false;
       _mpvVideoWidth = 0;
       _pipelineError = null;
@@ -261,9 +268,14 @@ class PlayerPageState extends State<PlayerPage> {
       _sourceMode = PlayerSourceMode.online;
       _rememberedOnlineRuleName = '';
       _rememberedRoadIndex = 0;
+      if (widget.initialEpisode != null && widget.initialEpisode! > 0) {
+        _activeEp = widget.initialEpisode!;
+      }
       return;
     }
-    _activeEp = mem.episodeNumber > 0 ? mem.episodeNumber : _activeEp;
+    _activeEp = (widget.initialEpisode != null && widget.initialEpisode! > 0)
+        ? widget.initialEpisode!
+        : (mem.episodeNumber > 0 ? mem.episodeNumber : _activeEp);
     _sourceMode = switch (mem.sourceMode) {
       'bt' => PlayerSourceMode.bt,
       'local' => PlayerSourceMode.local,
@@ -1426,21 +1438,18 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Future<void> _openMoegirlWiki(String title) async {
-    final encoded = Uri.encodeComponent(title.trim());
-    final url = 'https://zh.moegirl.org.cn/$encoded';
-    try {
-      if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', url]);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', [url]);
-      } else {
-        await Process.run('xdg-open', [url]);
-      }
-      widget.onShowToast('已在浏览器打开萌娘百科：$title');
-    } catch (e) {
-      widget.onShowToast('无法打开浏览器：$e');
+  Future<void> _handleOpenDetail() async {
+    await _persistCurrentProgress();
+    if (_cinemaMode) {
+      await _toggleCinemaMode(false);
     }
+    await widget.controller.mpvService.stopRealMedia();
+    if (_activeTorrHash != null) {
+      await widget.controller.torrServer.dropTorrent(_activeTorrHash!);
+      _activeTorrHash = null;
+      _activeTorrStreamInfo = null;
+    }
+    widget.onOpenDetail?.call();
   }
 
   Future<void> _toggleCinemaMode([bool? force]) async {
@@ -1662,155 +1671,123 @@ class PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    // 2. V4.1.2 一屏剧场主布局：极窄边距 + 左 16:9 大视频 + 右战术冷灰等高片源栏 + 底部「动画标题+选集」融合主卡片
+    // 2. V4.2 暗色一体剧场主布局：左 16:9 大视频 + 右暗色战术片源栏 + 底部紧凑选集（无冗余简介/声优堆砌）
     return Material(
-      color: RhodesPalette.bgCanvas,
-      child: RhodesGlobalCanvas(
-        child: Column(
-          children: [
-            _buildTopBar(gpuShort: gpuShort, gpuStatusBadge: gpuStatusBadge),
-            Expanded(
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final viewportW = constraints.maxWidth;
-                  final viewportH = constraints.maxHeight;
-                  const hMargin = 18.0;
-                  const midGap = 14.0;
-                  const bottomGap = 16.0;
+      color: _kTheaterBg,
+      child: Column(
+        children: [
+          _buildTopBar(gpuShort: gpuShort, gpuStatusBadge: gpuStatusBadge),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final viewportW = constraints.maxWidth;
+                final viewportH = constraints.maxHeight;
+                const hMargin = 18.0;
+                const midGap = 14.0;
+                const bottomGap = 14.0;
 
-                  final fullStageW = math.max(320.0, viewportW - hMargin * 2);
-                  final isTheaterRow = fullStageW >= 880.0;
+                final fullStageW = math.max(320.0, viewportW - hMargin * 2);
+                final isTheaterRow = fullStageW >= 880.0;
 
-                  if (!isTheaterRow) {
-                    final videoH = fullStageW * 9.0 / 16.0;
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(
-                        hMargin,
-                        12,
-                        hMargin,
-                        20,
-                      ),
-                      child: SizedBox(
-                        width: fullStageW,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            _buildRoundedVideoCard(
-                              width: fullStageW,
-                              height: videoH,
-                            ),
-                            const SizedBox(height: bottomGap),
-                            _buildRightSourcePanel(
-                              width: fullStageW,
-                              height: 360,
-                            ),
-                            const SizedBox(height: bottomGap),
-                            _buildTitleAndEpisodesCard(width: fullStageW),
-                            BangumiDetailSection(
-                              controller: widget.controller,
-                              item: widget.item,
-                              width: fullStageW,
-                              onBundleLoaded: (bundle) {
-                                if (mounted) {
-                                  setState(() => _detailBundle = bundle);
-                                }
-                              },
-                              onOpenRelatedAnime: (relItem) {
-                                widget.onSwitchAnime?.call(relItem);
-                              },
-                              onShowToast: widget.onShowToast,
-                            ),
-                          ],
-                        ),
-                      ),
-                    );
-                  }
-
-                  const reserveEpisodesH = 112.0;
-                  final availMiddleH =
-                      (viewportH - 26.0 - bottomGap - reserveEpisodesH)
-                          .clamp(380.0, 820.0);
-                  final minSide = fullStageW >= 1360.0 ? 420.0 : 380.0;
-
-                  double videoHeight = availMiddleH;
-                  double videoWidth = videoHeight * 16.0 / 9.0;
-                  double sideWidth = fullStageW - videoWidth - midGap;
-
-                  if (sideWidth < minSide) {
-                    sideWidth = minSide;
-                    videoWidth =
-                        math.max(460.0, fullStageW - sideWidth - midGap);
-                    videoHeight = videoWidth * 9.0 / 16.0;
-                    if (videoHeight > availMiddleH) {
-                      videoHeight = availMiddleH;
-                      videoWidth = videoHeight * 16.0 / 9.0;
-                      sideWidth = (fullStageW - videoWidth - midGap)
-                          .clamp(minSide, 540.0);
-                    }
-                  } else if (sideWidth > 540.0) {
-                    sideWidth = 540.0;
-                  }
-
-                  final stageWidth = videoWidth + midGap + sideWidth;
-
+                if (!isTheaterRow) {
+                  final videoH = fullStageW * 9.0 / 16.0;
                   return SingleChildScrollView(
                     padding: const EdgeInsets.fromLTRB(
                       hMargin,
                       12,
                       hMargin,
-                      16,
+                      20,
                     ),
-                    child: Center(
-                      child: SizedBox(
-                        width: stageWidth,
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.stretch,
-                          children: [
-                            // 中段主体行：左严格 16:9 视频卡片 + 右侧加宽等高战术冷灰片源面板
-                            Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                _buildRoundedVideoCard(
-                                  width: videoWidth,
-                                  height: videoHeight,
-                                ),
-                                const SizedBox(width: midGap),
-                                _buildRightSourcePanel(
-                                  width: sideWidth,
-                                  height: videoHeight,
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: bottomGap),
-
-                            // V4.1.2 融合主卡片：上半「动画标题头」+ 下半「选集区」
-                            _buildTitleAndEpisodesCard(width: stageWidth),
-
-                            // 下滑展示 Bangumi 剧情简介与评分分布 / 角色与 CV / Staff / 系列关联
-                            BangumiDetailSection(
-                              controller: widget.controller,
-                              item: widget.item,
-                              width: stageWidth,
-                              onBundleLoaded: (bundle) {
-                                if (mounted) {
-                                  setState(() => _detailBundle = bundle);
-                                }
-                              },
-                              onOpenRelatedAnime: (relItem) {
-                                widget.onSwitchAnime?.call(relItem);
-                              },
-                              onShowToast: widget.onShowToast,
-                            ),
-                          ],
-                        ),
+                    child: SizedBox(
+                      width: fullStageW,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildRoundedVideoCard(
+                            width: fullStageW,
+                            height: videoH,
+                          ),
+                          const SizedBox(height: bottomGap),
+                          _buildRightSourcePanel(
+                            width: fullStageW,
+                            height: 360,
+                          ),
+                          const SizedBox(height: bottomGap),
+                          _buildBottomEpisodesCard(width: fullStageW),
+                        ],
                       ),
                     ),
                   );
-                },
-              ),
+                }
+
+                const reserveEpisodesH = 112.0;
+                final availMiddleH =
+                    (viewportH - 26.0 - bottomGap - reserveEpisodesH)
+                        .clamp(380.0, 840.0);
+                final minSide = fullStageW >= 1360.0 ? 420.0 : 380.0;
+
+                double videoHeight = availMiddleH;
+                double videoWidth = videoHeight * 16.0 / 9.0;
+                double sideWidth = fullStageW - videoWidth - midGap;
+
+                if (sideWidth < minSide) {
+                  sideWidth = minSide;
+                  videoWidth =
+                      math.max(460.0, fullStageW - sideWidth - midGap);
+                  videoHeight = videoWidth * 9.0 / 16.0;
+                  if (videoHeight > availMiddleH) {
+                    videoHeight = availMiddleH;
+                    videoWidth = videoHeight * 16.0 / 9.0;
+                    sideWidth = (fullStageW - videoWidth - midGap)
+                        .clamp(minSide, 540.0);
+                  }
+                } else if (sideWidth > 540.0) {
+                  sideWidth = 540.0;
+                }
+
+                final stageWidth = videoWidth + midGap + sideWidth;
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(
+                    hMargin,
+                    12,
+                    hMargin,
+                    16,
+                  ),
+                  child: Center(
+                    child: SizedBox(
+                      width: stageWidth,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 中段主体行：左严格 16:9 视频卡片 + 右侧等高暗色战术片源面板
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              _buildRoundedVideoCard(
+                                width: videoWidth,
+                                height: videoHeight,
+                              ),
+                              const SizedBox(width: midGap),
+                              _buildRightSourcePanel(
+                                width: sideWidth,
+                                height: videoHeight,
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: bottomGap),
+
+                          // 底部紧凑选集卡片（与上方剧场区严丝合缝对齐）
+                          _buildBottomEpisodesCard(width: stageWidth),
+                        ],
+                      ),
+                    ),
+                  ),
+                );
+              },
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -1832,83 +1809,187 @@ class PlayerPageState extends State<PlayerPage> {
 
     if (hasError) {
       statusPillText = _pipelineError!;
-      statusBg = const Color(0x18EF4444);
-      statusBorder = const Color(0x45EF4444);
-      statusFg = const Color(0xFFB91C1C);
+      statusBg = const Color(0x2AEF4444);
+      statusBorder = const Color(0x66EF4444);
+      statusFg = const Color(0xFFFCA5A5);
     } else if (hasBtSpeed) {
       statusPillText =
           '${_liveStats!.formattedSpeed} · ${_liveStats!.activePeers}节点 · $gpuStatusBadge';
-      statusBg = RhodesPalette.accentCyan.withValues(alpha: 0.13);
-      statusBorder = RhodesPalette.accentCyan.withValues(alpha: 0.30);
-      statusFg = RhodesPalette.accentCyanDark;
+      statusBg = RhodesPalette.accentCyan.withValues(alpha: 0.16);
+      statusBorder = RhodesPalette.accentCyan.withValues(alpha: 0.36);
+      statusFg = RhodesPalette.accentCyan;
     } else if (_isBusy || _isMpvBuffering) {
       statusPillText =
           '${_isMpvBuffering ? "缓冲中 · " : ""}$_pipelineStatus';
-      statusBg = RhodesPalette.accentGold.withValues(alpha: 0.16);
-      statusBorder = RhodesPalette.accentAmber.withValues(alpha: 0.32);
-      statusFg = RhodesPalette.accentAmber;
+      statusBg = RhodesPalette.accentGold.withValues(alpha: 0.18);
+      statusBorder = RhodesPalette.accentGold.withValues(alpha: 0.42);
+      statusFg = const Color(0xFFFCD34D);
     } else {
       statusPillText = gpuStatusBadge;
-      statusBg = RhodesPalette.accentCyan.withValues(alpha: 0.12);
-      statusBorder = RhodesPalette.accentCyan.withValues(alpha: 0.28);
-      statusFg = RhodesPalette.accentCyanDark;
+      statusBg = RhodesPalette.accentCyan.withValues(alpha: 0.14);
+      statusBorder = RhodesPalette.accentCyan.withValues(alpha: 0.32);
+      statusFg = RhodesPalette.accentCyan;
     }
 
-    return FrostedGlassBox(
-      blur: 22,
-      borderRadius: BorderRadius.zero,
-      showHorizontalBorder: false,
-      color: const Color(0xDCF8FAFC),
-      borderColor: const Color(0xEBFFFFFF),
-      boxShadow: const [
-        BoxShadow(
-          color: Color(0x0D1C242B),
-          blurRadius: 14,
-          offset: Offset(0, 2),
+    return Container(
+      height: 52,
+      decoration: const BoxDecoration(
+        color: _kTheaterTopBar,
+        border: Border(
+          bottom: BorderSide(color: _kTheaterBorder, width: 1),
         ),
-      ],
-      child: SizedBox(
-        height: 52,
-        child: Padding(
-          padding: const EdgeInsets.only(left: 18, right: 12),
-          child: Row(
-            children: [
-              // ← 返回
+      ),
+      child: Padding(
+        padding: const EdgeInsets.only(left: 18, right: 12),
+        child: Row(
+          children: [
+            // ← 返回
+            MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: _handleBack,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 13,
+                    vertical: 6,
+                  ),
+                  decoration: BoxDecoration(
+                    color: RhodesPalette.accentCyan,
+                    borderRadius: BorderRadius.circular(999),
+                    boxShadow: const [
+                      BoxShadow(
+                        color: Color(0x2818C8C4),
+                        blurRadius: 8,
+                        offset: Offset(0, 2),
+                      ),
+                    ],
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        Icons.arrow_back_rounded,
+                        size: 15,
+                        color: Colors.white,
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        '返回',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+
+            // 番剧标题
+            ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 300),
+              child: Text(
+                work.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 14.5,
+                  fontWeight: FontWeight.w700,
+                  color: _kTheaterText,
+                ),
+              ),
+            ),
+
+            // 当前集数 EP.XX
+            const SizedBox(width: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: _kTheaterCard,
+                borderRadius: BorderRadius.circular(999),
+                border: Border.all(color: _kTheaterBorder),
+              ),
+              child: Text(
+                'EP.${_activeEp.toString().padLeft(2, '0')}',
+                style: RhodesPalette.mono(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: _kTheaterText,
+                ),
+              ),
+            ),
+
+            // 精简实时状态胶囊（显卡硬解 / BT 网速 / 错误）
+            const SizedBox(width: 8),
+            Tooltip(
+              message: statusPillText,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 280),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 9,
+                    vertical: 3,
+                  ),
+                  decoration: BoxDecoration(
+                    color: statusBg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: statusBorder),
+                  ),
+                  child: Text(
+                    statusPillText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: RhodesPalette.mono(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: statusFg,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+
+            // 中间拖动区
+            const Expanded(
+              child: DragToMoveArea(
+                child: SizedBox.expand(),
+              ),
+            ),
+
+            // V4.2 轻量「番剧详情」快捷按钮（随时切回独立详情页查看简介/CV/Staff/系列关联）
+            if (widget.onOpenDetail != null) ...[
               MouseRegion(
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
-                  onTap: _handleBack,
+                  onTap: _handleOpenDetail,
                   child: Container(
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 13,
-                      vertical: 6,
+                      horizontal: 11,
+                      vertical: 5,
                     ),
                     decoration: BoxDecoration(
-                      color: RhodesPalette.accentCyan,
+                      color: _kTheaterCard,
                       borderRadius: BorderRadius.circular(999),
-                      boxShadow: const [
-                        BoxShadow(
-                          color: Color(0x2818C8C4),
-                          blurRadius: 8,
-                          offset: Offset(0, 2),
-                        ),
-                      ],
+                      border: Border.all(color: _kTheaterBorder),
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
                         Icon(
-                          Icons.arrow_back_rounded,
-                          size: 15,
-                          color: Colors.white,
+                          Icons.info_outline_rounded,
+                          size: 14,
+                          color: RhodesPalette.accentCyan,
                         ),
                         SizedBox(width: 4),
                         Text(
-                          '返回',
+                          '番剧详情',
                           style: TextStyle(
-                            fontSize: 12.5,
+                            fontSize: 11.5,
                             fontWeight: FontWeight.w600,
-                            color: Colors.white,
+                            color: _kTheaterText,
                           ),
                         ),
                       ],
@@ -1916,106 +1997,36 @@ class PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
               ),
-              const SizedBox(width: 12),
-
-              // 番剧标题
-              ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 300),
-                child: Text(
-                  work.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                    color: RhodesPalette.textMain,
-                  ),
-                ),
-              ),
-
-              // 当前集数 EP.XX
-              const SizedBox(width: 8),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEAF0F6),
-                  borderRadius: BorderRadius.circular(999),
-                ),
-                child: Text(
-                  'EP.${_activeEp.toString().padLeft(2, '0')}',
-                  style: RhodesPalette.mono(
-                    fontSize: 10.5,
-                    fontWeight: FontWeight.w700,
-                    color: RhodesPalette.textSecondary,
-                  ),
-                ),
-              ),
-
-              // 精简实时状态胶囊（显卡硬解 / BT 网速 / 错误）
-              const SizedBox(width: 8),
-              Tooltip(
-                message: statusPillText,
-                child: ConstrainedBox(
-                  constraints: const BoxConstraints(maxWidth: 280),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 9,
-                      vertical: 3,
-                    ),
-                    decoration: BoxDecoration(
-                      color: statusBg,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: statusBorder),
-                    ),
-                    child: Text(
-                      statusPillText,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: RhodesPalette.mono(
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w700,
-                        color: statusFg,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-
-              // 中间拖动区：吃满剩余宽度，确保窗口控制按钮严格靠右对齐
-              const Expanded(
-                child: DragToMoveArea(
-                  child: SizedBox.expand(),
-                ),
-              ),
-
-              // 最右侧：- □ × 窗口控制按钮
-              if (Platform.isWindows ||
-                  Platform.isLinux ||
-                  Platform.isMacOS) ...[
-                _TopBarWinBtn(
-                  icon: Icons.remove_rounded,
-                  tooltip: '最小化',
-                  onTap: widget.onMinimizeWindow,
-                ),
-                const SizedBox(width: 3),
-                _TopBarWinBtn(
-                  icon: widget.isWindowMaximized
-                      ? Icons.filter_none_rounded
-                      : Icons.crop_square_rounded,
-                  iconSize: widget.isWindowMaximized ? 13 : 14,
-                  tooltip: widget.isWindowMaximized ? '还原' : '最大化',
-                  onTap: widget.onToggleMaximizeWindow,
-                ),
-                const SizedBox(width: 3),
-                _TopBarWinBtn(
-                  icon: Icons.close_rounded,
-                  tooltip: '关闭并自动清理缓存',
-                  isClose: true,
-                  onTap: widget.onCloseApp,
-                ),
-              ],
+              const SizedBox(width: 10),
             ],
-          ),
+
+            // 最右侧：- □ × 窗口控制按钮
+            if (Platform.isWindows ||
+                Platform.isLinux ||
+                Platform.isMacOS) ...[
+              _TopBarWinBtn(
+                icon: Icons.remove_rounded,
+                tooltip: '最小化',
+                onTap: widget.onMinimizeWindow,
+              ),
+              const SizedBox(width: 3),
+              _TopBarWinBtn(
+                icon: widget.isWindowMaximized
+                    ? Icons.filter_none_rounded
+                    : Icons.crop_square_rounded,
+                iconSize: widget.isWindowMaximized ? 13 : 14,
+                tooltip: widget.isWindowMaximized ? '还原' : '最大化',
+                onTap: widget.onToggleMaximizeWindow,
+              ),
+              const SizedBox(width: 3),
+              _TopBarWinBtn(
+                icon: Icons.close_rounded,
+                tooltip: '关闭并自动清理缓存',
+                isClose: true,
+                onTap: widget.onCloseApp,
+              ),
+            ],
+          ],
         ),
       ),
     );
@@ -2034,19 +2045,14 @@ class PlayerPageState extends State<PlayerPage> {
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
           border: Border.all(
-            color: Colors.white.withValues(alpha: 0.78),
+            color: _kTheaterBorder,
             width: 1,
           ),
           boxShadow: const [
             BoxShadow(
-              color: Color(0x221C242B),
-              blurRadius: 26,
+              color: Color(0x55000000),
+              blurRadius: 28,
               offset: Offset(0, 10),
-            ),
-            BoxShadow(
-              color: Color(0x0D1C242B),
-              blurRadius: 8,
-              offset: Offset(0, 2),
             ),
           ],
         ),
@@ -2917,138 +2923,6 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  Widget _buildCollectionStatusButton() {
-    final currentStatus =
-        widget.controller.getCollectionStatus(widget.item.work.id);
-    final isCollected = currentStatus != null;
-
-    return PopupMenuButton<String>(
-      tooltip: '收藏与追番状态',
-      onSelected: (val) async {
-        if (val == 'none') {
-          await widget.controller.setCollectionStatus(widget.item, null);
-          widget.onShowToast('已移出收藏');
-        } else {
-          final st = CollectionStatus.fromKey(val);
-          await widget.controller.setCollectionStatus(widget.item, st);
-          widget.onShowToast('已标记为「${st.label}」');
-        }
-      },
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-      color: const Color(0xF8FFFFFF),
-      itemBuilder: (_) => [
-        PopupMenuItem(
-          value: 'watching',
-          height: 36,
-          child: Row(
-            children: [
-              Icon(
-                Icons.play_circle_outline_rounded,
-                size: 16,
-                color: currentStatus == CollectionStatus.watching
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
-              ),
-              const SizedBox(width: 8),
-              const Text('在看', style: TextStyle(fontSize: 12.5)),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'wish',
-          height: 36,
-          child: Row(
-            children: [
-              Icon(
-                Icons.bookmark_border_rounded,
-                size: 16,
-                color: currentStatus == CollectionStatus.wish
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
-              ),
-              const SizedBox(width: 8),
-              const Text('想看', style: TextStyle(fontSize: 12.5)),
-            ],
-          ),
-        ),
-        PopupMenuItem(
-          value: 'watched',
-          height: 36,
-          child: Row(
-            children: [
-              Icon(
-                Icons.check_circle_outline_rounded,
-                size: 16,
-                color: currentStatus == CollectionStatus.watched
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
-              ),
-              const SizedBox(width: 8),
-              const Text('看过', style: TextStyle(fontSize: 12.5)),
-            ],
-          ),
-        ),
-        if (isCollected)
-          const PopupMenuItem(
-            value: 'none',
-            height: 36,
-            child: Row(
-              children: [
-                Icon(
-                  Icons.star_outline_rounded,
-                  size: 16,
-                  color: Color(0xFFDC2626),
-                ),
-                SizedBox(width: 8),
-                Text(
-                  '取消收藏',
-                  style: TextStyle(fontSize: 12.5, color: Color(0xFFDC2626)),
-                ),
-              ],
-            ),
-          ),
-      ],
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
-        decoration: BoxDecoration(
-          color: isCollected
-              ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-              : Colors.white.withValues(alpha: 0.90),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: isCollected
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
-                : const Color(0xFFDDE5EE),
-          ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(
-              isCollected ? Icons.star_rounded : Icons.star_border_rounded,
-              size: 15,
-              color: isCollected
-                  ? RhodesPalette.accentCyanDark
-                  : RhodesPalette.textSecondary,
-            ),
-            const SizedBox(width: 4),
-            Text(
-              isCollected ? currentStatus.label : '收藏',
-              style: TextStyle(
-                fontSize: 12,
-                fontWeight: FontWeight.w700,
-                color: isCollected
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textMain,
-              ),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   /// 播放器内部向上弹出的半透明字幕浮层卡片（内封轨切换 + 外挂 ASS/SRT + OpenCC + 时间轴微调）
   Widget _buildSubtitlePopoverCard() {
     final embeddedSubs = _tracks.subtitle
@@ -3377,8 +3251,8 @@ class PlayerPageState extends State<PlayerPage> {
       height: height,
       child: _PlayerSurfaceCard(
         padding: EdgeInsets.zero,
-        backgroundColor: const Color(0xF5F3F6FA),
-        borderColor: const Color(0xFFDDE5EE),
+        backgroundColor: _kTheaterPanel,
+        borderColor: _kTheaterBorder,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -3392,8 +3266,9 @@ class PlayerPageState extends State<PlayerPage> {
                   Container(
                     padding: const EdgeInsets.all(3),
                     decoration: BoxDecoration(
-                      color: const Color(0xFFEDF1F5),
+                      color: _kTheaterBg,
                       borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: _kTheaterBorder),
                     ),
                     child: Row(
                       children: [
@@ -3408,7 +3283,7 @@ class PlayerPageState extends State<PlayerPage> {
                 ],
               ),
             ),
-            const Divider(height: 1, color: RhodesPalette.hairline),
+            const Divider(height: 1, color: _kTheaterBorder),
 
             // 可滚动列表区：ClipRect + 顶部 12px 留白，确保第一条推荐片源完整露出永不被截断
             Expanded(
@@ -3450,7 +3325,7 @@ class PlayerPageState extends State<PlayerPage> {
                       controller: _onlineSearchCtrl,
                       style: const TextStyle(
                         fontSize: 12.5,
-                        color: RhodesPalette.textMain,
+                        color: _kTheaterText,
                       ),
                       textInputAction: TextInputAction.search,
                       onSubmitted: (val) => _loadOnlineRuleAt(
@@ -3461,10 +3336,10 @@ class PlayerPageState extends State<PlayerPage> {
                         hintText: '微调搜索词（如改简短译名）',
                         hintStyle: const TextStyle(
                           fontSize: 11.5,
-                          color: RhodesPalette.textMuted,
+                          color: _kTheaterSubText,
                         ),
                         filled: true,
-                        fillColor: const Color(0xFFF4F7FA),
+                        fillColor: _kTheaterBg,
                         isDense: true,
                         contentPadding: const EdgeInsets.symmetric(
                           horizontal: 10,
@@ -3472,13 +3347,11 @@ class PlayerPageState extends State<PlayerPage> {
                         ),
                         border: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(9),
-                          borderSide:
-                              const BorderSide(color: Color(0xFFE2E8F0)),
+                          borderSide: const BorderSide(color: _kTheaterBorder),
                         ),
                         enabledBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(9),
-                          borderSide:
-                              const BorderSide(color: Color(0xFFE2E8F0)),
+                          borderSide: const BorderSide(color: _kTheaterBorder),
                         ),
                         focusedBorder: OutlineInputBorder(
                           borderRadius: BorderRadius.circular(9),
@@ -3557,16 +3430,16 @@ class PlayerPageState extends State<PlayerPage> {
                   width: 30,
                   height: 30,
                   decoration: BoxDecoration(
-                    color: const Color(0xFFF4F7FA),
+                    color: _kTheaterCard,
                     borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: const Color(0xFFE2E8F0)),
+                    border: Border.all(color: _kTheaterBorder),
                   ),
                   child: Icon(
                     Icons.refresh_rounded,
                     size: 16,
                     color: _isBusy
-                        ? RhodesPalette.textMuted
-                        : RhodesPalette.accentCyanDark,
+                        ? _kTheaterSubText
+                        : RhodesPalette.accentCyan,
                   ),
                 ),
               ),
@@ -3581,7 +3454,7 @@ class PlayerPageState extends State<PlayerPage> {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: FontWeight.w700,
-                color: RhodesPalette.textMain,
+                color: _kTheaterText,
               ),
             ),
             const Spacer(),
@@ -3589,7 +3462,7 @@ class PlayerPageState extends State<PlayerPage> {
               'MKV / MP4 / ASS',
               style: RhodesPalette.mono(
                 fontSize: 11,
-                color: RhodesPalette.textMuted,
+                color: _kTheaterSubText,
               ),
             ),
           ],
@@ -3614,7 +3487,7 @@ class PlayerPageState extends State<PlayerPage> {
               boxShadow: active
                   ? const [
                       BoxShadow(
-                        color: Color(0x2A18C8C4),
+                        color: Color(0x3318C8C4),
                         blurRadius: 8,
                         offset: Offset(0, 2),
                       ),
@@ -3626,7 +3499,7 @@ class PlayerPageState extends State<PlayerPage> {
               style: TextStyle(
                 fontSize: 12.5,
                 fontWeight: active ? FontWeight.w700 : FontWeight.w600,
-                color: active ? Colors.white : RhodesPalette.textSecondary,
+                color: active ? Colors.white : _kTheaterSubText,
               ),
             ),
           ),
@@ -3642,16 +3515,16 @@ class PlayerPageState extends State<PlayerPage> {
       return Container(
         padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 28),
         decoration: BoxDecoration(
-          color: const Color(0xFFF6F8FA),
+          color: _kTheaterCard,
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: const Color(0xFFE5EAF0)),
+          border: Border.all(color: _kTheaterBorder),
         ),
         child: Column(
           children: [
             Icon(
               Icons.extension_outlined,
               size: 32,
-              color: RhodesPalette.accentCyan.withValues(alpha: 0.8),
+              color: RhodesPalette.accentCyan.withValues(alpha: 0.85),
             ),
             const SizedBox(height: 10),
             const Text(
@@ -3659,7 +3532,7 @@ class PlayerPageState extends State<PlayerPage> {
               style: TextStyle(
                 fontSize: 14,
                 fontWeight: FontWeight.w700,
-                color: RhodesPalette.textMain,
+                color: _kTheaterText,
               ),
             ),
             const SizedBox(height: 6),
@@ -3668,7 +3541,7 @@ class PlayerPageState extends State<PlayerPage> {
               textAlign: TextAlign.center,
               style: TextStyle(
                 fontSize: 12,
-                color: RhodesPalette.textMuted,
+                color: _kTheaterSubText,
                 height: 1.5,
               ),
             ),
@@ -3700,9 +3573,9 @@ class PlayerPageState extends State<PlayerPage> {
                 ),
                 OutlinedButton(
                   style: OutlinedButton.styleFrom(
-                    backgroundColor: Colors.white,
-                    foregroundColor: RhodesPalette.textMain,
-                    side: const BorderSide(color: Color(0xFFD6DEE7)),
+                    backgroundColor: _kTheaterBg,
+                    foregroundColor: _kTheaterText,
+                    side: const BorderSide(color: _kTheaterBorder),
                     padding: const EdgeInsets.symmetric(
                       horizontal: 16,
                       vertical: 9,
@@ -3738,7 +3611,7 @@ class PlayerPageState extends State<PlayerPage> {
               style: TextStyle(
                 fontSize: 12,
                 fontWeight: FontWeight.w700,
-                color: RhodesPalette.textMuted,
+                color: _kTheaterSubText,
               ),
             ),
             const Spacer(),
@@ -3746,7 +3619,7 @@ class PlayerPageState extends State<PlayerPage> {
               '${rules.length} 个',
               style: RhodesPalette.mono(
                 fontSize: 11,
-                color: RhodesPalette.textMuted,
+                color: _kTheaterSubText,
               ),
             ),
           ],
@@ -3775,7 +3648,7 @@ class PlayerPageState extends State<PlayerPage> {
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
-              color: RhodesPalette.textMuted,
+              color: _kTheaterSubText,
             ),
           ),
           const SizedBox(height: 6),
@@ -3806,7 +3679,7 @@ class PlayerPageState extends State<PlayerPage> {
                 style: TextStyle(
                   fontSize: 11.5,
                   fontWeight: FontWeight.w700,
-                  color: RhodesPalette.textMuted,
+                  color: _kTheaterSubText,
                 ),
               ),
               const Spacer(),
@@ -3820,7 +3693,7 @@ class PlayerPageState extends State<PlayerPage> {
                       style: TextStyle(
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        color: RhodesPalette.accentCyanDark,
+                        color: RhodesPalette.accentCyan,
                       ),
                     ),
                   ),
@@ -3852,13 +3725,13 @@ class PlayerPageState extends State<PlayerPage> {
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
               color: _pipelineError != null
-                  ? const Color(0x14EF4444)
-                  : const Color(0xFFF6F8FA),
+                  ? const Color(0x22EF4444)
+                  : _kTheaterCard,
               borderRadius: BorderRadius.circular(10),
               border: Border.all(
                 color: _pipelineError != null
-                    ? const Color(0x40EF4444)
-                    : const Color(0xFFE5EAF0),
+                    ? const Color(0x55EF4444)
+                    : _kTheaterBorder,
               ),
             ),
             child: Column(
@@ -3870,8 +3743,8 @@ class PlayerPageState extends State<PlayerPage> {
                     fontSize: 11,
                     height: 1.4,
                     color: _pipelineError != null
-                        ? const Color(0xFFB91C1C)
-                        : RhodesPalette.textMuted,
+                        ? const Color(0xFFFCA5A5)
+                        : _kTheaterSubText,
                   ),
                 ),
                 if (_pipelineError != null) ...[
@@ -3885,7 +3758,7 @@ class PlayerPageState extends State<PlayerPage> {
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.accentCyanDark,
+                          color: RhodesPalette.accentCyan,
                         ),
                       ),
                     ),
@@ -3943,9 +3816,9 @@ class PlayerPageState extends State<PlayerPage> {
             width: double.infinity,
             padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 26),
             decoration: BoxDecoration(
-              color: const Color(0xFFF6F8FA),
+              color: _kTheaterCard,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: const Color(0xFFE5EAF0)),
+              border: Border.all(color: _kTheaterBorder),
             ),
             child: Text(
               _isBusy
@@ -3956,7 +3829,7 @@ class PlayerPageState extends State<PlayerPage> {
               textAlign: TextAlign.center,
               style: const TextStyle(
                 fontSize: 12.5,
-                color: RhodesPalette.textMuted,
+                color: _kTheaterSubText,
               ),
             ),
           )
@@ -3969,7 +3842,7 @@ class PlayerPageState extends State<PlayerPage> {
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
-                  color: RhodesPalette.textMuted,
+                  color: _kTheaterSubText,
                 ),
               ),
               const Spacer(),
@@ -3977,7 +3850,7 @@ class PlayerPageState extends State<PlayerPage> {
                 '共 ${sourceGroups.length} 组',
                 style: RhodesPalette.mono(
                   fontSize: 11,
-                  color: RhodesPalette.textMuted,
+                  color: _kTheaterSubText,
                 ),
               ),
             ],
@@ -3989,12 +3862,13 @@ class PlayerPageState extends State<PlayerPage> {
               width: double.infinity,
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
-                color: const Color(0xFFF6F8FA),
+                color: _kTheaterCard,
                 borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: _kTheaterBorder),
               ),
               child: const Text(
                 '当前版本筛选下暂无片源，请切回「综合最佳」。',
-                style: TextStyle(fontSize: 12, color: RhodesPalette.textMuted),
+                style: TextStyle(fontSize: 12, color: _kTheaterSubText),
               ),
             )
           else
@@ -4021,13 +3895,13 @@ class PlayerPageState extends State<PlayerPage> {
                         duration: const Duration(milliseconds: 150),
                         decoration: BoxDecoration(
                           color: isSelected
-                              ? RhodesPalette.accentCyan.withValues(alpha: 0.09)
-                              : const Color(0xFFF8FAFC),
+                              ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
+                              : _kTheaterCard,
                           borderRadius: BorderRadius.circular(12),
                           border: Border.all(
                             color: isSelected
                                 ? RhodesPalette.accentCyan
-                                : const Color(0xFFE4EAEF),
+                                : _kTheaterBorder,
                             width: isSelected ? 1.5 : 1.0,
                           ),
                         ),
@@ -4067,10 +3941,9 @@ class PlayerPageState extends State<PlayerPage> {
                                                   Icons.star_rounded,
                                                   size: 16,
                                                   color: isSelected
-                                                      ? RhodesPalette
-                                                          .accentCyanDark
+                                                      ? RhodesPalette.accentCyan
                                                       : RhodesPalette
-                                                          .accentAmber,
+                                                          .accentGold,
                                                 ),
                                               ),
                                             Expanded(
@@ -4082,9 +3955,8 @@ class PlayerPageState extends State<PlayerPage> {
                                                   fontSize: 14,
                                                   fontWeight: FontWeight.w700,
                                                   color: isSelected
-                                                      ? RhodesPalette
-                                                          .accentCyanDark
-                                                      : RhodesPalette.textMain,
+                                                      ? RhodesPalette.accentCyan
+                                                      : _kTheaterText,
                                                 ),
                                               ),
                                             ),
@@ -4117,40 +3989,37 @@ class PlayerPageState extends State<PlayerPage> {
                                             _MiniStatusBadge(
                                               label: grade.label,
                                               bg: grade.tier == 'S'
-                                                  ? const Color(0x22F59E0B)
+                                                  ? const Color(0x2AF59E0B)
                                                   : (grade.tier == 'A'
-                                                      ? const Color(0x2018C8C4)
-                                                      : const Color(0x1864748B)),
+                                                      ? const Color(0x2618C8C4)
+                                                      : const Color(0x2664748B)),
                                               fg: grade.tier == 'S'
-                                                  ? const Color(0xFFB45309)
+                                                  ? const Color(0xFFFBBF24)
                                                   : (grade.tier == 'A'
-                                                      ? RhodesPalette
-                                                          .accentCyanDark
-                                                      : RhodesPalette
-                                                          .textSecondary),
+                                                      ? RhodesPalette.accentCyan
+                                                      : _kTheaterSubText),
                                             ),
                                             _MiniStatusBadge(
                                               label: seed.label,
                                               bg: isGoodSpeed
-                                                  ? const Color(0x18059669)
-                                                  : const Color(0x1864748B),
+                                                  ? const Color(0x2610B981)
+                                                  : const Color(0x2664748B),
                                               fg: isGoodSpeed
-                                                  ? const Color(0xFF047857)
-                                                  : RhodesPalette.textMuted,
+                                                  ? const Color(0xFF34D399)
+                                                  : _kTheaterSubText,
                                             ),
                                             _MiniStatusBadge(
                                               label: rep.formatSizeAndBitrate(
                                                 fallbackEpisodeCount: epCount,
                                               ),
-                                              bg: Colors.white,
-                                              fg: RhodesPalette.textSecondary,
+                                              bg: _kTheaterBg,
+                                              fg: _kTheaterSubText,
                                             ),
                                             if (g.hasBatchPack)
                                               const _MiniStatusBadge(
                                                 label: '含合集',
-                                                bg: Color(0x1A18C8C4),
-                                                fg: RhodesPalette
-                                                    .accentCyanDark,
+                                                bg: Color(0x2418C8C4),
+                                                fg: RhodesPalette.accentCyan,
                                               ),
                                           ],
                                         ),
@@ -4170,7 +4039,7 @@ class PlayerPageState extends State<PlayerPage> {
             ),
 
           const SizedBox(height: 4),
-          const Divider(height: 1, color: RhodesPalette.hairline),
+          const Divider(height: 1, color: _kTheaterBorder),
           const SizedBox(height: 4),
 
           // 默认折叠的具体磁力明细
@@ -4187,7 +4056,7 @@ class PlayerPageState extends State<PlayerPage> {
                         ? Icons.keyboard_arrow_down_rounded
                         : Icons.keyboard_arrow_right_rounded,
                     size: 18,
-                    color: RhodesPalette.textSecondary,
+                    color: _kTheaterSubText,
                   ),
                   const SizedBox(width: 2),
                   Expanded(
@@ -4198,7 +4067,7 @@ class PlayerPageState extends State<PlayerPage> {
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
-                        color: RhodesPalette.textSecondary,
+                        color: _kTheaterSubText,
                       ),
                     ),
                   ),
@@ -4206,7 +4075,7 @@ class PlayerPageState extends State<PlayerPage> {
                     'InfoHash 已去重',
                     style: RhodesPalette.mono(
                       fontSize: 10.5,
-                      color: RhodesPalette.textMuted,
+                      color: _kTheaterSubText,
                     ),
                   ),
                 ],
@@ -4235,13 +4104,13 @@ class PlayerPageState extends State<PlayerPage> {
                       padding: const EdgeInsets.all(9),
                       decoration: BoxDecoration(
                         color: isPlayingThis
-                            ? RhodesPalette.accentCyan.withValues(alpha: 0.08)
-                            : const Color(0xFFF8FAFC),
+                            ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
+                            : _kTheaterCard,
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
                           color: isPlayingThis
                               ? RhodesPalette.accentCyan
-                              : const Color(0xFFE5EAF0),
+                              : _kTheaterBorder,
                         ),
                       ),
                       child: Column(
@@ -4277,7 +4146,7 @@ class PlayerPageState extends State<PlayerPage> {
                             style: const TextStyle(
                               fontSize: 11,
                               height: 1.35,
-                              color: RhodesPalette.textMain,
+                              color: _kTheaterText,
                             ),
                           ),
                           const SizedBox(height: 3),
@@ -4287,7 +4156,7 @@ class PlayerPageState extends State<PlayerPage> {
                             ),
                             style: RhodesPalette.mono(
                               fontSize: 10,
-                              color: RhodesPalette.textMuted,
+                              color: _kTheaterSubText,
                             ),
                           ),
                         ],
@@ -4318,7 +4187,7 @@ class PlayerPageState extends State<PlayerPage> {
             painter: _DashedRRectPainter(
               color: _isDropHovering
                   ? RhodesPalette.accentCyan
-                  : const Color(0xFFCBD5E1),
+                  : _kTheaterBorder,
               radius: 12,
             ),
             child: AnimatedContainer(
@@ -4326,8 +4195,8 @@ class PlayerPageState extends State<PlayerPage> {
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 22),
               decoration: BoxDecoration(
                 color: _isDropHovering
-                    ? RhodesPalette.accentCyan.withValues(alpha: 0.08)
-                    : const Color(0xFFF6F8FA),
+                    ? RhodesPalette.accentCyan.withValues(alpha: 0.12)
+                    : _kTheaterBg,
                 borderRadius: BorderRadius.circular(12),
               ),
               child: Column(
@@ -4338,7 +4207,7 @@ class PlayerPageState extends State<PlayerPage> {
                     size: 28,
                     color: _isDropHovering
                         ? RhodesPalette.accentCyan
-                        : RhodesPalette.textMuted,
+                        : _kTheaterSubText,
                   ),
                   const SizedBox(height: 8),
                   const Text(
@@ -4347,7 +4216,7 @@ class PlayerPageState extends State<PlayerPage> {
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: RhodesPalette.textMain,
+                      color: _kTheaterText,
                     ),
                   ),
                   const SizedBox(height: 4),
@@ -4356,7 +4225,7 @@ class PlayerPageState extends State<PlayerPage> {
                     textAlign: TextAlign.center,
                     style: TextStyle(
                       fontSize: 10.5,
-                      color: RhodesPalette.textMuted,
+                      color: _kTheaterSubText,
                     ),
                   ),
                   const SizedBox(height: 14),
@@ -4393,7 +4262,7 @@ class PlayerPageState extends State<PlayerPage> {
             style: const TextStyle(
               fontSize: 11,
               fontWeight: FontWeight.w700,
-              color: RhodesPalette.textMuted,
+              color: _kTheaterSubText,
             ),
           ),
           const SizedBox(height: 6),
@@ -4413,11 +4282,10 @@ class PlayerPageState extends State<PlayerPage> {
     );
   }
 
-  // ==================== 4. V4.1.2 UNIFIED TITLE HEADER + EPISODES MAIN CARD ====================
+  // ==================== 4. V4.2 SLIM DARK-THEATER BOTTOM EPISODES CARD ====================
 
-  Widget _buildTitleAndEpisodesCard({required double width}) {
+  Widget _buildBottomEpisodesCard({required double width}) {
     final work = widget.item.work;
-    final detail = _detailBundle?.detail;
     final rules = widget.controller.enabledKazumiRules;
     final safeRuleIdx =
         rules.isEmpty ? 0 : _selectedRuleIndex.clamp(0, rules.length - 1);
@@ -4427,7 +4295,6 @@ class PlayerPageState extends State<PlayerPage> {
             .chapters
         : const <KazumiChapter>[];
 
-    // 计算当前模式下的总集数与路线提示胶囊
     final int totalCount;
     final String routeHint;
     if (_sourceMode == PlayerSourceMode.online) {
@@ -4460,289 +4327,16 @@ class PlayerPageState extends State<PlayerPage> {
             : _selectedChunkIndex.clamp(0, chunkCount - 1))
         : (chunkCount == 0 ? 0 : _btChunkIndex.clamp(0, chunkCount - 1));
 
-    final displayTitle = (detail?.displayTitle.isNotEmpty == true)
-        ? detail!.displayTitle
-        : work.title;
-    final originalSub = (detail?.name.isNotEmpty == true &&
-            detail!.name != displayTitle)
-        ? detail.name
-        : (work.originalTitle.isNotEmpty && work.originalTitle != displayTitle
-            ? work.originalTitle
-            : '');
-    final posterUrl = (detail?.posterUrl.isNotEmpty == true)
-        ? detail!.posterUrl
-        : work.posterUrl;
-    final airDateLabel = (detail?.date.isNotEmpty == true)
-        ? '放送 ${detail!.date}'
-        : '${work.year}年';
-    final epsLabel = '全 ${detail?.eps ?? work.totalEpisodes} 话';
-    final scoreStr = (detail != null && detail.score > 0)
-        ? detail.score.toStringAsFixed(1)
-        : (work.score.trim().isNotEmpty &&
-                work.score.trim() != '0' &&
-                work.score.trim() != '0.0'
-            ? work.score.trim()
-            : '暂无');
-    final ratingTotal = detail?.ratingTotal ?? 0;
-
-    final genreTags = ((detail != null && detail.tags.isNotEmpty)
-            ? detail.tags
-            : work.categories)
-        .where(
-          (c) => !const {
-            'all',
-            'season',
-            'seasonal',
-            'past',
-            'top',
-            'movie',
-            'calendar',
-            'local',
-            'category',
-            'search',
-            '日本',
-            'TV',
-          }.contains(c),
-        )
-        .take(5)
-        .toList();
-
     return SizedBox(
       width: width,
       child: _PlayerSurfaceCard(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.fromLTRB(18, 12, 18, 14),
+        backgroundColor: _kTheaterPanel,
+        borderColor: _kTheaterBorder,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: [
-            // 上半部「动画标题头」：左竖版海报 + 中大标题/原名/元信息胶囊 + 右评分/收藏/萌娘百科
-            LayoutBuilder(
-              builder: (context, headerBox) {
-                final compactHeader = headerBox.maxWidth < 760;
-
-                final posterThumb = Container(
-                  width: 68,
-                  height: 96,
-                  decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: const Color(0xFFE2E8F0),
-                      width: 1,
-                    ),
-                    boxShadow: const [
-                      BoxShadow(
-                        color: Color(0x1E0F172A),
-                        blurRadius: 12,
-                        offset: Offset(0, 4),
-                      ),
-                    ],
-                  ),
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(9),
-                    child: posterUrl.isNotEmpty
-                        ? RhodesCachedImage(
-                            url: posterUrl,
-                            cacheManager: widget.controller.cacheManager,
-                            width: 68,
-                            height: 96,
-                            cacheWidth: 204,
-                            fit: BoxFit.cover,
-                            alignment: const Alignment(0, -0.15),
-                          )
-                        : Container(
-                            color: const Color(0xFF151E2E),
-                            alignment: Alignment.center,
-                            child: const Icon(
-                              Icons.movie_filter_rounded,
-                              size: 24,
-                              color: RhodesPalette.accentCyan,
-                            ),
-                          ),
-                  ),
-                );
-
-                final titleMetaColumn = Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      displayTitle,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        height: 1.25,
-                        color: RhodesPalette.textMain,
-                        letterSpacing: -0.2,
-                      ),
-                    ),
-                    if (originalSub.isNotEmpty) ...[
-                      const SizedBox(height: 3),
-                      Text(
-                        originalSub,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: const TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w500,
-                          color: RhodesPalette.textMuted,
-                        ),
-                      ),
-                    ],
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        _buildHeaderMetaPill(airDateLabel),
-                        _buildHeaderMetaPill(epsLabel),
-                        for (final tag in genreTags)
-                          _buildHeaderMetaPill(tag, subtle: true),
-                      ],
-                    ),
-                  ],
-                );
-
-                final rightActions = Wrap(
-                  spacing: 10,
-                  runSpacing: 8,
-                  crossAxisAlignment: WrapCrossAlignment.center,
-                  alignment: WrapAlignment.end,
-                  children: [
-                    // 醒目大号评分徽章
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 12,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: RhodesPalette.accentGold.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(
-                          color:
-                              RhodesPalette.accentGold.withValues(alpha: 0.32),
-                        ),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.star_rounded,
-                            size: 18,
-                            color: RhodesPalette.accentAmber,
-                          ),
-                          const SizedBox(width: 4),
-                          Text(
-                            scoreStr,
-                            style: RhodesPalette.mono(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w800,
-                              color: RhodesPalette.accentAmber,
-                            ),
-                          ),
-                          if (ratingTotal > 0) ...[
-                            const SizedBox(width: 6),
-                            Text(
-                              '$ratingTotal人评',
-                              style: const TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.w600,
-                                color: RhodesPalette.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ],
-                      ),
-                    ),
-                    // 收藏 / 追番状态按钮
-                    _buildCollectionStatusButton(),
-                    // 萌娘百科 ↗ 外链按钮
-                    MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () => _openMoegirlWiki(displayTitle),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 11,
-                            vertical: 6,
-                          ),
-                          decoration: BoxDecoration(
-                            color: RhodesPalette.accentCyan
-                                .withValues(alpha: 0.10),
-                            borderRadius: BorderRadius.circular(999),
-                            border: Border.all(
-                              color: RhodesPalette.accentCyan
-                                  .withValues(alpha: 0.34),
-                            ),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '萌娘百科',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.accentCyanDark,
-                                ),
-                              ),
-                              SizedBox(width: 3),
-                              Icon(
-                                Icons.north_east_rounded,
-                                size: 13.5,
-                                color: RhodesPalette.accentCyanDark,
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ],
-                );
-
-                if (compactHeader) {
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          posterThumb,
-                          const SizedBox(width: 14),
-                          Expanded(child: titleMetaColumn),
-                        ],
-                      ),
-                      const SizedBox(height: 12),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: rightActions,
-                      ),
-                    ],
-                  );
-                }
-
-                return Row(
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    posterThumb,
-                    const SizedBox(width: 16),
-                    Expanded(child: titleMetaColumn),
-                    const SizedBox(width: 16),
-                    rightActions,
-                  ],
-                );
-              },
-            ),
-
-            // 极细水平分割线（上下各留 14px 呼吸间距）
-            const Padding(
-              padding: EdgeInsets.symmetric(vertical: 14),
-              child: Divider(height: 1, color: RhodesPalette.hairline),
-            ),
-
-            // 下半部「选集区」：左「| 选集 + 锁定路线胶囊」| 右「分组标签 + 共 X 集」
             Row(
               children: [
                 Expanded(
@@ -4762,7 +4356,7 @@ class PlayerPageState extends State<PlayerPage> {
                         style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w700,
-                          color: RhodesPalette.textMain,
+                          color: _kTheaterText,
                         ),
                       ),
                       const SizedBox(width: 10),
@@ -4774,7 +4368,7 @@ class PlayerPageState extends State<PlayerPage> {
                           ),
                           decoration: BoxDecoration(
                             color: RhodesPalette.accentCyan
-                                .withValues(alpha: 0.11),
+                                .withValues(alpha: 0.16),
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
@@ -4784,7 +4378,7 @@ class PlayerPageState extends State<PlayerPage> {
                             style: const TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
-                              color: RhodesPalette.accentCyanDark,
+                              color: RhodesPalette.accentCyan,
                             ),
                           ),
                         ),
@@ -4799,7 +4393,7 @@ class PlayerPageState extends State<PlayerPage> {
                             vertical: 3,
                           ),
                           decoration: BoxDecoration(
-                            color: const Color(0x18059669),
+                            color: const Color(0x2410B981),
                             borderRadius: BorderRadius.circular(999),
                           ),
                           child: Text(
@@ -4807,7 +4401,7 @@ class PlayerPageState extends State<PlayerPage> {
                             style: const TextStyle(
                               fontSize: 10.5,
                               fontWeight: FontWeight.w700,
-                              color: Color(0xFF047857),
+                              color: Color(0xFF34D399),
                             ),
                           ),
                         ),
@@ -4844,7 +4438,7 @@ class PlayerPageState extends State<PlayerPage> {
                   style: RhodesPalette.mono(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: RhodesPalette.textMuted,
+                    color: _kTheaterSubText,
                   ),
                 ),
               ],
@@ -4886,8 +4480,9 @@ class PlayerPageState extends State<PlayerPage> {
         width: double.infinity,
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
         decoration: BoxDecoration(
-          color: const Color(0xFFF6F8FA),
+          color: _kTheaterCard,
           borderRadius: BorderRadius.circular(11),
+          border: Border.all(color: _kTheaterBorder),
         ),
         child: Text(
           _isBusy
@@ -4896,7 +4491,7 @@ class PlayerPageState extends State<PlayerPage> {
           textAlign: TextAlign.center,
           style: const TextStyle(
             fontSize: 12,
-            color: RhodesPalette.textMuted,
+            color: _kTheaterSubText,
           ),
         ),
       );
@@ -5003,24 +4598,6 @@ class PlayerPageState extends State<PlayerPage> {
       }),
     );
   }
-  Widget _buildHeaderMetaPill(String text, {bool subtle = false}) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-      decoration: BoxDecoration(
-        color: subtle ? const Color(0xFFF3F6FA) : const Color(0xFFEAF0F6),
-        borderRadius: BorderRadius.circular(999),
-        border: subtle ? Border.all(color: const Color(0xFFE2E8F0)) : null,
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 11.5,
-          fontWeight: subtle ? FontWeight.w600 : FontWeight.w700,
-          color: RhodesPalette.textSecondary,
-        ),
-      ),
-    );
-  }
 }
 
 // ==================== REUSABLE V3.5.1 / V4.1.2 UI COMPONENTS ====================
@@ -5121,17 +4698,17 @@ class _PlayerSurfaceCard extends StatelessWidget {
     return Container(
       padding: padding,
       decoration: BoxDecoration(
-        color: backgroundColor ?? Colors.white.withValues(alpha: 0.93),
+        color: backgroundColor ?? _kTheaterPanel,
         borderRadius: BorderRadius.circular(16),
         border: Border.all(
-          color: borderColor ?? const Color(0xFFE3E8EE),
+          color: borderColor ?? _kTheaterBorder,
           width: 1,
         ),
         boxShadow: const [
           BoxShadow(
-            color: Color(0x0C1C242B),
-            blurRadius: 16,
-            offset: Offset(0, 4),
+            color: Color(0x2E000000),
+            blurRadius: 18,
+            offset: Offset(0, 6),
           ),
         ],
       ),
@@ -5164,7 +4741,7 @@ class _EpisodeGridButton extends StatelessWidget {
       style: RhodesPalette.mono(
         fontSize: 12.5,
         fontWeight: FontWeight.w600,
-        color: active ? Colors.white : RhodesPalette.textSecondary,
+        color: active ? Colors.white : _kTheaterText,
       ),
     );
 
@@ -5181,16 +4758,15 @@ class _EpisodeGridButton extends StatelessWidget {
               : null,
           padding: EdgeInsets.symmetric(horizontal: fixedWidth == null ? 12 : 4),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.accentCyan : const Color(0xFFF6F8FA),
+            color: active ? RhodesPalette.accentCyan : _kTheaterCard,
             borderRadius: BorderRadius.circular(10),
             border: Border.all(
-              color:
-                  active ? RhodesPalette.accentCyan : const Color(0xFFE2E8F0),
+              color: active ? RhodesPalette.accentCyan : _kTheaterBorder,
             ),
             boxShadow: active
                 ? const [
                     BoxShadow(
-                      color: Color(0x2A18C8C4),
+                      color: Color(0x3618C8C4),
                       blurRadius: 8,
                       offset: Offset(0, 2),
                     ),
@@ -5324,13 +4900,13 @@ class _CompactActionBtn extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
           decoration: BoxDecoration(
             color: highlight
-                ? RhodesPalette.accentCyan.withValues(alpha: 0.14)
-                : const Color(0xFFF6F8FA),
+                ? RhodesPalette.accentCyan.withValues(alpha: 0.18)
+                : _kTheaterCard,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: highlight
-                  ? RhodesPalette.accentCyan.withValues(alpha: 0.45)
-                  : const Color(0xFFDCE3EC),
+                  ? RhodesPalette.accentCyan.withValues(alpha: 0.55)
+                  : _kTheaterBorder,
             ),
           ),
           child: Row(
@@ -5340,8 +4916,8 @@ class _CompactActionBtn extends StatelessWidget {
                 icon,
                 size: 13,
                 color: highlight
-                    ? RhodesPalette.accentCyanDark
-                    : RhodesPalette.textSecondary,
+                    ? RhodesPalette.accentCyan
+                    : _kTheaterSubText,
               ),
               const SizedBox(width: 4),
               Text(
@@ -5350,8 +4926,8 @@ class _CompactActionBtn extends StatelessWidget {
                   fontSize: 11,
                   fontWeight: FontWeight.w600,
                   color: highlight
-                      ? RhodesPalette.accentCyanDark
-                      : RhodesPalette.textSecondary,
+                      ? RhodesPalette.accentCyan
+                      : _kTheaterText,
                 ),
               ),
             ],
@@ -5387,11 +4963,10 @@ class _SmallPill extends StatelessWidget {
             vertical: compact ? 4 : 5,
           ),
           decoration: BoxDecoration(
-            color: active ? RhodesPalette.accentCyan : const Color(0xFFF6F8FA),
+            color: active ? RhodesPalette.accentCyan : _kTheaterCard,
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
-              color:
-                  active ? RhodesPalette.accentCyan : const Color(0xFFE2E8F0),
+              color: active ? RhodesPalette.accentCyan : _kTheaterBorder,
             ),
           ),
           child: Text(
@@ -5399,7 +4974,7 @@ class _SmallPill extends StatelessWidget {
             style: TextStyle(
               fontSize: compact ? 10.5 : 11.5,
               fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-              color: active ? Colors.white : RhodesPalette.textSecondary,
+              color: active ? Colors.white : _kTheaterSubText,
             ),
           ),
         ),
@@ -5449,17 +5024,16 @@ class _TagChip extends StatelessWidget {
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
       decoration: BoxDecoration(
-        color: highlight
-            ? RhodesPalette.accentCyan
-            : RhodesPalette.textMuted.withValues(alpha: 0.12),
+        color: highlight ? RhodesPalette.accentCyan : _kTheaterBg,
         borderRadius: BorderRadius.circular(4),
+        border: highlight ? null : Border.all(color: _kTheaterBorder),
       ),
       child: Text(
         label,
         style: TextStyle(
           fontSize: 9.5,
           fontWeight: FontWeight.w600,
-          color: highlight ? Colors.white : RhodesPalette.textSecondary,
+          color: highlight ? Colors.white : _kTheaterSubText,
         ),
       ),
     );
@@ -5527,11 +5101,9 @@ class _TopBarWinBtnState extends State<_TopBarWinBtn> {
     final bg = _hovered
         ? (widget.isClose
             ? const Color(0xFFE11D48)
-            : Colors.black.withValues(alpha: 0.08))
+            : Colors.white.withValues(alpha: 0.10))
         : Colors.transparent;
-    final fg = _hovered && widget.isClose
-        ? Colors.white
-        : RhodesPalette.textSecondary;
+    final fg = _hovered && widget.isClose ? Colors.white : _kTheaterSubText;
 
     return Tooltip(
       message: widget.tooltip,

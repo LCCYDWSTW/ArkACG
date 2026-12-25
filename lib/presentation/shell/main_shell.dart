@@ -9,6 +9,7 @@ import 'package:window_manager/window_manager.dart';
 import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../../domain/models/anime_models.dart';
+import '../pages/anime_detail_page.dart';
 import '../pages/category_page.dart';
 import '../pages/home_page.dart';
 import '../pages/me_page.dart';
@@ -49,10 +50,15 @@ class _MainShellState extends State<MainShell> {
   String _activeSection = 'home'; // 'home' | 'schedule' | 'ranking'
   int _heroIndex = 0;
 
+  final List<AnimeShowcaseItem> _detailStack = [];
   AnimeShowcaseItem? _modalAnime;
+  int? _modalInitialEpisode;
   String? _modalOverrideVideoPath;
   bool _showMeDrawer = false; // 系统与片源设置侧滑抽屉（从「我的」主页唤起）
   bool _showLabsPanel = false;
+
+  AnimeShowcaseItem? get _activeDetailAnime =>
+      _detailStack.isEmpty ? null : _detailStack.last;
 
   String _pendingSearchQuery = '';
 
@@ -178,9 +184,38 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
+  Future<void> _openAnimeDetail(AnimeShowcaseItem item) async {
+    setState(() {
+      _showMeDrawer = false;
+      _showLabsPanel = false;
+      _modalAnime = null;
+      _modalInitialEpisode = null;
+      _modalOverrideVideoPath = null;
+    });
+    final persisted = await widget.controller.ensureItemPersisted(item);
+    if (!mounted) return;
+    setState(() {
+      if (_detailStack.isNotEmpty &&
+          _detailStack.last.work.id == persisted.work.id) {
+        _detailStack[_detailStack.length - 1] = persisted;
+      } else {
+        _detailStack.add(persisted);
+        if (_detailStack.length > 12) {
+          _detailStack.removeAt(0);
+        }
+      }
+    });
+  }
+
+  void _closeAnimeDetail() {
+    if (_detailStack.isEmpty) return;
+    setState(() => _detailStack.removeLast());
+  }
+
   Future<void> _openPlayerModal(
     AnimeShowcaseItem item, {
     String? overrideVideoPath,
+    int? initialEpisode,
   }) async {
     setState(() {
       _showMeDrawer = false;
@@ -191,12 +226,14 @@ class _MainShellState extends State<MainShell> {
     setState(() {
       _modalAnime = persisted;
       _modalOverrideVideoPath = overrideVideoPath;
+      _modalInitialEpisode = initialEpisode;
     });
   }
 
   void _closePlayerModal() {
     setState(() {
       _modalAnime = null;
+      _modalInitialEpisode = null;
       _modalOverrideVideoPath = null;
     });
   }
@@ -224,6 +261,10 @@ class _MainShellState extends State<MainShell> {
         }
         return KeyEventResult.handled;
       }
+      if (_detailStack.isNotEmpty) {
+        _closeAnimeDetail();
+        return KeyEventResult.handled;
+      }
       if (_showLabsPanel) {
         setState(() => _showLabsPanel = false);
         return KeyEventResult.handled;
@@ -242,6 +283,7 @@ class _MainShellState extends State<MainShell> {
     final isCtrl = HardwareKeyboard.instance.isControlPressed ||
         HardwareKeyboard.instance.isMetaPressed;
     if (_modalAnime == null &&
+        _detailStack.isEmpty &&
         isCtrl &&
         (event.logicalKey == LogicalKeyboardKey.keyK ||
             event.logicalKey == LogicalKeyboardKey.keyF)) {
@@ -250,6 +292,7 @@ class _MainShellState extends State<MainShell> {
     }
 
     if (_modalAnime == null &&
+        _detailStack.isEmpty &&
         !_showMeDrawer &&
         _activePage == 'feed' &&
         !PlayerShortcutGuard.isTextInputFocused()) {
@@ -329,7 +372,7 @@ class _MainShellState extends State<MainShell> {
                       ? CategoryPage(
                           key: const ValueKey('page_category'),
                           controller: ctrl,
-                          onOpenPlayer: (item) => _openPlayerModal(item),
+                          onOpenPlayer: (item) => _openAnimeDetail(item),
                         )
                       : _activePage == 'search'
                           ? SearchPage(
@@ -342,18 +385,23 @@ class _MainShellState extends State<MainShell> {
                                     : _previousPage;
                               }),
                               onGoCategory: () => _openSubPage('category'),
-                              onOpenPlayer: (item) => _openPlayerModal(item),
+                              onOpenPlayer: (item) => _openAnimeDetail(item),
                             )
                           : _activePage == 'profile'
                               ? ProfileHomePage(
                                   key: const ValueKey('page_profile'),
                                   controller: ctrl,
                                   onBackHome: () => _scrollToSection('home'),
-                                  onOpenPlayer: (item, {overrideVideoPath}) =>
+                                  onOpenPlayer: (item, {overrideVideoPath}) {
+                                    if (overrideVideoPath != null) {
                                       _openPlayerModal(
-                                    item,
-                                    overrideVideoPath: overrideVideoPath,
-                                  ),
+                                        item,
+                                        overrideVideoPath: overrideVideoPath,
+                                      );
+                                    } else {
+                                      _openAnimeDetail(item);
+                                    }
+                                  },
                                   onOpenSystemConsole: () =>
                                       setState(() => _showMeDrawer = true),
                                   onShowToast: _showToast,
@@ -385,7 +433,7 @@ class _MainShellState extends State<MainShell> {
                                           onPrevHero: _prevHero,
                                           onNextHero: _nextHero,
                                           onOpenPlayer: (item) =>
-                                              _openPlayerModal(item),
+                                              _openAnimeDetail(item),
                                           onRefreshCatalog: () =>
                                               ctrl.refreshRemoteCatalog(),
                                         ),
@@ -416,7 +464,7 @@ class _MainShellState extends State<MainShell> {
                                             onlyJapanese: onlyJapanese,
                                           ),
                                           onOpenPlayer: (item) =>
-                                              _openPlayerModal(item),
+                                              _openAnimeDetail(item),
                                         ),
                                       ),
                                       KeyedSubtree(
@@ -434,10 +482,17 @@ class _MainShellState extends State<MainShell> {
                                               ctrl.isLoadingPastQuarter,
                                           onSelectPastQuarter: (q) =>
                                               ctrl.loadPastQuarterRanking(q),
+                                          sortMode: ctrl.rankingSortMode,
+                                          isLoadingSortMode:
+                                              ctrl.isLoadingRankingMode,
+                                          onSelectSortMode: (mode) =>
+                                              ctrl.setRankingSortMode(mode),
                                           galleryStyle: ctrl.settings
                                               .rankingGalleryStyle,
                                           cacheManager: ctrl.cacheManager,
                                           onOpenPlayer: (item) =>
+                                              _openAnimeDetail(item),
+                                          onQuickPlay: (item) =>
                                               _openPlayerModal(item),
                                         ),
                                       ),
@@ -875,16 +930,40 @@ class _MainShellState extends State<MainShell> {
                     onShowToast: _showToast,
                   ),
 
-                // ==================== FULL-WINDOW PLAYER PAGE (V4.0 剧场 + 下滑 Bangumi 详情) ====================
+                // ==================== V4.2 独立「动画标题详情页」 ====================
+                if (_activeDetailAnime != null && _modalAnime == null)
+                  Positioned.fill(
+                    child: AnimeDetailPage(
+                      key: ValueKey('detail_${_activeDetailAnime!.work.id}'),
+                      controller: ctrl,
+                      item: _activeDetailAnime!,
+                      onBack: _closeAnimeDetail,
+                      onStartPlay: (item, {episode}) => _openPlayerModal(
+                        item,
+                        initialEpisode: episode,
+                      ),
+                      onOpenRelatedDetail: (relItem) =>
+                          _openAnimeDetail(relItem),
+                      onShowToast: _showToast,
+                      onMinimizeWindow: _minimizeWindow,
+                      onToggleMaximizeWindow: _toggleMaximizeWindow,
+                      onCloseApp: _closeAppCleanly,
+                      isWindowMaximized: _isWindowMaximized,
+                    ),
+                  ),
+
+                // ==================== FULL-WINDOW DARK THEATER PLAYER PAGE (V4.2 一屏沉浸暗色剧场) ====================
                 if (_modalAnime != null)
                   Positioned.fill(
                     child: PlayerPage(
                       key: _playerPageKey,
                       controller: ctrl,
                       item: _modalAnime!,
+                      initialEpisode: _modalInitialEpisode,
                       initialVideoPath: _modalOverrideVideoPath,
                       onBack: _closePlayerModal,
-                      onSwitchAnime: (relItem) => _openPlayerModal(relItem),
+                      onOpenDetail: () => _openAnimeDetail(_modalAnime!),
+                      onSwitchAnime: (relItem) => _openAnimeDetail(relItem),
                       onOpenRuleManager: () {
                         showDialog<void>(
                           context: context,

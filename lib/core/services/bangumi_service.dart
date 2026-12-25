@@ -529,40 +529,47 @@ class BangumiService {
     return Uri.parse('$base/v0/subjects').replace(queryParameters: queryParams);
   }
 
-  /// V4.1.2 构造季度排行 `POST /v0/search/subjects` 请求体：
-  /// 凡使用 `sort: "rank"` 时强制携带 `filter.rank: [">0"]`，杜绝无排名 (`rank = 0`) 冷门条目霸榜。
+  /// V4.1.2 / V4.2 构造季度与人气热度排行 `POST /v0/search/subjects` 请求体：
+  /// - `sortMode == 'heat'`（人气热度）：使用 `sort: "heat"` 按 Bangumi 热度/收藏人气降序
+  /// - `sortMode == 'rank'`（口碑评分）：使用 `sort: "rank"` 并强制携带 `filter.rank: [">0"]`
   static Map<String, dynamic> buildSearchRankingPayload({
     required String category,
     required DateTime now,
     AnimeSeasonQuarter? pastQuarter,
+    String sortMode = 'rank',
     bool relaxedMetaTags = false,
   }) {
     final todayStr =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted(now);
+    final isHeat = sortMode == 'heat';
 
     final filter = <String, dynamic>{
       'type': [2],
       'meta_tags': relaxedMetaTags ? ['日本'] : ['日本', 'TV'],
     };
-    String sort = 'heat';
+    String sort = isHeat ? 'heat' : 'rank';
 
     if (category == 'season' || category == 'seasonal') {
       final start = DateTime(now.year, now.month - 5, 1);
       final startStr =
           '${start.year}-${start.month.toString().padLeft(2, '0')}-01';
       filter['air_date'] = ['>=$startStr', '<=$todayStr'];
-      sort = 'heat';
+      sort = isHeat ? 'heat' : 'rank';
     } else if (category == 'past') {
       filter['air_date'] = [
         '>=${effectivePast.startDateStr}',
         '<=${effectivePast.endDateStr}',
       ];
-      sort = effectivePast.year >= now.year - 1 ? 'heat' : 'rank';
+      sort = isHeat ? 'heat' : 'rank';
+    } else if (category == 'movie') {
+      filter['meta_tags'] = ['日本', '剧场版'];
+      filter['air_date'] = ['<=$todayStr'];
+      sort = isHeat ? 'heat' : 'rank';
     } else {
       filter['meta_tags'] = ['日本'];
       filter['air_date'] = ['<=$todayStr'];
-      sort = 'rank';
+      sort = isHeat ? 'heat' : 'rank';
     }
 
     if (sort == 'rank') {
@@ -570,6 +577,57 @@ class BangumiService {
     }
 
     return {'sort': sort, 'filter': filter};
+  }
+
+  /// V4.2 剧场版「人气热度」合并器：
+  /// 以 `["日本", "剧场版"]` 为主，并兼容补充高热度单话流媒体动画长片（`WEB` + `totalEpisodes == 1`，
+  /// 避免漏掉如《超时空辉夜姬》等非传统院线首发的热门动画电影），按人气热度去重降序并输出至 [targetCount] 部。
+  static List<RemoteAnimeEntry> mergeMovieHeatWithWebFilms({
+    required List<RemoteAnimeEntry> theatricalMovies,
+    required List<RemoteAnimeEntry> webCandidates,
+    int targetCount = 50,
+  }) {
+    final merged = <RemoteAnimeEntry>[];
+    final seenIds = <String>{};
+
+    bool isShortOrPromo(RemoteAnimeEntry e) {
+      final hay = '${e.titleCn} ${e.titleOriginal} ${e.rawMetaTags.join(' ')}'
+          .toLowerCase();
+      return hay.contains('短片') ||
+          hay.contains('泡面番') ||
+          hay.contains('pv') ||
+          hay.contains('cm') ||
+          hay.contains(' mv') ||
+          hay.contains('宣传片');
+    }
+
+    for (final e in theatricalMovies) {
+      if (!AnimeContentFilter.isPureJapaneseAnime(e)) continue;
+      if (seenIds.add(e.id)) {
+        merged.add(e);
+      }
+    }
+
+    for (final e in webCandidates) {
+      if (seenIds.contains(e.id)) continue;
+      if (!AnimeContentFilter.isPureJapaneseAnime(e)) continue;
+      // 仅补充单话高热流媒体动画电影长片（排除多集 WEB 连载与冷门短片）
+      if (e.totalEpisodes != 1) continue;
+      if (isShortOrPromo(e)) continue;
+      if (e.ratingTotal > 0 && e.ratingTotal < 25) continue;
+      if (e.numericScore > 0 && e.numericScore < 5.5) continue;
+      seenIds.add(e.id);
+      merged.add(e);
+    }
+
+    merged.sort((a, b) {
+      final byCol = b.collectionTotal.compareTo(a.collectionTotal);
+      if (byCol != 0) return byCol;
+      final byVotes = b.ratingTotal.compareTo(a.ratingTotal);
+      if (byVotes != 0) return byVotes;
+      return b.numericScore.compareTo(a.numericScore);
+    });
+    return merged.take(targetCount).toList();
   }
 
   /// V4.1.2 过滤后自动分页补齐收集器（最多翻 [maxPages] 页，每页 [pageSize] 条，按 id 去重并凑满 [targetCount] 部）
@@ -604,23 +662,25 @@ class BangumiService {
     return collected.take(targetCount).toList();
   }
 
-  /// 2. 获取真实纯正日番简中榜单（稳定输出完整 50 部）：
-  /// - `all` / `top`（总排行）: 官方 `GET /v0/subjects?type=2&sort=rank` + 最多 3 页过滤补齐
-  /// - `movie`（剧场排行）: 官方 `GET /v0/subjects?type=2&cat=3&sort=rank` + 最多 3 页过滤补齐
-  /// - `season`（本季度排名） / `past`（指定历史季度）: `POST /v0/search/subjects`（rank 排序强制 `rank: [">0"]`）
+  /// 2. 获取真实纯正日番简中榜单（V4.2 支持 `sortMode`: `'rank'` 口碑评分 | `'heat'` 人气热度，满额 50 部）：
+  /// - 口碑评分 (`rank`)：总排行 `GET /v0/subjects?type=2&sort=rank`；剧场排行 `cat=3&sort=rank`；季度榜 `POST /v0/search/subjects` (`rank: [">0"]`)
+  /// - 人气热度 (`heat`)：`POST /v0/search/subjects` (`sort: "heat"`)；剧场排行额外合并高热单话 WEB 动画电影
   Future<List<RemoteAnimeEntry>> fetchRanking(
     String category, {
     AnimeSeasonQuarter? pastQuarter,
+    String sortMode = 'rank',
   }) async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
     final now = DateTime.now();
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted(now);
+    final normalizedMode = sortMode == 'heat' ? 'heat' : 'rank';
     final cacheKey = category == 'past'
-        ? 'bgm_v412_rank_past_${effectivePast.key}.json'
-        : 'bgm_v412_rank_$category.json';
+        ? 'bgm_v42_rank_${normalizedMode}_past_${effectivePast.key}.json'
+        : 'bgm_v42_rank_${normalizedMode}_$category.json';
 
-    // 总排行 & 剧场排行：直连 Bangumi 官方真排行浏览接口 + 过滤后自动分页补齐至 50 部
-    if (category == 'all' || category == 'top' || category == 'movie') {
+    // A. 口碑评分模式下的「总排行」&「剧场排行」：直连 Bangumi 官方真排行浏览接口 + 最多 3 页分页补齐
+    if (normalizedMode == 'rank' &&
+        (category == 'all' || category == 'top' || category == 'movie')) {
       final results = await collectFilteredRankingPages(
         targetCount: 50,
         pageSize: 50,
@@ -654,24 +714,22 @@ class BangumiService {
       return results;
     }
 
-    // 本季度排名 & 过去季度：使用 POST /v0/search/subjects，支持分页补齐与 rank>0 约束
-    Future<List<RemoteAnimeEntry>> searchPaged({
-      required bool relaxedMetaTags,
+    // 通用 POST /v0/search/subjects 分页拉取闭包
+    // Bangumi /v0/search/subjects 服务端单页实际硬上限为 20 条，故显式以 pageSize=20 连续翻页凑满 50 条
+    Future<List<RemoteAnimeEntry>> postSearchPages(
+      Map<String, dynamic> payloadMap, {
+      int maxPages = 4,
+      int targetCount = 50,
     }) async {
-      final payloadMap = buildSearchRankingPayload(
-        category: category,
-        now: now,
-        pastQuarter: effectivePast,
-        relaxedMetaTags: relaxedMetaTags,
-      );
+      const searchPageSize = 20;
       final payload = jsonEncode(payloadMap);
       return collectFilteredRankingPages(
-        targetCount: 50,
-        pageSize: 50,
-        maxPages: 2,
+        targetCount: targetCount,
+        pageSize: searchPageSize,
+        maxPages: maxPages,
         fetchPage: (offset) async {
           final uri = Uri.parse(
-            '${_trimSlash(baseUrl)}/v0/search/subjects?limit=50&offset=$offset',
+            '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$searchPageSize&offset=$offset',
           );
           final resp = await ProxyHttpClient.postWithRetry(
             uri,
@@ -688,11 +746,69 @@ class BangumiService {
       );
     }
 
-    var results = await searchPaged(relaxedMetaTags: false);
+    // B. 人气热度模式下的「剧场排行」：主查 ["日本", "剧场版"] + 并发补充高热单话 WEB 流媒体动画电影并按热度去重合并
+    if (normalizedMode == 'heat' && category == 'movie') {
+      final todayStr =
+          '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final theatricalPayload = buildSearchRankingPayload(
+        category: 'movie',
+        now: now,
+        sortMode: 'heat',
+      );
+      final webFilmPayload = <String, dynamic>{
+        'sort': 'heat',
+        'filter': <String, dynamic>{
+          'type': [2],
+          'meta_tags': ['日本', 'WEB'],
+          'air_date': ['<=$todayStr'],
+        },
+      };
+
+      final (theatrical, webRaw) = await (
+        postSearchPages(theatricalPayload, maxPages: 4, targetCount: 55),
+        postSearchPages(webFilmPayload, maxPages: 2, targetCount: 40)
+            .catchError((_) => const <RemoteAnimeEntry>[]),
+      ).wait;
+
+      final merged = mergeMovieHeatWithWebFilms(
+        theatricalMovies: theatrical,
+        webCandidates: webRaw,
+        targetCount: 50,
+      );
+
+      if (merged.isNotEmpty) {
+        await _writeApiCache(
+          cacheKey,
+          jsonEncode(merged.map((e) => e.toJson()).toList()),
+        );
+      }
+      return merged;
+    }
+
+    // C. 人气热度「总排行」或任意模式的「本季度 / 过去季度」
+    var results = await postSearchPages(
+      buildSearchRankingPayload(
+        category: category,
+        now: now,
+        pastQuarter: effectivePast,
+        sortMode: normalizedMode,
+        relaxedMetaTags: false,
+      ),
+      maxPages: (category == 'all' || category == 'top') ? 4 : 3,
+    );
     if (results.length < 12 &&
         (category == 'season' || category == 'seasonal' || category == 'past')) {
       try {
-        final broader = await searchPaged(relaxedMetaTags: true);
+        final broader = await postSearchPages(
+          buildSearchRankingPayload(
+            category: category,
+            now: now,
+            pastQuarter: effectivePast,
+            sortMode: normalizedMode,
+            relaxedMetaTags: true,
+          ),
+          maxPages: 3,
+        );
         if (broader.length > results.length) {
           results = broader;
         }
@@ -818,11 +934,13 @@ class BangumiService {
   Future<List<RemoteAnimeEntry>?> readCachedRanking(
     String category, {
     AnimeSeasonQuarter? pastQuarter,
+    String sortMode = 'rank',
   }) async {
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted();
+    final normalizedMode = sortMode == 'heat' ? 'heat' : 'rank';
     final cacheKey = category == 'past'
-        ? 'bgm_v412_rank_past_${effectivePast.key}.json'
-        : 'bgm_v412_rank_$category.json';
+        ? 'bgm_v42_rank_${normalizedMode}_past_${effectivePast.key}.json'
+        : 'bgm_v42_rank_${normalizedMode}_$category.json';
     final raw = await _readApiCache(cacheKey);
     if (raw == null) return null;
     try {
@@ -1030,8 +1148,54 @@ class BangumiService {
   final LinkedHashMap<int, BangumiSubjectBundle> _bundleCache =
       LinkedHashMap<int, BangumiSubjectBundle>();
 
-  /// 分类页多维组合筛选（直连 POST /v0/search/subjects，内置制作公司别名回退与仅日番过滤）
+  /// V4.2 分类页「形式 / 载体」选项映射到 Bangumi `filter.meta_tags`
+  static String? formatMetaTagFor(String formatFilter) {
+    return switch (formatFilter.trim()) {
+      'TV 番剧' || 'TV' => 'TV',
+      '剧场版' => '剧场版',
+      'OVA / 特别篇' || 'OVA' => 'OVA',
+      'WEB 动画' || 'WEB' => 'WEB',
+      _ => null,
+    };
+  }
+
+  /// V4.2 构造分类页多维组合筛选 `POST /v0/search/subjects` 请求体（支持 形式 × 题材多选 × 公司 × 年份 × 排序 × 仅日番）
+  static Map<String, dynamic> buildCategorySearchPayload({
+    String formatFilter = '全部',
+    List<String> tags = const [],
+    String? studioTag,
+    String yearFilter = '全部',
+    String sortBy = 'heat',
+    bool onlyJapanese = true,
+  }) {
+    final apiSort = switch (sortBy) {
+      'score' => 'rank',
+      'latest' => 'heat',
+      _ => 'heat',
+    };
+    final dateRange = _dateRangeForYearFilter(yearFilter);
+    final formatTag = formatMetaTagFor(formatFilter);
+    final metaTags = <String>[
+      if (onlyJapanese) '日本',
+      ?formatTag,
+    ];
+    final tagList = <String>[
+      ...tags.where((t) => t.trim().isNotEmpty && t != '全部'),
+      if (studioTag != null && studioTag.trim().isNotEmpty) studioTag.trim(),
+    ];
+    final filter = <String, dynamic>{
+      'type': [2],
+      if (metaTags.isNotEmpty) 'meta_tags': metaTags,
+      if (tagList.isNotEmpty) 'tag': tagList,
+      'air_date': ?dateRange,
+      if (apiSort == 'rank') 'rank': ['>0'],
+    };
+    return {'sort': apiSort, 'filter': filter};
+  }
+
+  /// 分类页多维组合筛选（直连 POST /v0/search/subjects，支持形式/载体、制作公司别名回退与仅日番过滤）
   Future<BangumiPagedResult> fetchCategoryAnime({
+    String formatFilter = '全部',
     List<String> tags = const [],
     String? studio,
     String yearFilter = '全部',
@@ -1041,12 +1205,6 @@ class BangumiService {
     int offset = 0,
   }) async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
-    final apiSort = switch (sortBy) {
-      'score' => 'rank',
-      'latest' => 'heat',
-      _ => 'heat',
-    };
-    final dateRange = _dateRangeForYearFilter(yearFilter);
     final studioAliases = (studio != null && studio.trim().isNotEmpty && studio != '全部')
         ? StudioAliasMapper.aliasesFor(studio.trim())
         : const <String>[];
@@ -1058,17 +1216,16 @@ class BangumiService {
       final uri = Uri.parse(
         '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$limit&offset=$reqOffset',
       );
-      final tagList = <String>[
-        ...tags.where((t) => t.trim().isNotEmpty && t != '全部'),
-        if (studioTag != null && studioTag.isNotEmpty) studioTag,
-      ];
-      final filter = <String, dynamic>{
-        'type': [2],
-        if (onlyJapanese) 'meta_tags': ['日本'],
-        if (tagList.isNotEmpty) 'tag': tagList,
-        'air_date': ?dateRange,
-      };
-      final payload = jsonEncode({'sort': apiSort, 'filter': filter});
+      final payload = jsonEncode(
+        buildCategorySearchPayload(
+          formatFilter: formatFilter,
+          tags: tags,
+          studioTag: studioTag,
+          yearFilter: yearFilter,
+          sortBy: sortBy,
+          onlyJapanese: onlyJapanese,
+        ),
+      );
       final resp = await ProxyHttpClient.postWithRetry(
         uri,
         headers: {..._headers, 'Content-Type': 'application/json'},

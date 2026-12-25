@@ -27,6 +27,14 @@ class CategoryPage extends StatefulWidget {
 }
 
 class _CategoryPageState extends State<CategoryPage> {
+  static const List<String> _formatOptions = [
+    '全部',
+    'TV 番剧',
+    '剧场版',
+    'OVA / 特别篇',
+    'WEB 动画',
+  ];
+
   static const List<String> _presetTags = [
     '奇幻',
     '战斗',
@@ -66,6 +74,7 @@ class _CategoryPageState extends State<CategoryPage> {
   final TextEditingController _customTagCtrl = TextEditingController();
   final TextEditingController _customStudioCtrl = TextEditingController();
 
+  String _selectedFormat = '全部';
   final List<String> _selectedTags = [];
   String _selectedStudio = '全部';
   String _selectedYear = '全部';
@@ -119,6 +128,7 @@ class _CategoryPageState extends State<CategoryPage> {
     final offset = reset ? 0 : _items.length;
     try {
       final res = await widget.controller.fetchCategoryAnimePage(
+        formatFilter: _selectedFormat,
         tags: _selectedTags,
         studio: _selectedStudio == '全部' ? null : _selectedStudio,
         yearFilter: _selectedYear,
@@ -183,6 +193,7 @@ class _CategoryPageState extends State<CategoryPage> {
 
   void _resetFilters() {
     setState(() {
+      _selectedFormat = '全部';
       _selectedTags.clear();
       _selectedStudio = '全部';
       _selectedYear = '全部';
@@ -323,6 +334,34 @@ class _CategoryPageState extends State<CategoryPage> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                // 0. V4.2 形式 / 载体（含 剧场版 / TV / OVA / WEB）
+                _filterRow(
+                  label: '形式',
+                  hint: '载体筛选',
+                  child: Wrap(
+                    spacing: 7,
+                    runSpacing: 7,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: _formatOptions
+                        .map(
+                          (fmt) => _filterPill(
+                            fmt,
+                            active: _selectedFormat == fmt,
+                            onTap: () {
+                              if (_selectedFormat == fmt) return;
+                              setState(() => _selectedFormat = fmt);
+                              unawaited(_fetch(reset: true));
+                            },
+                          ),
+                        )
+                        .toList(),
+                  ),
+                ),
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 11),
+                  child: Divider(height: 1, color: RhodesPalette.hairline),
+                ),
+
                 // 1. 题材 / 标签（多选交集 + 自定义）
                 _filterRow(
                   label: '题材标签',
