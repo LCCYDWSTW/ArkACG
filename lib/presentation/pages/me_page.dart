@@ -373,7 +373,6 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
     final gpuLabel = telemetry.activeRendererGpu.isNotEmpty
         ? telemetry.activeRendererGpu
         : ctrl.gpuInfo.preferredAdapter;
-    final sysProxy = ProxyHttpClient.detectedSystemProxy;
     final tsBin = ctrl.torrServer.resolvedBinaryPath;
 
     return Stack(
@@ -889,64 +888,67 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     MainAxisAlignment.spaceBetween,
                                 children: [
                                   const Text(
-                                    '网络代理模式',
+                                    '网络路由与代理模式',
                                     style: TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),
                                   Text(
-                                    ctrl.settings.proxyMode.toUpperCase(),
+                                    NetworkProxyConfig.labelForMode(
+                                      ctrl.settings.proxyMode,
+                                    ),
                                     style: RhodesPalette.mono(
                                       fontSize: 10,
-                                      color: RhodesPalette.accentCyan,
+                                      color: pal.accentText,
                                     ),
                                   ),
                                 ],
                               ),
                               const SizedBox(height: 8),
-                              Row(
+                              Wrap(
+                                spacing: 5,
+                                runSpacing: 5,
                                 children: [
+                                  ('smart', '智能分流（默认）'),
+                                  ('direct', '纯直连'),
                                   ('system', '跟随系统代理'),
                                   ('custom', '自定义代理'),
-                                  ('direct', '直连'),
                                 ].map((m) {
                                   final active =
-                                      ctrl.settings.proxyMode == m.$1;
-                                  return Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 2.5,
+                                      NetworkProxyConfig.normalizeMode(
+                                            ctrl.settings.proxyMode,
+                                          ) ==
+                                          m.$1;
+                                  return MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      onTap: () => ctrl.updateSettings(
+                                        ctrl.settings.copyWith(proxyMode: m.$1),
                                       ),
-                                      child: GestureDetector(
-                                        onTap: () => ctrl.updateSettings(
-                                          ctrl.settings
-                                              .copyWith(proxyMode: m.$1),
+                                      child: Container(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6.5,
                                         ),
-                                        child: Container(
-                                          alignment: Alignment.center,
-                                          padding: const EdgeInsets.symmetric(
-                                            vertical: 7,
+                                        decoration: BoxDecoration(
+                                          color: active
+                                              ? pal.accent
+                                              : pal.surfaceSubtle,
+                                          borderRadius:
+                                              BorderRadius.circular(10),
+                                        ),
+                                        child: Text(
+                                          m.$2,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: active
+                                                ? FontWeight.w700
+                                                : FontWeight.w500,
+                                            color: active
+                                                ? pal.onAccent
+                                                : pal.textSecondary,
                                           ),
-                                            decoration: BoxDecoration(
-                                              color: active
-                                                  ? pal.accent
-                                                  : pal.surfaceSubtle,
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                            ),
-                                            child: Text(
-                                              m.$2,
-                                              style: TextStyle(
-                                                fontSize: 11,
-                                                fontWeight: active
-                                                    ? FontWeight.w600
-                                                    : FontWeight.w500,
-                                                color: active
-                                                    ? pal.onAccent
-                                                    : pal.textSecondary,
-                                              ),
-                                            ),
                                         ),
                                       ),
                                     ),
@@ -955,11 +957,23 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                               ),
                               const SizedBox(height: 6),
                               Text(
-                                ctrl.settings.proxyMode == 'system'
-                                    ? '系统代理：${sysProxy ?? '未开启（直连）'} · 127.0.0.1 始终直连'
-                                    : '127.0.0.1 TorrServer 始终强制直连',
+                                '${ProxyHttpClient.describeNetworkMode()} · 127.0.0.1 始终直连',
                                 style: RhodesPalette.mono(fontSize: 10),
                               ),
+                              if (NetworkProxyConfig.normalizeMode(
+                                    ctrl.settings.proxyMode,
+                                  ) ==
+                                  'smart') ...[
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Bangumi / 在线站 / 蜜柑镜像默认直连；仅 Nyaa / DMHY 等海外索引站按需走代理，代理失效自动降级直连。',
+                                  style: TextStyle(
+                                    fontSize: 10.5,
+                                    color: pal.textMuted,
+                                    height: 1.4,
+                                  ),
+                                ),
+                              ],
                               if (ctrl.settings.proxyMode == 'custom') ...[
                                 const SizedBox(height: 8),
                                 TextField(

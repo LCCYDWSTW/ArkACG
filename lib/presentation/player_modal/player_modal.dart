@@ -16,6 +16,7 @@ import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/kazumi/kazumi_rule.dart';
 import '../../core/network/cached_image_provider.dart';
+import '../../core/network/proxy_http_client.dart';
 import '../../core/services/magnet_source_resolver.dart';
 import '../../core/services/player_backdrop_picker.dart';
 import '../../core/storage/user_data_store.dart';
@@ -118,6 +119,11 @@ class PlayerPageState extends State<PlayerPage> {
   String _btCategory = 'best'; // 'best' | 'bd' | 'webdl' | 'batch'
   bool _btDetailsExpanded = false; // 原始磁力明细默认折叠
   List<TorrentSourceCandidate> _btCandidates = const [];
+  List<BtSlotProgress> _btSlotStates = const [];
+  bool _isBtSearching = false;
+  bool _btSearchAllFailed = false;
+  String? _btSearchError;
+  int _btSearchToken = 0;
   String _btUsedQuery = '';
   String? _activeTorrHash;
   TorrServerStreamInfo? _activeTorrStreamInfo;
@@ -1148,63 +1154,119 @@ class PlayerPageState extends State<PlayerPage> {
         _ => '综合最佳',
       };
 
-  Future<void> _searchBtSources() async {
-    if (_isBusy) return;
+  void _applyIncrementalBtCandidates(
+    List<TorrentSourceCandidate> candidates, {
+    List<BtSlotProgress>? slotStates,
+    String? usedQuery,
+    bool finished = false,
+    bool allFailed = false,
+    String? errorDetail,
+  }) {
+    final categoryPool = MagnetSourceResolver.filterByCategory(
+      candidates,
+      _btCategory,
+    );
+    final activePool = categoryPool.isNotEmpty ? categoryPool : candidates;
+    final groups = MagnetSourceResolver.summarizeSourceGroups(activePool);
+    final recommended = MagnetSourceResolver.pickRecommendedGroup(
+      activePool,
+      targetEpisode: _activeEp,
+    );
+    final curLockedKey = _lockedBtSubGroup?.trim().toLowerCase();
+    final lockedValid = curLockedKey != null &&
+        groups.any(
+          (g) =>
+              g.subGroup.trim().toLowerCase() == curLockedKey &&
+              g.coversEpisode(_activeEp),
+        );
+
     setState(() {
-      _isBusy = true;
+      _btCandidates = candidates;
+      if (slotStates != null) {
+        _btSlotStates = slotStates;
+      }
+      if (usedQuery != null) {
+        _btUsedQuery = usedQuery;
+      }
+      if (finished) {
+        _isBtSearching = false;
+        _btSearchAllFailed = allFailed;
+        _btSearchError = errorDetail;
+      }
+      if (!lockedValid && recommended != null) {
+        _lockedBtSubGroup = recommended.subGroup;
+        _lockedBtSubtitleTag = recommended.representative.subtitleTag;
+        _lockedBtReleaseType = recommended.representative.releaseType;
+        _lockedBtResolution = recommended.representative.resolution;
+      }
+      if (!_isRealMedia && !_isBusy) {
+        if (candidates.isNotEmpty) {
+          _pipelineStatus = finished
+              ? '去重后 ${candidates.length} 条源 · 推荐 ${_lockedBtSubGroup ?? '全部'}'
+              : '已流式返回 ${candidates.length} 条源（其余源同步中）· 可直接点播';
+        } else if (finished) {
+          _pipelineStatus = allFailed
+              ? 'BT 索引源全部超时/失败（${ProxyHttpClient.describeNetworkMode()}）'
+              : '关键词「${_btUsedQuery.isEmpty ? widget.item.work.title : _btUsedQuery}」未找到 BT 源';
+        }
+      }
+    });
+  }
+
+  Future<void> _searchBtSources() async {
+    final token = ++_btSearchToken;
+    setState(() {
+      _isBtSearching = true;
+      _btSearchAllFailed = false;
+      _btSearchError = null;
+      _btSlotStates = const [];
       _pipelineError = null;
-      _pipelineStatus = '正在并发检索高清 BT 磁力源...';
+      if (!_isRealMedia) {
+        _pipelineStatus = '正在流式检索高清 BT 源（单源 6s 超时）...';
+      }
     });
     try {
       final res = await widget.controller.searchTorrentSources(
         work: widget.item.work,
         targetEpisode: _activeEp,
         onProgress: (s) {
-          if (mounted) setState(() => _pipelineStatus = s);
+          if (mounted && token == _btSearchToken && _btCandidates.isEmpty && !_isRealMedia) {
+            setState(() => _pipelineStatus = s);
+          }
+        },
+        onIncrementalUpdate: (merged, slotStates) {
+          if (!mounted || token != _btSearchToken) return;
+          _applyIncrementalBtCandidates(
+            merged,
+            slotStates: slotStates,
+            finished: false,
+          );
         },
       );
-      if (mounted) {
-        final categoryPool = MagnetSourceResolver.filterByCategory(
-          res.candidates,
-          _btCategory,
-        );
-        final activePool =
-            categoryPool.isNotEmpty ? categoryPool : res.candidates;
-        final groups = MagnetSourceResolver.summarizeSourceGroups(activePool);
-        final recommended = MagnetSourceResolver.pickRecommendedGroup(
-          activePool,
-          targetEpisode: _activeEp,
-        );
-        final curLockedKey = _lockedBtSubGroup?.trim().toLowerCase();
-        final lockedValid = curLockedKey != null &&
-            groups.any(
-              (g) =>
-                  g.subGroup.trim().toLowerCase() == curLockedKey &&
-                  g.coversEpisode(_activeEp),
-            );
-
-        setState(() {
-          _btCandidates = res.candidates;
-          _btUsedQuery = res.usedQuery;
-          _isBusy = false;
-          if (!lockedValid && recommended != null) {
-            _lockedBtSubGroup = recommended.subGroup;
-            _lockedBtSubtitleTag = recommended.representative.subtitleTag;
-            _lockedBtReleaseType = recommended.representative.releaseType;
-            _lockedBtResolution = recommended.representative.resolution;
-          }
-          _pipelineStatus = res.candidates.isEmpty
-              ? '关键词「${res.usedQuery}」未找到 BT 源'
-              : '去重后 ${res.candidates.length} 条源 · 推荐 ${_lockedBtSubGroup ?? '全部'}';
-        });
-      }
+      if (!mounted || token != _btSearchToken) return;
+      _applyIncrementalBtCandidates(
+        res.candidates,
+        slotStates: res.slotStates,
+        usedQuery: res.usedQuery,
+        finished: true,
+        allFailed: res.candidates.isEmpty && res.allSlotsFailed,
+        errorDetail: res.candidates.isEmpty && res.allSlotsFailed
+            ? (res.diagnostics.isNotEmpty
+                ? res.diagnostics.take(3).join('；')
+                : '全部 BT 索引源请求超时或不可达')
+            : null,
+      );
     } catch (e) {
-      if (mounted) {
-        setState(() {
-          _isBusy = false;
-          _pipelineError = 'BT 检索失败：$e';
-        });
-      }
+      if (!mounted || token != _btSearchToken) return;
+      final summary = ProxyHttpClient.formatErrorSummary(e);
+      setState(() {
+        _isBtSearching = false;
+        _btSearchAllFailed = _btCandidates.isEmpty;
+        _btSearchError = summary;
+        if (!_isRealMedia) {
+          _pipelineError = 'BT 检索失败：$summary';
+        }
+      });
     }
   }
 
@@ -3662,7 +3724,7 @@ class PlayerPageState extends State<PlayerPage> {
               message: '重新检索 BT 磁力源',
               child: InkWell(
                 borderRadius: BorderRadius.circular(8),
-                onTap: _isBusy ? null : _searchBtSources,
+                onTap: _isBtSearching ? null : _searchBtSources,
                 child: Container(
                   width: 30,
                   height: 30,
@@ -3671,11 +3733,19 @@ class PlayerPageState extends State<PlayerPage> {
                     borderRadius: BorderRadius.circular(8),
                     border: Border.all(color: p.borderSubtle),
                   ),
-                  child: Icon(
-                    Icons.refresh_rounded,
-                    size: 16,
-                    color: _isBusy ? p.textMuted : p.accentText,
-                  ),
+                  child: _isBtSearching
+                      ? Padding(
+                          padding: const EdgeInsets.all(7),
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: p.accent,
+                          ),
+                        )
+                      : Icon(
+                          Icons.refresh_rounded,
+                          size: 16,
+                          color: p.accentText,
+                        ),
                 ),
               ),
             ),
@@ -4051,26 +4121,172 @@ class PlayerPageState extends State<PlayerPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        // V4.3.2 顶部紧凑单行各 BT 索引源流式状态条（如 Mikan 42 ✓ · Nyaa 超时(需代理) · DMHY 超时）
+        if (_btSlotStates.isNotEmpty) ...[
+          Container(
+            width: double.infinity,
+            margin: const EdgeInsets.only(bottom: 10),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+            decoration: BoxDecoration(
+              color: p.surfaceSubtle,
+              borderRadius: BorderRadius.circular(9),
+              border: Border.all(color: p.borderSubtle),
+            ),
+            child: Row(
+              children: [
+                if (_isBtSearching) ...[
+                  SizedBox(
+                    width: 11,
+                    height: 11,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 1.8,
+                      color: p.accent,
+                    ),
+                  ),
+                  const SizedBox(width: 7),
+                ],
+                Expanded(
+                  child: Text(
+                    _btSlotStates.map((s) => s.compactLabel).join(' · '),
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: RhodesPalette.mono(
+                      fontSize: 10.5,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ],
+
         if (_btCandidates.isEmpty)
           Container(
             width: double.infinity,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 26),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 22),
             decoration: BoxDecoration(
-              color: p.surfaceElevated,
+              color: _btSearchAllFailed
+                  ? const Color(0x1AEF4444)
+                  : p.surfaceElevated,
               borderRadius: BorderRadius.circular(12),
-              border: Border.all(color: p.borderSubtle),
-            ),
-            child: Text(
-              _isBusy
-                  ? '正在并发检索 Nyaa / Mikan / DMHY 并按 InfoHash 合并去重...'
-                  : (_btUsedQuery.isNotEmpty
-                      ? '关键词「$_btUsedQuery」暂未找到 BT 片源'
-                      : '点击上方刷新按钮检索高清 BT 磁力源'),
-              textAlign: TextAlign.center,
-              style: TextStyle(
-                fontSize: 12.5,
-                color: p.textMuted,
+              border: Border.all(
+                color: _btSearchAllFailed
+                    ? const Color(0x55EF4444)
+                    : p.borderSubtle,
               ),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (_isBtSearching) ...[
+                  SizedBox(
+                    width: 22,
+                    height: 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: 2.2,
+                      color: p.accent,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '正在流式检索 Mikan / Nyaa / DMHY（先返回即刻可播，单源 6s 超时）...',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: p.textMuted,
+                    ),
+                  ),
+                ] else if (_btSearchAllFailed) ...[
+                  Icon(
+                    Icons.cloud_off_rounded,
+                    size: 26,
+                    color: p.isDark
+                        ? const Color(0xFFFCA5A5)
+                        : const Color(0xFFDC2626),
+                  ),
+                  const SizedBox(height: 8),
+                  Text(
+                    'BT 索引源请求失败或超时',
+                    style: TextStyle(
+                      fontSize: 13,
+                      fontWeight: FontWeight.w700,
+                      color: p.isDark
+                          ? const Color(0xFFFCA5A5)
+                          : const Color(0xFFDC2626),
+                    ),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    '${_btSearchError ?? '请检查网络连接或切换直连模式'}\n当前网络模式：${ProxyHttpClient.describeNetworkMode()}',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: p.textSecondary,
+                      height: 1.45,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: p.onAccent,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          shape: const StadiumBorder(),
+                        ),
+                        onPressed: _searchBtSources,
+                        icon: const Icon(Icons.refresh_rounded, size: 14),
+                        label: const Text('重试检索', style: TextStyle(fontSize: 12)),
+                      ),
+                      if (NetworkProxyConfig.normalizeMode(
+                            widget.controller.settings.proxyMode,
+                          ) !=
+                          NetworkProxyConfig.modeDirect)
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: p.textPrimary,
+                            side: BorderSide(color: p.borderSubtle),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: () async {
+                            await widget.controller.switchToDirectNetworkMode();
+                            widget.onShowToast('已切至「纯直连」，正在重试蜜柑直连镜像...');
+                            await _searchBtSources();
+                          },
+                          icon: const Icon(Icons.bolt_rounded, size: 14),
+                          label: const Text(
+                            '切至纯直连',
+                            style: TextStyle(fontSize: 12),
+                          ),
+                        ),
+                    ],
+                  ),
+                ] else ...[
+                  Text(
+                    _btUsedQuery.isNotEmpty
+                        ? '关键词「$_btUsedQuery」暂未找到 BT 片源'
+                        : '点击上方刷新按钮检索高清 BT 磁力源',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: p.textMuted,
+                    ),
+                  ),
+                ],
+              ],
             ),
           )
         else ...[

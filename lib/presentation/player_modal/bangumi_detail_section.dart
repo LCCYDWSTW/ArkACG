@@ -103,14 +103,17 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
       setState(() {
         _bundle = bundle;
         _loading = false;
-        _loadError = bundle.isEmpty ? '详细资料加载超时或网络波动' : null;
+        _loadError = bundle.isEmpty
+            ? '详细资料为空（${ProxyHttpClient.describeNetworkMode()}）'
+            : null;
       });
       widget.onBundleLoaded?.call(bundle.isEmpty ? null : bundle);
-    } catch (_) {
+    } catch (e) {
       if (!mounted || token != _requestToken) return;
       setState(() {
         _loading = false;
-        _loadError = '详细资料加载超时，请点击重新加载';
+        _loadError =
+            '${ProxyHttpClient.formatErrorSummary(e)} · ${ProxyHttpClient.describeNetworkMode()}';
       });
     }
   }
@@ -189,60 +192,99 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                         ),
                       )
                     else if (_loadError != null)
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(
-                            _loadError!,
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              color: p.isDark
-                                  ? RhodesPalette.accentGold
-                                  : const Color(0xFFB45309),
-                              fontWeight: FontWeight.w600,
+                      Flexible(
+                        child: Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            Text(
+                              _loadError!,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                color: p.isDark
+                                    ? RhodesPalette.accentGold
+                                    : const Color(0xFFB45309),
+                                fontWeight: FontWeight.w600,
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
-                          MouseRegion(
-                            cursor: SystemMouseCursors.click,
-                            child: GestureDetector(
-                              onTap: () =>
-                                  _loadBundleIfNeeded(forceReload: true),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 9,
-                                  vertical: 3.5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: p.accent.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(999),
-                                  border: Border.all(
-                                    color: p.accent.withValues(alpha: 0.45),
+                            MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () =>
+                                    _loadBundleIfNeeded(forceReload: true),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 9,
+                                    vertical: 3.5,
                                   ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Icon(
-                                      Icons.refresh_rounded,
-                                      size: 12.5,
-                                      color: p.accentText,
+                                  decoration: BoxDecoration(
+                                    color: p.accent.withValues(alpha: 0.16),
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(
+                                      color: p.accent.withValues(alpha: 0.45),
                                     ),
-                                    const SizedBox(width: 3),
-                                    Text(
-                                      '重新加载',
-                                      style: TextStyle(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        Icons.refresh_rounded,
+                                        size: 12.5,
                                         color: p.accentText,
                                       ),
-                                    ),
-                                  ],
+                                      const SizedBox(width: 3),
+                                      Text(
+                                        '重试',
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.accentText,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             ),
-                          ),
-                        ],
+                            if (NetworkProxyConfig.normalizeMode(
+                                  widget.controller.settings.proxyMode,
+                                ) !=
+                                NetworkProxyConfig.modeDirect)
+                              MouseRegion(
+                                cursor: SystemMouseCursors.click,
+                                child: GestureDetector(
+                                  onTap: () async {
+                                    await widget.controller
+                                        .switchToDirectNetworkMode();
+                                    widget.onShowToast('已切至纯直连，正在重载详情...');
+                                    await _loadBundleIfNeeded(
+                                      forceReload: true,
+                                    );
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 9,
+                                      vertical: 3.5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: p.surfaceElevated,
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(color: p.cardBorder),
+                                    ),
+                                    child: Text(
+                                      '切至纯直连',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
+                        ),
                       )
                     else if (detail != null && detail.rank > 0)
                       Container(

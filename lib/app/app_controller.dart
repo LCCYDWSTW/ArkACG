@@ -78,6 +78,7 @@ class AppController extends ChangeNotifier {
   };
   String _rankingSortMode = 'rank'; // 'heat' | 'rank'
   bool _isLoadingRankingMode = false;
+  String? _rankingError;
   List<AnimeShowcaseItem> _calendarItemsJapanese = const [];
   List<AnimeShowcaseItem> _calendarItemsAll = const [];
   final Map<String, List<AnimeShowcaseItem>> _seasonScheduleCache = {};
@@ -105,6 +106,7 @@ class AppController extends ChangeNotifier {
   bool get isLoadingPastQuarter => _isLoadingPastQuarter;
   String get rankingSortMode => _rankingSortMode;
   bool get isLoadingRankingMode => _isLoadingRankingMode;
+  String? get rankingError => _rankingError;
   List<AnimeShowcaseItem> rankingForTab(String tab) {
     final primary = _rankingByModeAndTab[_rankingSortMode]?[tab] ?? const [];
     if (primary.isNotEmpty) return primary;
@@ -156,8 +158,10 @@ class AppController extends ChangeNotifier {
     }
 
     _isLoadingRankingMode = true;
+    _rankingError = null;
     notifyListeners();
 
+    Object? firstErr;
     Future<List<RemoteAnimeEntry>> safeFetch(
       Future<List<RemoteAnimeEntry>> Function() fn,
       Future<List<RemoteAnimeEntry>?> Function() fallback,
@@ -165,7 +169,9 @@ class AppController extends ChangeNotifier {
       try {
         final live = await fn();
         if (live.isNotEmpty) return live;
-      } catch (_) {}
+      } catch (e) {
+        firstErr ??= e;
+      }
       return (await fallback()) ?? const [];
     }
 
@@ -211,6 +217,11 @@ class AppController extends ChangeNotifier {
     if (res[3].isNotEmpty) {
       bucket['movie'] = res[3].map(_entryToShowcase).toList();
     }
+    if (res.every((l) => l.isEmpty) && firstErr != null) {
+      _rankingError = ProxyHttpClient.formatErrorSummary(firstErr!);
+    } else {
+      _rankingError = null;
+    }
 
     _isLoadingRankingMode = false;
     notifyListeners();
@@ -229,16 +240,19 @@ class AppController extends ChangeNotifier {
     }
 
     _isLoadingPastQuarter = true;
+    _rankingError = null;
     notifyListeners();
 
     List<RemoteAnimeEntry> fetched = const [];
+    Object? pastErr;
     try {
       fetched = await bangumiService.fetchRanking(
         'past',
         pastQuarter: quarter,
         sortMode: mode,
       );
-    } catch (_) {
+    } catch (e) {
+      pastErr = e;
       fetched = (await bangumiService.readCachedRanking(
             'past',
             pastQuarter: quarter,
@@ -252,6 +266,9 @@ class AppController extends ChangeNotifier {
     final mapped = fetched.map(_entryToShowcase).toList();
     if (mapped.isNotEmpty) {
       _pastQuarterRankingCache[key] = mapped;
+      _rankingError = null;
+    } else if (pastErr != null) {
+      _rankingError = ProxyHttpClient.formatErrorSummary(pastErr);
     }
     _rankingByModeAndTab[mode]!['past'] = mapped;
     _isLoadingPastQuarter = false;
@@ -461,6 +478,7 @@ class AppController extends ChangeNotifier {
     _isLoadingCatalog = _heroItems.isEmpty;
     notifyListeners();
 
+    Object? firstCatalogErr;
     Future<List<RemoteAnimeEntry>> safeFetch(
       Future<List<RemoteAnimeEntry>> Function() fn,
       Future<List<RemoteAnimeEntry>?> Function() cacheFallback,
@@ -468,7 +486,9 @@ class AppController extends ChangeNotifier {
       try {
         final live = await fn();
         if (live.isNotEmpty) return live;
-      } catch (_) {}
+      } catch (e) {
+        firstCatalogErr ??= e;
+      }
       return (await cacheFallback()) ?? const [];
     }
 
@@ -553,11 +573,16 @@ class AppController extends ChangeNotifier {
     if (heroCandidates.isNotEmpty) {
       _rebuildHeroList(heroCandidates);
       _isLoadingCatalog = false;
+      _rankingError = null;
       _catalogSourceStatus = 'Bangumi 纯正日番实时库';
       notifyListeners();
     } else if (_heroItems.isEmpty) {
+      final errDetail = firstCatalogErr != null
+          ? ProxyHttpClient.formatErrorSummary(firstCatalogErr!)
+          : '未拉取到有效条目';
+      _rankingError = errDetail;
       _catalogSourceStatus =
-          'Bangumi 暂不可达 · 请在右上角「我」开启系统/自定义代理后重试';
+          'Bangumi 加载失败：$errDetail（${ProxyHttpClient.describeNetworkMode()}）';
     }
 
     _isLoadingCatalog = false;
@@ -688,11 +713,15 @@ class AppController extends ChangeNotifier {
     return _dbItems.where((x) => x.work.id == item.work.id).firstOrNull ?? item;
   }
 
-  /// 检索当前番剧的高清磁力/种子片源（简中关键词优先 + Mikan 镜像故障切换 + 全过程进度日志）
+  /// 检索当前番剧的高清磁力/种子片源（V4.3.2 渐进流式回流 + 蜜柑直连镜像 + 单源 6s 硬超时）
   Future<MagnetSearchResult> searchTorrentSources({
     required Work work,
     int? targetEpisode,
     void Function(String status)? onProgress,
+    void Function(
+      List<TorrentSourceCandidate> merged,
+      List<BtSlotProgress> slotStates,
+    )? onIncrementalUpdate,
   }) async {
     return MagnetSourceResolver.searchAcrossSlots(
       slots: _slots,
@@ -700,6 +729,7 @@ class AppController extends ChangeNotifier {
       originalTitle: work.originalTitle,
       targetEpisode: targetEpisode,
       onProgress: onProgress,
+      onIncrementalUpdate: onIncrementalUpdate,
     );
   }
 
@@ -1124,6 +1154,13 @@ class AppController extends ChangeNotifier {
     notifyListeners();
     await db.saveSettings(_settings);
     return nowFav;
+  }
+
+  /// 一键切换至「纯直连」模式并持久化（供任意页面报错卡片快捷降级）
+  Future<void> switchToDirectNetworkMode() async {
+    await updateSettings(
+      _settings.copyWith(proxyMode: NetworkProxyConfig.modeDirect),
+    );
   }
 
   Future<void> updateSettings(AppSettings updated) async {

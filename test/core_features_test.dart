@@ -20,11 +20,14 @@ import 'package:anime_client/core/storage/user_data_store.dart';
 import 'package:anime_client/core/streaming/torrserver_manager.dart';
 import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
+import 'package:anime_client/domain/slots/provider_slots.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
 import 'package:anime_client/presentation/player_modal/player_hud_controller.dart';
 import 'package:anime_client/presentation/player_modal/player_shortcut_guard.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
@@ -3005,6 +3008,329 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(fused.first.sizeBytes, 520 * 1024 * 1024); // 补齐真实体积
       expect(fused.first.hasDirectTorrentUrl, isTrue); // 补齐 .torrent 直链
       expect(fused.first.healthTier, 2); // 跃升为已验证活跃源
+    });
+  });
+
+  group('V4.3.2 Smart Split Network, Dead-Proxy Fallback, Streaming BT & Explicit Errors', () {
+    test('routes Bangumi/online/mikanime.tv directly while proxying Nyaa/DMHY/mikanani.me in smart split mode', () {
+      const smartCfg = NetworkProxyConfig(
+        mode: NetworkProxyConfig.modeSmart,
+        customProxyUrl: 'http://127.0.0.1:7890',
+      );
+      const directCfg = NetworkProxyConfig(mode: NetworkProxyConfig.modeDirect);
+      const customCfg = NetworkProxyConfig(
+        mode: NetworkProxyConfig.modeCustom,
+        customProxyUrl: 'http://127.0.0.1:7890',
+      );
+
+      // 1. 默认智能分流（smart）：本地环回、Bangumi、在线播放站、蜜柑直连镜像一律 DIRECT
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('http://127.0.0.1:8090/stream'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://api.bgm.tv/v0/search/subjects'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://lain.bgm.tv/pic/cover/l/01/02/123.jpg'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://mikanime.tv/RSS/Search?searchstr=test'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://anime.girigirilove.com/search/test'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'DIRECT',
+      );
+
+      // 2. 智能分流（smart）：纯海外索引站（nyaa.si / share.dmhy.org / mikanani.me）按需走代理
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://nyaa.si/?page=rss&q=test'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'PROXY 127.0.0.1:12002; DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://share.dmhy.org/topics/rss/rss.xml?keyword=test'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'PROXY 127.0.0.1:12002; DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://mikanani.me/RSS/Search?searchstr=test'),
+          configOverride: smartCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'PROXY 127.0.0.1:12002; DIRECT',
+      );
+
+      // 3. 纯直连（direct）：全部域名均为 DIRECT
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://nyaa.si/?page=rss&q=test'),
+          configOverride: directCfg,
+          systemProxyOverride: '127.0.0.1:12002',
+        ),
+        'DIRECT',
+      );
+
+      // 4. 自定义代理（custom）：外网走自定义代理，但 127.0.0.1 依然强制 DIRECT
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('https://api.bgm.tv/v0/subjects'),
+          configOverride: customCfg,
+        ),
+        'PROXY 127.0.0.1:7890; DIRECT',
+      );
+      expect(
+        ProxyHttpClient.resolveProxyDirectiveForUri(
+          Uri.parse('http://127.0.0.1:8090/torrents'),
+          configOverride: customCfg,
+        ),
+        'DIRECT',
+      );
+    });
+
+    test('dead proxy auto-falls back to direct retry for direct-capable hosts and emits fallback notice', () async {
+      final prevConfig = ProxyHttpClient.activeConfig;
+      final prevNoticeCb = ProxyHttpClient.onFallbackNotice;
+      final prevOverride = ProxyHttpClient.debugClientFactoryOverride;
+
+      final attempts = <bool>[];
+      final notices = <String>[];
+
+      try {
+        await ProxyHttpClient.applyConfig(
+          const NetworkProxyConfig(
+            mode: NetworkProxyConfig.modeCustom,
+            customProxyUrl: 'http://127.0.0.1:19999',
+          ),
+        );
+        ProxyHttpClient.clearFallbackNotice();
+        ProxyHttpClient.onFallbackNotice = notices.add;
+        ProxyHttpClient.debugClientFactoryOverride = ({
+          required bool forceDirect,
+          required bool allowBadCertificates,
+        }) {
+          attempts.add(forceDirect);
+          return MockClient((req) async {
+            if (!forceDirect) {
+              throw const SocketException('VPS proxy dead connection refused');
+            }
+            return http.Response('{"ok":true}', 200);
+          });
+        };
+
+        final resp = await ProxyHttpClient.getWithRetry(
+          Uri.parse('https://api.bgm.tv/v0/subjects/42'),
+          timeout: const Duration(seconds: 2),
+        );
+        expect(resp.statusCode, 200);
+        expect(attempts, [false, true]); // 首次代理失败 -> 自动降级直连重试成功
+        expect(notices, contains('代理暂不可用，已自动直连'));
+        expect(ProxyHttpClient.lastFallbackNotice, '代理暂不可用，已自动直连');
+      } finally {
+        ProxyHttpClient.debugClientFactoryOverride = prevOverride;
+        ProxyHttpClient.onFallbackNotice = prevNoticeCb;
+        await ProxyHttpClient.applyConfig(prevConfig);
+      }
+    });
+
+    test('prioritizes mikanime.tv direct mirror & single-query Nyaa keyword selection', () {
+      final directTemplates = MagnetSourceResolver.resolveMikanTemplates(
+        'https://mikanani.me/RSS/Search?searchstr={query}',
+        networkMode: NetworkProxyConfig.modeDirect,
+      );
+      expect(directTemplates, ['https://mikanime.tv/RSS/Search?searchstr={query}']);
+
+      final smartNoProxy = MagnetSourceResolver.resolveMikanTemplates(
+        'https://mikanani.me/RSS/Search?searchstr={query}',
+        networkMode: NetworkProxyConfig.modeSmart,
+        hasAvailableProxy: false,
+      );
+      expect(smartNoProxy, ['https://mikanime.tv/RSS/Search?searchstr={query}']);
+
+      final smartWithProxy = MagnetSourceResolver.resolveMikanTemplates(
+        'https://mikanani.me/RSS/Search?searchstr={query}',
+        networkMode: NetworkProxyConfig.modeSmart,
+        hasAvailableProxy: true,
+      );
+      expect(smartWithProxy.first, contains('mikanime.tv'));
+      expect(smartWithProxy.last, contains('mikanani.me'));
+
+      // Nyaa 单路精准词：优先日文原名精简主词，无原名回退清洗后中文词
+      expect(
+        MagnetSourceResolver.selectPrimaryNyaaQuery(
+          titleCn: '相反的你和我 第二季',
+          originalTitle: '正反対な君と僕 第2期',
+        ),
+        '正反対な君と僕',
+      );
+      expect(
+        MagnetSourceResolver.selectPrimaryNyaaQuery(
+          titleCn: '链锯人 剧场版',
+          originalTitle: '',
+        ),
+        '链锯人',
+      );
+    });
+
+    test('BT streaming emits fast slot results immediately while hanging slow slot hits hard timeout cleanly', () async {
+      final fastMikan = SlotConfig(
+        id: 'slot_mikan',
+        name: '蜜柑计划 Mikan RSS',
+        kind: 'source',
+        slotType: 'rss_magnet',
+        enabled: true,
+        config: const {'url': 'https://mikanime.tv/RSS/Search?searchstr={query}'},
+        createdAt: 1,
+      );
+      final slowNyaa = SlotConfig(
+        id: 'slot_nyaa',
+        name: 'Nyaa Anime RSS',
+        kind: 'source',
+        slotType: 'rss_magnet',
+        enabled: true,
+        config: const {'url': 'https://nyaa.si/?page=rss&q={query}'},
+        createdAt: 2,
+      );
+
+      final snapshots = <({int count, List<BtSlotPhase> phases, int elapsedMs})>[];
+      final sw = Stopwatch()..start();
+
+      final result = await MagnetSourceResolver.searchAcrossSlots(
+        slots: [fastMikan, slowNyaa],
+        animeTitle: '相反的你和我 第二季',
+        originalTitle: '正反対な君と僕',
+        slotTimeout: const Duration(milliseconds: 220),
+        onIncrementalUpdate: (merged, states) {
+          snapshots.add((
+            count: merged.length,
+            phases: states.map((s) => s.phase).toList(),
+            elapsedMs: sw.elapsedMilliseconds,
+          ));
+        },
+        slotQueryOverride: ({
+          required SlotConfig slot,
+          required String query,
+          int? targetEpisode,
+          required Duration timeout,
+          required List<String> diagnostics,
+        }) async {
+          if (slot.id == 'slot_mikan') {
+            await Future<void>.delayed(const Duration(milliseconds: 30));
+            return [
+              MagnetSourceResolver.analyzeCandidate(
+                title: '[LoliHouse] 相反的你和我 - 01 [WebRip 1080p HEVC-10bit][简繁内封字幕]',
+                link: 'magnet:?xt=urn:btih:1111222233334444555566667777888899990000',
+                torrentUrl: 'https://mikanime.tv/Download/test.torrent',
+                sizeBytes: 510 * 1024 * 1024,
+                sourceSlotName: slot.name,
+              ),
+            ];
+          }
+          // 模拟挂死不返回的 Nyaa 慢源（远超 220ms 硬超时）
+          await Future<void>.delayed(const Duration(seconds: 5));
+          return const [];
+        },
+      );
+      sw.stop();
+
+      // 1. 快源在慢源超时前就已经通过 onIncrementalUpdate 立即出结果
+      final firstNonEmpty = snapshots.firstWhere((s) => s.count > 0);
+      expect(firstNonEmpty.phases, [BtSlotPhase.done, BtSlotPhase.searching]);
+      expect(firstNonEmpty.elapsedMs, lessThan(180));
+
+      // 2. 慢源在硬超时后干净结束为 timeout，总耗时不会拖垮到 5 秒
+      expect(sw.elapsedMilliseconds, lessThan(1000));
+      expect(result.candidates.length, 1);
+      expect(result.slotStates.length, 2);
+      expect(result.slotStates[0].phase, BtSlotPhase.done);
+      expect(result.slotStates[0].compactLabel, 'Mikan 1 ✓');
+      expect(result.slotStates[1].phase, BtSlotPhase.timeout);
+      expect(result.slotStates[1].compactLabel, contains('Nyaa 超时'));
+    });
+
+    test('Bangumi category response throws HttpException on non-200 instead of pretending 0 results', () {
+      expect(
+        () => BangumiService.parseCategoryResponseOrThrow(
+          statusCode: 502,
+          bodyBytes: utf8.encode('Bad Gateway'),
+          onlyJapanese: true,
+        ),
+        throwsA(
+          isA<HttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('HTTP 502'),
+          ),
+        ),
+      );
+      expect(
+        () => BangumiService.parseCategoryResponseOrThrow(
+          statusCode: 429,
+          bodyBytes: utf8.encode('Too Many Requests'),
+          onlyJapanese: true,
+        ),
+        throwsA(
+          isA<HttpException>().having(
+            (e) => e.message,
+            'message',
+            contains('HTTP 429'),
+          ),
+        ),
+      );
+
+      final validBody = jsonEncode({
+        'total': 1,
+        'data': [
+          {
+            'id': 42,
+            'name': 'Steins;Gate',
+            'name_cn': '命运石之门',
+            'summary': '冈部伦太郎在秋叶原创立未来道具研究所的故事。',
+            'date': '2011-04-06',
+            'eps': 24,
+            'rating': {'score': 8.8, 'total': 20000},
+            'meta_tags': ['日本', 'TV', '科幻'],
+          },
+        ],
+      });
+      final parsed = BangumiService.parseCategoryResponseOrThrow(
+        statusCode: 200,
+        bodyBytes: utf8.encode(validBody),
+        onlyJapanese: true,
+      );
+      expect(parsed.total, 1);
+      expect(parsed.items.length, 1);
+      expect(parsed.items.first.titleCn, '命运石之门');
     });
   });
 }

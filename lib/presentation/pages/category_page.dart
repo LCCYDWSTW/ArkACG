@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
+import '../../core/network/proxy_http_client.dart';
 import '../../core/services/bangumi_service.dart';
 import '../../domain/models/anime_models.dart';
 import '../widgets/anime_grid_card.dart';
@@ -86,6 +87,7 @@ class _CategoryPageState extends State<CategoryPage> {
   bool _hasMore = false;
   bool _loading = false;
   bool _loadingMore = false;
+  String? _errorMessage;
   int _requestToken = 0;
 
   @override
@@ -119,10 +121,14 @@ class _CategoryPageState extends State<CategoryPage> {
     if (reset) {
       setState(() {
         _loading = true;
+        _errorMessage = null;
         _items = const [];
       });
     } else {
-      setState(() => _loadingMore = true);
+      setState(() {
+        _loadingMore = true;
+        _errorMessage = null;
+      });
     }
 
     final offset = reset ? 0 : _items.length;
@@ -134,7 +140,7 @@ class _CategoryPageState extends State<CategoryPage> {
         yearFilter: _selectedYear,
         sortBy: _sortBy,
         onlyJapanese: _onlyJapanese,
-        limit: 24,
+        limit: 20,
         offset: offset,
       );
       if (!mounted || token != _requestToken) return;
@@ -152,12 +158,14 @@ class _CategoryPageState extends State<CategoryPage> {
         _hasMore = res.hasMore;
         _loading = false;
         _loadingMore = false;
+        _errorMessage = null;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || token != _requestToken) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
+        _errorMessage = ProxyHttpClient.formatErrorSummary(e);
       });
     }
   }
@@ -212,11 +220,15 @@ class _CategoryPageState extends State<CategoryPage> {
     final isCustomStudio = _selectedStudio != '全部' &&
         !StudioAliasMapper.presetStudios.contains(_selectedStudio);
 
-    return SingleChildScrollView(
-      controller: _scrollCtrl,
-      padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SizedBox.expand(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: SingleChildScrollView(
+          controller: _scrollCtrl,
+          padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // 顶部标题与结果统计 + 重置
           Wrap(
@@ -260,10 +272,16 @@ class _CategoryPageState extends State<CategoryPage> {
                   Text(
                     _loading
                         ? '正在检索 Bangumi...'
-                        : '共命中 $_total 部（已加载 ${_items.length} 部）',
+                        : (_errorMessage != null && _items.isEmpty
+                            ? '请求失败（点击下方重试或切至纯直连）'
+                            : '共命中 $_total 部（已加载 ${_items.length} 部）'),
                     style: RhodesPalette.mono(
                       fontSize: 12,
-                      color: p.textMuted,
+                      color: _errorMessage != null && _items.isEmpty
+                          ? (p.isDark
+                              ? const Color(0xFFFCA5A5)
+                              : const Color(0xFFDC2626))
+                          : p.textMuted,
                     ),
                   ),
                 ],
@@ -526,7 +544,99 @@ class _CategoryPageState extends State<CategoryPage> {
                       child: CircularProgressIndicator(color: p.accent),
                     ),
                   )
-                : _items.isEmpty
+                : (_errorMessage != null && _items.isEmpty)
+                    ? Padding(
+                        padding: const EdgeInsets.symmetric(
+                          vertical: 48,
+                          horizontal: 20,
+                        ),
+                        child: Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.cloud_off_rounded,
+                                size: 38,
+                                color: p.isDark
+                                    ? const Color(0xFFFCA5A5)
+                                    : const Color(0xFFDC2626),
+                              ),
+                              const SizedBox(height: 10),
+                              Text(
+                                '分类索引加载失败',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 6),
+                              Text(
+                                '错误详情：$_errorMessage',
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: p.isDark
+                                      ? const Color(0xFFFCA5A5)
+                                      : const Color(0xFFDC2626),
+                                ),
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                '当前网络模式：${ProxyHttpClient.describeNetworkMode()}',
+                                textAlign: TextAlign.center,
+                                style: RhodesPalette.mono(
+                                  fontSize: 11,
+                                  color: p.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 16),
+                              Wrap(
+                                spacing: 10,
+                                runSpacing: 8,
+                                alignment: WrapAlignment.center,
+                                children: [
+                                  ElevatedButton.icon(
+                                    style: ElevatedButton.styleFrom(
+                                      backgroundColor: p.accent,
+                                      foregroundColor: p.onAccent,
+                                      elevation: 0,
+                                      shape: const StadiumBorder(),
+                                    ),
+                                    onPressed: () => _fetch(reset: true),
+                                    icon: const Icon(
+                                      Icons.refresh_rounded,
+                                      size: 16,
+                                    ),
+                                    label: const Text('重试'),
+                                  ),
+                                  if (NetworkProxyConfig.normalizeMode(
+                                        ctrl.settings.proxyMode,
+                                      ) !=
+                                      NetworkProxyConfig.modeDirect)
+                                    OutlinedButton.icon(
+                                      style: OutlinedButton.styleFrom(
+                                        foregroundColor: p.textPrimary,
+                                        side: BorderSide(color: p.cardBorder),
+                                        shape: const StadiumBorder(),
+                                      ),
+                                      onPressed: () async {
+                                        await ctrl.switchToDirectNetworkMode();
+                                        await _fetch(reset: true);
+                                      },
+                                      icon: const Icon(
+                                        Icons.bolt_rounded,
+                                        size: 16,
+                                      ),
+                                      label: const Text('切至纯直连并重试'),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      )
+                    : _items.isEmpty
                     ? Padding(
                         padding: const EdgeInsets.symmetric(vertical: 56),
                         child: Center(
@@ -612,6 +722,8 @@ class _CategoryPageState extends State<CategoryPage> {
                       ),
           ),
         ],
+      ),
+        ),
       ),
     );
   }

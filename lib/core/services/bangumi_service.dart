@@ -1193,6 +1193,31 @@ class BangumiService {
     return {'sort': apiSort, 'filter': filter};
   }
 
+  /// 解析分类页响应：HTTP 非 200 时显式抛出 HttpException，严禁静默吞错伪装为 0 结果
+  static ({List<RemoteAnimeEntry> items, int total}) parseCategoryResponseOrThrow({
+    required int statusCode,
+    required List<int> bodyBytes,
+    required bool onlyJapanese,
+    String categoryTag = 'category',
+  }) {
+    final body = utf8.decode(bodyBytes, allowMalformed: true);
+    if (statusCode != 200) {
+      final snippet = body.trim().replaceAll(RegExp(r'\s+'), ' ');
+      final shortSnippet =
+          snippet.length > 80 ? '${snippet.substring(0, 80)}...' : snippet;
+      throw HttpException(
+        'Bangumi API 返回 HTTP $statusCode${shortSnippet.isNotEmpty ? ' ($shortSnippet)' : ''}',
+      );
+    }
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final total = (decoded['total'] as num?)?.toInt() ?? 0;
+    final parsed = parseSearchSubjectsJson(body, categoryTag: categoryTag);
+    final cleaned = onlyJapanese
+        ? parsed.where((e) => AnimeContentFilter.isPureJapaneseAnime(e)).toList()
+        : parsed;
+    return (items: cleaned, total: total);
+  }
+
   /// 分类页多维组合筛选（直连 POST /v0/search/subjects，支持形式/载体、制作公司别名回退与仅日番过滤）
   Future<BangumiPagedResult> fetchCategoryAnime({
     String formatFilter = '全部',
@@ -1201,10 +1226,11 @@ class BangumiService {
     String yearFilter = '全部',
     String sortBy = 'heat', // 'heat' | 'score' | 'latest'
     bool onlyJapanese = true,
-    int limit = 24,
+    int limit = 20,
     int offset = 0,
   }) async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final effectiveLimit = limit.clamp(1, 20);
     final studioAliases = (studio != null && studio.trim().isNotEmpty && studio != '全部')
         ? StudioAliasMapper.aliasesFor(studio.trim())
         : const <String>[];
@@ -1214,7 +1240,7 @@ class BangumiService {
       int reqOffset,
     ) async {
       final uri = Uri.parse(
-        '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$limit&offset=$reqOffset',
+        '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$effectiveLimit&offset=$reqOffset',
       );
       final payload = jsonEncode(
         buildCategorySearchPayload(
@@ -1230,19 +1256,14 @@ class BangumiService {
         uri,
         headers: {..._headers, 'Content-Type': 'application/json'},
         body: payload,
-        timeout: const Duration(seconds: 14),
+        timeout: const Duration(seconds: 10),
       );
-      if (resp.statusCode != 200) {
-        return (items: const <RemoteAnimeEntry>[], total: 0);
-      }
-      final body = utf8.decode(resp.bodyBytes);
-      final decoded = jsonDecode(body) as Map<String, dynamic>;
-      final total = (decoded['total'] as num?)?.toInt() ?? 0;
-      final parsed = parseSearchSubjectsJson(body, categoryTag: 'category');
-      final cleaned = onlyJapanese
-          ? parsed.where((e) => AnimeContentFilter.isPureJapaneseAnime(e)).toList()
-          : parsed;
-      return (items: cleaned, total: total);
+      return parseCategoryResponseOrThrow(
+        statusCode: resp.statusCode,
+        bodyBytes: resp.bodyBytes,
+        onlyJapanese: onlyJapanese,
+        categoryTag: 'category',
+      );
     }
 
     if (studioAliases.isEmpty) {
@@ -1251,7 +1272,7 @@ class BangumiService {
       return BangumiPagedResult(
         items: items,
         total: primary.total,
-        hasMore: offset + limit < primary.total && primary.items.isNotEmpty,
+        hasMore: offset + effectiveLimit < primary.total && primary.items.isNotEmpty,
       );
     }
 
@@ -1263,12 +1284,16 @@ class BangumiService {
 
     if (offset == 0 && merged.length < 6 && studioAliases.length > 1) {
       for (final alt in studioAliases.skip(1)) {
-        final res = await queryWithStudioTag(alt, 0);
-        if (res.total > total) total = res.total;
-        for (final it in res.items) {
-          if (seen.add(it.id)) merged.add(it);
+        try {
+          final res = await queryWithStudioTag(alt, 0);
+          if (res.total > total) total = res.total;
+          for (final it in res.items) {
+            if (seen.add(it.id)) merged.add(it);
+          }
+          if (merged.length >= effectiveLimit) break;
+        } catch (_) {
+          // 备选别名补充失败不覆盖主别名结果
         }
-        if (merged.length >= limit) break;
       }
     }
 
@@ -1276,7 +1301,7 @@ class BangumiService {
     return BangumiPagedResult(
       items: sorted,
       total: total > sorted.length ? total : sorted.length,
-      hasMore: offset + limit < total && primary.items.isNotEmpty,
+      hasMore: offset + effectiveLimit < total && primary.items.isNotEmpty,
     );
   }
 
@@ -1286,7 +1311,7 @@ class BangumiService {
     bool onlyJapanese = true,
     String yearFilter = '全部',
     String sortBy = 'match', // 'match' | 'heat' | 'score' | 'latest'
-    int limit = 24,
+    int limit = 20,
     int offset = 0,
   }) async {
     final q = keyword.trim();
@@ -1294,6 +1319,7 @@ class BangumiService {
       return const BangumiPagedResult(items: [], total: 0, hasMore: false);
     }
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    final effectiveLimit = limit.clamp(1, 20);
     final apiSort = switch (sortBy) {
       'heat' => 'heat',
       'score' => 'rank',
@@ -1302,7 +1328,7 @@ class BangumiService {
     };
     final dateRange = _dateRangeForYearFilter(yearFilter);
     final uri = Uri.parse(
-      '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$limit&offset=$offset',
+      '${_trimSlash(baseUrl)}/v0/search/subjects?limit=$effectiveLimit&offset=$offset',
     );
     final filter = <String, dynamic>{
       'type': [2],
@@ -1318,23 +1344,19 @@ class BangumiService {
       uri,
       headers: {..._headers, 'Content-Type': 'application/json'},
       body: payload,
-      timeout: const Duration(seconds: 14),
+      timeout: const Duration(seconds: 10),
     );
-    if (resp.statusCode != 200) {
-      return const BangumiPagedResult(items: [], total: 0, hasMore: false);
-    }
-    final body = utf8.decode(resp.bodyBytes);
-    final decoded = jsonDecode(body) as Map<String, dynamic>;
-    final total = (decoded['total'] as num?)?.toInt() ?? 0;
-    final parsed = parseSearchSubjectsJson(body, categoryTag: 'search');
-    final cleaned = onlyJapanese
-        ? parsed.where((e) => AnimeContentFilter.isPureJapaneseAnime(e)).toList()
-        : parsed;
-    final sorted = _applyClientSortIfNeeded(cleaned, sortBy);
+    final res = parseCategoryResponseOrThrow(
+      statusCode: resp.statusCode,
+      bodyBytes: resp.bodyBytes,
+      onlyJapanese: onlyJapanese,
+      categoryTag: 'search',
+    );
+    final sorted = _applyClientSortIfNeeded(res.items, sortBy);
     return BangumiPagedResult(
       items: sorted,
-      total: total,
-      hasMore: offset + limit < total && parsed.isNotEmpty,
+      total: res.total,
+      hasMore: offset + effectiveLimit < res.total && res.items.isNotEmpty,
     );
   }
 
@@ -1354,6 +1376,7 @@ class BangumiService {
     }
     await ProxyHttpClient.refreshSystemProxyIfNeeded(force: forceRefresh);
     final base = _trimSlash(baseUrl);
+    Object? firstError;
 
     Future<dynamic> safeGetJson(String path) async {
       try {
@@ -1362,9 +1385,13 @@ class BangumiService {
           headers: _headers,
           timeout: const Duration(seconds: 9),
         );
-        if (resp.statusCode != 200) return null;
+        if (resp.statusCode != 200) {
+          firstError ??= HttpException('Bangumi 详情接口返回 HTTP ${resp.statusCode}');
+          return null;
+        }
         return jsonDecode(utf8.decode(resp.bodyBytes));
-      } catch (_) {
+      } catch (e) {
+        firstError ??= e;
         return null;
       }
     }
@@ -1396,6 +1423,9 @@ class BangumiService {
       staff: staff,
       relations: relations,
     );
+    if (bundle.isEmpty && firstError != null) {
+      Error.throwWithStackTrace(firstError!, StackTrace.current);
+    }
     if (detail != null ||
         characters.isNotEmpty ||
         staff.isNotEmpty ||

@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/cache/temp_cache_manager.dart';
 import '../../core/network/cached_image_provider.dart';
+import '../../core/network/proxy_http_client.dart';
 import '../../core/services/bangumi_service.dart';
 import '../../domain/models/anime_models.dart';
 
@@ -82,6 +83,10 @@ class RankingSection extends StatefulWidget {
     this.isLoadingSortMode = false,
     this.onSelectSortMode,
     this.galleryStyle = 'stacked',
+    this.rankingError,
+    this.onRetryRanking,
+    this.onSwitchDirect,
+    this.isDirectMode = false,
   });
 
   final List<AnimeShowcaseItem> seasonItems;
@@ -98,6 +103,10 @@ class RankingSection extends StatefulWidget {
   final bool isLoadingSortMode;
   final Future<void> Function(String mode)? onSelectSortMode;
   final String galleryStyle; // 'stacked' | 'flat'
+  final String? rankingError;
+  final VoidCallback? onRetryRanking;
+  final VoidCallback? onSwitchDirect;
+  final bool isDirectMode;
 
   @override
   State<RankingSection> createState() => _RankingSectionState();
@@ -598,13 +607,82 @@ class _RankingSectionState extends State<RankingSection> {
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 28),
                     child: Center(
-                      child: Text(
-                        '正在同步更多榜单条目...',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: p.textMuted,
-                        ),
-                      ),
+                      child: (widget.rankingError != null && pool.isEmpty)
+                          ? Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  '榜单加载失败：${widget.rankingError}',
+                                  textAlign: TextAlign.center,
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.isDark
+                                        ? const Color(0xFFFCA5A5)
+                                        : const Color(0xFFDC2626),
+                                  ),
+                                ),
+                                const SizedBox(height: 4),
+                                Text(
+                                  '当前网络模式：${ProxyHttpClient.describeNetworkMode()}',
+                                  style: RhodesPalette.mono(
+                                    fontSize: 11,
+                                    color: p.textMuted,
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.center,
+                                  children: [
+                                    if (widget.onRetryRanking != null)
+                                      ElevatedButton.icon(
+                                        style: ElevatedButton.styleFrom(
+                                          backgroundColor: p.accent,
+                                          foregroundColor: p.onAccent,
+                                          elevation: 0,
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        onPressed: widget.onRetryRanking,
+                                        icon: const Icon(
+                                          Icons.refresh_rounded,
+                                          size: 15,
+                                        ),
+                                        label: const Text(
+                                          '重试',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                      ),
+                                    if (!widget.isDirectMode &&
+                                        widget.onSwitchDirect != null)
+                                      OutlinedButton.icon(
+                                        style: OutlinedButton.styleFrom(
+                                          foregroundColor: p.textPrimary,
+                                          side: BorderSide(color: p.cardBorder),
+                                          shape: const StadiumBorder(),
+                                        ),
+                                        onPressed: widget.onSwitchDirect,
+                                        icon: const Icon(
+                                          Icons.bolt_rounded,
+                                          size: 15,
+                                        ),
+                                        label: const Text(
+                                          '切至纯直连',
+                                          style: TextStyle(fontSize: 12),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ],
+                            )
+                          : Text(
+                              '正在同步更多榜单条目...',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                color: p.textMuted,
+                              ),
+                            ),
                     ),
                   )
                 else

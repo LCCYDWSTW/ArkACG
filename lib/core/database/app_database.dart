@@ -289,7 +289,7 @@ class AppDatabase {
         'slot_type': 'rss_magnet',
         'enabled': 1,
         'config_json': jsonEncode({
-          'url': 'https://mikanani.me/RSS/Search?searchstr={query}',
+          'url': 'https://mikanime.tv/RSS/Search?searchstr={query}',
         }),
         'created_at': now + 2,
       },
@@ -504,7 +504,26 @@ class AppDatabase {
     try {
       final decoded =
           jsonDecode(rows.first['value'] as String) as Map<String, dynamic>;
-      return AppSettings.fromJson(decoded);
+      var parsed = AppSettings.fromJson(decoded);
+      // V4.3.2 一次性平滑升级：旧版默认 'system' 易被死代理拖死，自动迁移为「智能分流（smart）」
+      final migratedRows = await _db.query(
+        'app_settings',
+        where: 'key = ?',
+        whereArgs: ['network_mode_v432_migrated'],
+        limit: 1,
+      );
+      if (migratedRows.isEmpty) {
+        if (parsed.proxyMode == 'system') {
+          parsed = parsed.copyWith(proxyMode: 'smart');
+          await saveSettings(parsed);
+        }
+        await _db.insert(
+          'app_settings',
+          {'key': 'network_mode_v432_migrated', 'value': '1'},
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+      }
+      return parsed;
     } catch (_) {
       return const AppSettings();
     }

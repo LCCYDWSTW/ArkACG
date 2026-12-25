@@ -367,7 +367,7 @@ class AppSettings {
   final String hwdecMode; // 'd3d11va' | 'd3d11va-copy' | 'auto-safe' | 'no'
   final String preferredGpuHint; // 'NVIDIA'
   final bool defaultT2sEnabled;
-  final String proxyMode; // 'system' | 'custom' | 'direct'
+  final String proxyMode; // 'smart' | 'direct' | 'system' | 'custom'
   final String customProxyUrl; // e.g. 'http://127.0.0.1:7890'
   final String bangumiBaseUrl; // default 'https://api.bgm.tv'
   final String anilistEndpoint; // default 'https://graphql.anilist.co'
@@ -391,7 +391,7 @@ class AppSettings {
     this.hwdecMode = 'd3d11va',
     this.preferredGpuHint = 'NVIDIA',
     this.defaultT2sEnabled = false,
-    this.proxyMode = 'system',
+    this.proxyMode = 'smart',
     this.customProxyUrl = 'http://127.0.0.1:7890',
     this.bangumiBaseUrl = 'https://api.bgm.tv',
     this.anilistEndpoint = 'https://graphql.anilist.co',
@@ -491,7 +491,7 @@ class AppSettings {
         hwdecMode: json['hwdecMode'] as String? ?? 'd3d11va',
         preferredGpuHint: json['preferredGpuHint'] as String? ?? 'NVIDIA',
         defaultT2sEnabled: json['defaultT2sEnabled'] as bool? ?? false,
-        proxyMode: json['proxyMode'] as String? ?? 'system',
+        proxyMode: json['proxyMode'] as String? ?? 'smart',
         customProxyUrl:
             json['customProxyUrl'] as String? ?? 'http://127.0.0.1:7890',
         bangumiBaseUrl:

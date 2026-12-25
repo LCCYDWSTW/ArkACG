@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:xml/xml.dart';
 
@@ -229,17 +231,62 @@ class TorrentSourceCandidate {
   }
 }
 
+/// V4.3.2 单个 BT 索引源的实时流式检索状态
+enum BtSlotPhase { searching, done, timeout, error }
+
+class BtSlotProgress {
+  final String slotName;
+  final String shortName;
+  final BtSlotPhase phase;
+  final int hitCount;
+  final int elapsedMs;
+  final bool needsProxyHint;
+  final String? errorDetail;
+
+  const BtSlotProgress({
+    required this.slotName,
+    required this.shortName,
+    required this.phase,
+    this.hitCount = 0,
+    this.elapsedMs = 0,
+    this.needsProxyHint = false,
+    this.errorDetail,
+  });
+
+  bool get isFinished => phase != BtSlotPhase.searching;
+  bool get isFailure =>
+      phase == BtSlotPhase.timeout || phase == BtSlotPhase.error;
+
+  String get compactLabel {
+    switch (phase) {
+      case BtSlotPhase.searching:
+        return '$shortName 检索中...';
+      case BtSlotPhase.done:
+        return '$shortName $hitCount ✓';
+      case BtSlotPhase.timeout:
+        return needsProxyHint ? '$shortName 超时(需代理)' : '$shortName 超时';
+      case BtSlotPhase.error:
+        return needsProxyHint ? '$shortName 失败(需代理)' : '$shortName 失败';
+    }
+  }
+}
+
 /// 检索结果与诊断轨迹（禁止静默无反应，明确展示用了什么关键词、命中哪些源、失败原因）
 class MagnetSearchResult {
   final List<TorrentSourceCandidate> candidates;
   final String usedQuery;
   final List<String> diagnostics;
+  final List<BtSlotProgress> slotStates;
 
   const MagnetSearchResult({
     required this.candidates,
     required this.usedQuery,
     required this.diagnostics,
+    this.slotStates = const [],
   });
+
+  bool get allSlotsFailed =>
+      slotStates.isNotEmpty && slotStates.every((s) => s.isFailure);
 }
 
 /// 按字幕组聚合后的固定片源摘要（用于「固定片源」选择与覆盖集数显示）
@@ -285,16 +332,62 @@ class BtSourceGroupSummary {
       coveredEpisodes.contains(ep);
 }
 
-/// 可配置 RSS / 磁力片源检索与智能排序器（V4.3.1）：
-/// - 优先用简体中文番名搜索，并自动为 Nyaa 并发附带日文原名/精简主词补全做种数与体积
-/// - 支持 Mikan 多镜像自动故障切换 (`mikanani.me` <-> `mikanime.tv`) 与 Nyaa / DMHY 并发聚合去重
+/// 可配置 RSS / 磁力片源检索与智能排序器（V4.3.2 渐进流式版）：
+/// - 蜜柑直连镜像优先 (`mikanime.tv` 直连无需代理，VPS 断流依然可秒搜顶级字幕组与 `.torrent` 直链)
+/// - 废除阻塞全等，改为流式回流渲染：任意源先返回立刻合并去重并刷新 UI；每源 Dart 层 6 秒硬超时
+/// - 首轮对 Nyaa 仅发 1 次最精准查询（优先日文原名精简主词，无原名再发中文），避免触发限流挂起
 class MagnetSourceResolver {
-  static const _mikanMirrors = ['mikanani.me', 'mikanime.tv'];
+  static const _mikanMirrors = ['mikanime.tv', 'mikanani.me'];
+
+  /// 单源 Dart 层硬超时（覆盖 DNS + TLS + 读取全过程，杜绝任何源卡死界面）
+  static const Duration defaultSlotTimeout = Duration(seconds: 6);
 
   /// 真实视频文件体积下限（1 MB），过滤 DMHY `<enclosure length="1">` 或 `.torrent` 元数据小体积
   static const int minPlausibleVideoSizeBytes = 1024 * 1024;
 
-  /// 为 Nyaa 并发检索构造多别名关键词（简中主词 + 日文原名精简主词），最大化 InfoHash 合并补全做种数
+  /// 为 Nyaa 挑选首轮唯一最精准查询词：优先精简日文原名，无原名再回退清洗后的中文名（防止双路轰炸触发限流）
+  static String selectPrimaryNyaaQuery({
+    required String titleCn,
+    String? originalTitle,
+  }) {
+    if (originalTitle != null && originalTitle.trim().isNotEmpty) {
+      final cleanedOrig = cleanSearchKeyword(originalTitle);
+      final shortOrig =
+          cleanedOrig.split(RegExp(r'[：:／/\|～~—－]')).first.trim();
+      if (shortOrig.length >= 2) return shortOrig;
+      if (cleanedOrig.length >= 2) return cleanedOrig;
+    }
+    return cleanSearchKeyword(titleCn);
+  }
+
+  /// 为 Mikan 插槽解析镜像尝试顺序：默认直连镜像 `mikanime.tv` 优先（纯直连/智能分流不依赖 VPS）
+  static List<String> resolveMikanTemplates(
+    String urlTemplate, {
+    String? networkMode,
+    bool hasAvailableProxy = false,
+  }) {
+    final trimmed = urlTemplate.trim();
+    if (trimmed.isEmpty) return const [];
+    final isMikan = _mikanMirrors.any((m) => trimmed.contains(m));
+    if (!isMikan) return [trimmed];
+
+    final mode = NetworkProxyConfig.normalizeMode(
+      networkMode ?? ProxyHttpClient.activeConfig.mode,
+    );
+    final directTmpl = trimmed.replaceFirst('mikanani.me', 'mikanime.tv');
+    final mainTmpl = trimmed.replaceFirst('mikanime.tv', 'mikanani.me');
+
+    if (mode == NetworkProxyConfig.modeDirect) {
+      return [directTmpl];
+    }
+    if (mode == NetworkProxyConfig.modeSmart) {
+      return hasAvailableProxy ? [directTmpl, mainTmpl] : [directTmpl];
+    }
+    // system / custom 代理模式：若已配置代理则优先主域并保留直连镜像兜底，否则直接走直连镜像
+    return hasAvailableProxy ? [trimmed, trimmed == directTmpl ? mainTmpl : directTmpl] : [directTmpl];
+  }
+
+  /// 为 Nyaa 并发检索构造多别名关键词（保留向后兼容辅助）
   static List<String> buildNyaaAliasKeywords({
     required String primaryQuery,
     required String titleCn,
@@ -369,7 +462,7 @@ class MagnetSourceResolver {
     s = s.replaceAll(RegExp(r'[〈《][^〉》]*[〉》]'), ' ');
     s = s.replaceAll(
       RegExp(
-        r'\s*(第[一二三四五六七八九十百\d]+[季期部话篇章]|Season\s*\d+|S\d+|Part\s*\d+|Final\s*Season|The\s*Final|OVA|OAD|SP|特别篇|前篇|后篇|完结篇).*$',
+        r'\s*(第[一二三四五六七八九十百\d]+[季期部话篇章]|Season\s*\d+|S\d+|Part\s*\d+|Final\s*Season|The\s*Final|剧场版|劇場版|动画电影|电影版|OVA|OAD|SP|特别篇|前篇|后篇|完结篇).*$',
         caseSensitive: false,
       ),
       '',
@@ -378,15 +471,58 @@ class MagnetSourceResolver {
     return s.isEmpty ? raw.trim() : s;
   }
 
-  /// 跨所有已启用的 RSS / 磁力插槽检索，支持多级关键词回退与 Mikan 镜像自动切换
+  static List<TorrentSourceCandidate> _mergeAndSortCandidates(
+    List<TorrentSourceCandidate> raw,
+  ) {
+    if (raw.isEmpty) return const [];
+    final merged = List<TorrentSourceCandidate>.of(mergeDuplicateCandidates(raw));
+    merged.sort((a, b) {
+      final byTier = b.healthTier.compareTo(a.healthTier);
+      if (byTier != 0) return byTier;
+      final byScore = b.priorityScore.compareTo(a.priorityScore);
+      if (byScore != 0) return byScore;
+      final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
+      if (bySeeders != 0) return bySeeders;
+      final byGroup = a.subGroup.compareTo(b.subGroup);
+      if (byGroup != 0) return byGroup;
+      return b.sizeBytes.compareTo(a.sizeBytes);
+    });
+    return merged;
+  }
+
+  static bool _slotNeedsProxyHint(SlotConfig slot) {
+    final url = (slot.config['url'] as String? ?? '').toLowerCase();
+    final short = shortIndexSourceName(slot.name);
+    if (short == 'Nyaa' || short == 'DMHY') return true;
+    return url.contains('nyaa.si') || url.contains('dmhy.org');
+  }
+
+  /// 跨所有已启用的 RSS / 磁力插槽渐进流式检索（V4.3.2）：
+  /// - 任意单源先返回立即通过 [onIncrementalUpdate] 合并去重刷新 UI，用户 1–2 秒即可点播
+  /// - 每源严格受 Dart 层 [slotTimeout]（默认 6 秒）硬超时约束，杜绝卡死
+  /// - 首轮对 Nyaa 仅发 1 次最精准查询（优先日文原名精简主词），避免连续触发限流
   static Future<MagnetSearchResult> searchAcrossSlots({
     required List<SlotConfig> slots,
     required String animeTitle,
     String? originalTitle,
     int? targetEpisode,
+    Duration slotTimeout = defaultSlotTimeout,
     void Function(String status)? onProgress,
+    void Function(
+      List<TorrentSourceCandidate> merged,
+      List<BtSlotProgress> slotStates,
+    )? onIncrementalUpdate,
+    Future<List<TorrentSourceCandidate>> Function({
+      required SlotConfig slot,
+      required String query,
+      int? targetEpisode,
+      required Duration timeout,
+      required List<String> diagnostics,
+    })? slotQueryOverride,
   }) async {
-    await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    if (slotQueryOverride == null) {
+      await ProxyHttpClient.refreshSystemProxyIfNeeded();
+    }
 
     final activeSlots = slots
         .where(
@@ -411,88 +547,155 @@ class MagnetSourceResolver {
       titleCn: animeTitle,
       originalTitle: originalTitle,
     );
+    final primaryKw = keywords.isNotEmpty ? keywords.first : animeTitle;
+    final nyaaPrimaryKw = selectPrimaryNyaaQuery(
+      titleCn: animeTitle,
+      originalTitle: originalTitle,
+    );
 
     final accumulated = <TorrentSourceCandidate>[];
-    String primaryHitQuery = '';
+    final slotStates = activeSlots
+        .map(
+          (s) => BtSlotProgress(
+            slotName: s.name,
+            shortName: shortIndexSourceName(s.name),
+            phase: BtSlotPhase.searching,
+            needsProxyHint: _slotNeedsProxyHint(s),
+          ),
+        )
+        .toList();
 
-    for (int ki = 0; ki < keywords.length; ki++) {
-      final kw = keywords[ki];
-      onProgress?.call('正在用「$kw」并发检索 ${activeSlots.length} 个片源插槽...');
-      // 各 BT 源独立隔离超时，互不阻塞拖垮；V4.3.1 对 Nyaa 并发附带日文原名补全做种数与种子直链
-      final futures = <Future<List<TorrentSourceCandidate>>>[];
-      for (final slot in activeSlots) {
-        final urlTemplate = (slot.config['url'] as String? ?? '').trim();
-        final isNyaa = shortIndexSourceName(slot.name) == 'Nyaa' ||
-            urlTemplate.toLowerCase().contains('nyaa');
-        final queriesForSlot = isNyaa && ki == 0
-            ? buildNyaaAliasKeywords(
-                primaryQuery: kw,
-                titleCn: animeTitle,
-                originalTitle: originalTitle,
-              )
-            : <String>[kw];
-
-        for (final q in queriesForSlot) {
-          futures.add(
-            _querySlotWithMirrorFailover(
-              slotName: slot.name,
-              urlTemplate: urlTemplate,
-              query: q,
-              targetEpisode: targetEpisode,
-              diagnostics: diagnostics,
-            ).timeout(
-              const Duration(seconds: 14),
-              onTimeout: () {
-                diagnostics.add('${slot.name}（「$q」）独立检索超时，已自动跳过');
-                return const <TorrentSourceCandidate>[];
-              },
-            ),
-          );
-        }
-      }
-
-      final nested = await Future.wait(futures);
-      for (final list in nested) {
-        accumulated.addAll(list);
-      }
-      final merged = mergeDuplicateCandidates(accumulated);
-
-      if (merged.isNotEmpty) {
-        if (primaryHitQuery.isEmpty) primaryHitQuery = kw;
-        // 若首个带波浪号/冒号长副标题关键词仅零星命中（<3 条），继续补充检索第 2 个去副标题主干词并去重合并，防止漏源
-        final hasPunctuationSubtitle =
-            ki == 0 && keywords.length > 1 && RegExp(r'[～~：:—－]').hasMatch(kw);
-        if (hasPunctuationSubtitle && merged.length < 3) {
-          diagnostics.add('长标题「$kw」仅命中 ${merged.length} 条，补充主干词合并检索...');
-          continue;
-        }
-
-        merged.sort((a, b) {
-          final byTier = b.healthTier.compareTo(a.healthTier);
-          if (byTier != 0) return byTier;
-          final byScore = b.priorityScore.compareTo(a.priorityScore);
-          if (byScore != 0) return byScore;
-          final bySeeders = (b.seeders ?? -1).compareTo(a.seeders ?? -1);
-          if (bySeeders != 0) return bySeeders;
-          final byGroup = a.subGroup.compareTo(b.subGroup);
-          if (byGroup != 0) return byGroup;
-          return b.sizeBytes.compareTo(a.sizeBytes);
-        });
-        onProgress?.call('已用「$primaryHitQuery」检索到 ${merged.length} 条高清片源');
-        return MagnetSearchResult(
-          candidates: merged,
-          usedQuery: primaryHitQuery,
-          diagnostics: diagnostics,
+    Future<void> runStreamingPass({
+      required String baseKeyword,
+      required bool usePrimaryNyaaQuery,
+    }) async {
+      onProgress?.call('正在并发检索 ${activeSlots.length} 个 BT 索引源（单源 6s 硬超时）...');
+      for (int i = 0; i < activeSlots.length; i++) {
+        slotStates[i] = BtSlotProgress(
+          slotName: activeSlots[i].name,
+          shortName: shortIndexSourceName(activeSlots[i].name),
+          phase: BtSlotPhase.searching,
+          needsProxyHint: _slotNeedsProxyHint(activeSlots[i]),
         );
       }
+      onIncrementalUpdate?.call(
+        _mergeAndSortCandidates(accumulated),
+        List<BtSlotProgress>.unmodifiable(slotStates),
+      );
 
-      diagnostics.add('关键词「$kw」暂未命中，尝试下一个回退关键词...');
+      final hasProxy = ProxyHttpClient.effectiveExternalProxyUrl != null;
+
+      final tasks = List<Future<void>>.generate(activeSlots.length, (i) async {
+        final slot = activeSlots[i];
+        final shortName = shortIndexSourceName(slot.name);
+        final urlTemplate = (slot.config['url'] as String? ?? '').trim();
+        final isNyaa =
+            shortName == 'Nyaa' || urlTemplate.toLowerCase().contains('nyaa');
+        final query = (isNyaa && usePrimaryNyaaQuery) ? nyaaPrimaryKw : baseKeyword;
+        final needsProxy = _slotNeedsProxyHint(slot) && !hasProxy;
+        final sw = Stopwatch()..start();
+
+        try {
+          final fetched = await (slotQueryOverride != null
+                  ? slotQueryOverride(
+                      slot: slot,
+                      query: query,
+                      targetEpisode: targetEpisode,
+                      timeout: slotTimeout,
+                      diagnostics: diagnostics,
+                    )
+                  : _querySlotWithMirrorFailover(
+                      slotName: slot.name,
+                      urlTemplate: urlTemplate,
+                      query: query,
+                      targetEpisode: targetEpisode,
+                      slotTimeout: slotTimeout,
+                      diagnostics: diagnostics,
+                    ))
+              .timeout(slotTimeout);
+          sw.stop();
+
+          if (fetched.isNotEmpty) {
+            accumulated.addAll(fetched);
+          }
+          slotStates[i] = BtSlotProgress(
+            slotName: slot.name,
+            shortName: shortName,
+            phase: BtSlotPhase.done,
+            hitCount: fetched.length,
+            elapsedMs: sw.elapsedMilliseconds,
+            needsProxyHint: false,
+          );
+        } on TimeoutException {
+          sw.stop();
+          diagnostics.add(
+            '$shortName（「$query」）${slotTimeout.inSeconds}s 超时，已跳过',
+          );
+          slotStates[i] = BtSlotProgress(
+            slotName: slot.name,
+            shortName: shortName,
+            phase: BtSlotPhase.timeout,
+            elapsedMs: sw.elapsedMilliseconds,
+            needsProxyHint: _slotNeedsProxyHint(slot) &&
+                (needsProxy ||
+                    ProxyHttpClient.activeConfig.mode ==
+                        NetworkProxyConfig.modeDirect),
+            errorDetail: '超时 (${slotTimeout.inSeconds}s)',
+          );
+        } catch (e) {
+          sw.stop();
+          final detail = ProxyHttpClient.formatErrorSummary(e);
+          diagnostics.add('$shortName（「$query」）失败: $detail');
+          slotStates[i] = BtSlotProgress(
+            slotName: slot.name,
+            shortName: shortName,
+            phase: BtSlotPhase.error,
+            elapsedMs: sw.elapsedMilliseconds,
+            needsProxyHint: _slotNeedsProxyHint(slot),
+            errorDetail: detail,
+          );
+        }
+
+        // 单个源刚完成就立刻合并去重并回调刷新 UI，不阻塞等待其余慢源
+        final snapshot = _mergeAndSortCandidates(accumulated);
+        onIncrementalUpdate?.call(
+          snapshot,
+          List<BtSlotProgress>.unmodifiable(slotStates),
+        );
+      });
+
+      await Future.wait(tasks);
     }
 
+    await runStreamingPass(baseKeyword: primaryKw, usePrimaryNyaaQuery: true);
+    var merged = _mergeAndSortCandidates(accumulated);
+    var usedQuery = primaryKw;
+
+    // 仅当首轮至少有源正常返回 0 条（非全源超时/报错）且存在更短主干词时，执行一次精简回退检索
+    final anySucceeded = slotStates.any((s) => s.phase == BtSlotPhase.done);
+    if (merged.isEmpty && anySucceeded && keywords.length > 1) {
+      final fallbackKw = keywords[1];
+      diagnostics.add('首词「$primaryKw」未命中，回退主干词「$fallbackKw」检索...');
+      await runStreamingPass(
+        baseKeyword: fallbackKw,
+        usePrimaryNyaaQuery: false,
+      );
+      merged = _mergeAndSortCandidates(accumulated);
+      if (merged.isNotEmpty) {
+        usedQuery = fallbackKw;
+      }
+    }
+
+    onProgress?.call(
+      merged.isEmpty
+          ? '关键词「$usedQuery」未找到可用 BT 片源'
+          : '已检索并去重 ${merged.length} 条高清片源',
+    );
     return MagnetSearchResult(
-      candidates: const [],
-      usedQuery: keywords.isNotEmpty ? keywords.first : animeTitle,
+      candidates: merged,
+      usedQuery: usedQuery,
       diagnostics: diagnostics,
+      slotStates: List<BtSlotProgress>.unmodifiable(slotStates),
     );
   }
 
@@ -501,22 +704,23 @@ class MagnetSourceResolver {
     required String urlTemplate,
     required String query,
     int? targetEpisode,
+    Duration slotTimeout = defaultSlotTimeout,
     required List<String> diagnostics,
   }) async {
     if (urlTemplate.isEmpty) return const [];
 
-    // 构造镜像 URL 候选：若为蜜柑域名，超时时自动切换到备用镜像 (mikanani.me <-> mikanime.tv)
-    final templatesToTry = <String>[urlTemplate];
-    for (final mirror in _mikanMirrors) {
-      if (urlTemplate.contains(mirror)) {
-        for (final alt in _mikanMirrors) {
-          if (alt != mirror) {
-            templatesToTry.add(urlTemplate.replaceFirst(mirror, alt));
-          }
-        }
-        break;
-      }
-    }
+    final templatesToTry = resolveMikanTemplates(
+      urlTemplate,
+      hasAvailableProxy: ProxyHttpClient.effectiveExternalProxyUrl != null,
+    );
+
+    Object? lastError;
+    final perAttemptTimeout = templatesToTry.length > 1
+        ? Duration(
+            milliseconds:
+                (slotTimeout.inMilliseconds * 0.65).round().clamp(2500, 4500),
+          )
+        : slotTimeout;
 
     for (final tmpl in templatesToTry) {
       final encoded = Uri.encodeQueryComponent(query);
@@ -526,14 +730,17 @@ class MagnetSourceResolver {
       if (uri == null || !uri.hasScheme) continue;
 
       try {
+        final isDirectMikanMirror = uri.host.toLowerCase().endsWith('mikanime.tv');
         final resp = await ProxyHttpClient.getWithRetry(
           uri,
           isolatedClient: true,
           allowBadCertificates: true,
-          timeout: const Duration(seconds: 9),
+          forceDirect: isDirectMikanMirror,
+          maxRetries: 0,
+          timeout: perAttemptTimeout,
           headers: const {
             'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ArkACG/4.1',
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) ArkACG/4.3.2',
             'Accept': 'application/rss+xml, application/xml, text/xml, */*',
           },
         );
@@ -544,15 +751,22 @@ class MagnetSourceResolver {
             sourceSlotName: slotName,
             filterKeyword: tmpl.contains('{query}') ? null : query,
             targetEpisode: targetEpisode,
+            rewriteMikanDirectHost: isDirectMikanMirror,
           );
           diagnostics.add('$slotName (${uri.host}) → 命中 ${parsed.length} 条');
           return parsed;
         } else {
+          lastError = HttpException('HTTP ${resp.statusCode} (${uri.host})');
           diagnostics.add('$slotName (${uri.host}) HTTP ${resp.statusCode}');
         }
       } catch (e) {
+        lastError = e;
         diagnostics.add('$slotName (${uri.host}) 失败: ${e.runtimeType}');
       }
+    }
+
+    if (lastError != null) {
+      Error.throwWithStackTrace(lastError, StackTrace.current);
     }
     return const [];
   }
@@ -563,6 +777,7 @@ class MagnetSourceResolver {
     required String sourceSlotName,
     String? filterKeyword,
     int? targetEpisode,
+    bool rewriteMikanDirectHost = false,
   }) {
     final doc = XmlDocument.parse(xmlString);
     final items = doc.findAllElements('item');
@@ -650,6 +865,10 @@ class MagnetSourceResolver {
         }
       }
       if (link == null || link.isEmpty) continue;
+      if (rewriteMikanDirectHost) {
+        link = link.replaceAll('mikanani.me', 'mikanime.tv');
+        torrentUrl = torrentUrl.replaceAll('mikanani.me', 'mikanime.tv');
+      }
 
       results.add(
         analyzeCandidate(

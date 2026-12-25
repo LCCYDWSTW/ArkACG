@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
+import '../../core/network/proxy_http_client.dart';
 import '../../domain/models/anime_models.dart';
 import '../widgets/anime_grid_card.dart';
 
@@ -74,6 +75,7 @@ class _SearchPageState extends State<SearchPage> {
   bool _hasMore = false;
   bool _loading = false;
   bool _loadingMore = false;
+  String? _errorMessage;
   int _requestToken = 0;
 
   @override
@@ -127,6 +129,7 @@ class _SearchPageState extends State<SearchPage> {
         _total = 0;
         _hasMore = false;
         _loading = false;
+        _errorMessage = null;
       });
       return;
     }
@@ -136,11 +139,15 @@ class _SearchPageState extends State<SearchPage> {
       setState(() {
         _committedQuery = q;
         _loading = true;
+        _errorMessage = null;
         _results = const [];
       });
       unawaited(widget.controller.addSearchHistory(q));
     } else {
-      setState(() => _loadingMore = true);
+      setState(() {
+        _loadingMore = true;
+        _errorMessage = null;
+      });
     }
 
     final offset = reset ? 0 : _results.length;
@@ -150,7 +157,7 @@ class _SearchPageState extends State<SearchPage> {
         onlyJapanese: _onlyJapanese,
         yearFilter: _yearFilter,
         sortBy: _sortBy,
-        limit: 24,
+        limit: 20,
         offset: offset,
       );
       if (!mounted || token != _requestToken) return;
@@ -168,12 +175,14 @@ class _SearchPageState extends State<SearchPage> {
         _hasMore = res.hasMore;
         _loading = false;
         _loadingMore = false;
+        _errorMessage = null;
       });
-    } catch (_) {
+    } catch (e) {
       if (!mounted || token != _requestToken) return;
       setState(() {
         _loading = false;
         _loadingMore = false;
+        _errorMessage = ProxyHttpClient.formatErrorSummary(e);
       });
     }
   }
@@ -191,11 +200,15 @@ class _SearchPageState extends State<SearchPage> {
     final ctrl = widget.controller;
     final history = ctrl.searchHistory;
 
-    return SingleChildScrollView(
-      controller: _scrollCtrl,
-      padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+    return SizedBox.expand(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: SingleChildScrollView(
+          controller: _scrollCtrl,
+          padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // 顶部大搜索框 + 返回按钮
           Row(
@@ -509,6 +522,95 @@ class _SearchPageState extends State<SearchPage> {
                 child: CircularProgressIndicator(color: p.accent),
               ),
             ),
+          ] else if (_errorMessage != null && _results.isEmpty) ...[
+            FrostedGlassBox(
+              blur: 20,
+              borderRadius: BorderRadius.circular(18),
+              color: p.surface,
+              borderColor: const Color(0x55EF4444),
+              padding: const EdgeInsets.all(32),
+              child: Column(
+                children: [
+                  Icon(
+                    Icons.cloud_off_rounded,
+                    size: 38,
+                    color: p.isDark
+                        ? const Color(0xFFFCA5A5)
+                        : const Color(0xFFDC2626),
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '搜索「$_committedQuery」请求失败',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    '错误详情：$_errorMessage',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: p.isDark
+                          ? const Color(0xFFFCA5A5)
+                          : const Color(0xFFDC2626),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    '当前网络模式：${ProxyHttpClient.describeNetworkMode()}',
+                    textAlign: TextAlign.center,
+                    style: RhodesPalette.mono(
+                      fontSize: 11,
+                      color: p.textMuted,
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      ElevatedButton.icon(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: p.onAccent,
+                          elevation: 0,
+                          shape: const StadiumBorder(),
+                        ),
+                        onPressed: () => _executeSearch(
+                          _committedQuery,
+                          reset: true,
+                        ),
+                        icon: const Icon(Icons.refresh_rounded, size: 16),
+                        label: const Text('重试'),
+                      ),
+                      if (NetworkProxyConfig.normalizeMode(
+                            ctrl.settings.proxyMode,
+                          ) !=
+                          NetworkProxyConfig.modeDirect)
+                        OutlinedButton.icon(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: p.textPrimary,
+                            side: BorderSide(color: p.cardBorder),
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: () async {
+                            await ctrl.switchToDirectNetworkMode();
+                            await _executeSearch(_committedQuery, reset: true);
+                          },
+                          icon: const Icon(Icons.bolt_rounded, size: 16),
+                          label: const Text('切至纯直连并重试'),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 16),
+            _buildHistoryAndDiscoveryCard(history),
           ] else if (_results.isEmpty) ...[
             FrostedGlassBox(
               blur: 20,
@@ -616,6 +718,8 @@ class _SearchPageState extends State<SearchPage> {
             ),
           ],
         ],
+      ),
+        ),
       ),
     );
   }

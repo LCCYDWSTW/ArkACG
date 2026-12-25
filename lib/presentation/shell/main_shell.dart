@@ -8,6 +8,7 @@ import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/rhodes_theme.dart';
+import '../../core/network/proxy_http_client.dart';
 import '../../domain/models/anime_models.dart';
 import '../pages/anime_detail_page.dart';
 import '../pages/category_page.dart';
@@ -83,6 +84,9 @@ class _MainShellState extends State<MainShell> {
     super.initState();
     widget.controller.addListener(_onControllerUpdate);
     _scrollController.addListener(_syncNavOnScroll);
+    ProxyHttpClient.onFallbackNotice = (notice) {
+      if (mounted) _showToast(notice);
+    };
   }
 
   void _onControllerUpdate() {
@@ -91,6 +95,7 @@ class _MainShellState extends State<MainShell> {
 
   @override
   void dispose() {
+    ProxyHttpClient.onFallbackNotice = null;
     widget.controller.removeListener(_onControllerUpdate);
     _scrollController.removeListener(_syncNavOnScroll);
     _scrollController.dispose();
@@ -379,11 +384,21 @@ class _MainShellState extends State<MainShell> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // ==================== MAIN ACTIVE VIEW (丝滑 220ms 淡入切换) ====================
+                // ==================== MAIN ACTIVE VIEW (丝滑 220ms 淡入切换，严格顶部对齐防留白) ====================
                 AnimatedSwitcher(
                   duration: const Duration(milliseconds: 220),
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
+                  layoutBuilder: (currentChild, previousChildren) {
+                    return Stack(
+                      alignment: Alignment.topCenter,
+                      fit: StackFit.expand,
+                      children: [
+                        ...previousChildren,
+                        ?currentChild,
+                      ],
+                    );
+                  },
                   child: _activePage == 'category'
                       ? CategoryPage(
                           key: const ValueKey('page_category'),
@@ -505,6 +520,19 @@ class _MainShellState extends State<MainShell> {
                                               ctrl.setRankingSortMode(mode),
                                           galleryStyle: ctrl.settings
                                               .rankingGalleryStyle,
+                                          rankingError: ctrl.rankingError,
+                                          isDirectMode:
+                                              NetworkProxyConfig.normalizeMode(
+                                                    ctrl.settings.proxyMode,
+                                                  ) ==
+                                                  NetworkProxyConfig.modeDirect,
+                                          onRetryRanking: () =>
+                                              ctrl.refreshRemoteCatalog(),
+                                          onSwitchDirect: () async {
+                                            await ctrl
+                                                .switchToDirectNetworkMode();
+                                            _showToast('已切至「纯直连」并重新同步榜单');
+                                          },
                                           cacheManager: ctrl.cacheManager,
                                           onOpenPlayer: (item) =>
                                               _openAnimeDetail(item),
@@ -1244,6 +1272,125 @@ class _MainShellState extends State<MainShell> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        // 分组 0：网络路由模式（V4.3.2 智能分流直连 + 死代理降级）
+                        Padding(
+                          padding: const EdgeInsets.only(left: 2, bottom: 8),
+                          child: Text(
+                            'NETWORK ROUTING',
+                            style: RhodesPalette.mono(
+                              fontSize: 10,
+                              fontWeight: FontWeight.w700,
+                              letterSpacing: 1.1,
+                              color: p.textMuted,
+                            ),
+                          ),
+                        ),
+                        Container(
+                          padding: const EdgeInsets.fromLTRB(13, 11, 13, 12),
+                          decoration: BoxDecoration(
+                            color: p.surfaceMuted,
+                            borderRadius: BorderRadius.circular(13),
+                            border: Border.all(
+                              color: p.accent.withValues(alpha: 0.30),
+                            ),
+                          ),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Row(
+                                children: [
+                                  Text(
+                                    '网络路由模式',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const Spacer(),
+                                  Text(
+                                    NetworkProxyConfig.labelForMode(s.proxyMode),
+                                    style: RhodesPalette.mono(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.accentText,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                ProxyHttpClient.describeNetworkMode(),
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  color: p.textMuted,
+                                ),
+                              ),
+                              const SizedBox(height: 9),
+                              Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: const [
+                                  ('smart', '智能分流（默认）'),
+                                  ('direct', '纯直连'),
+                                  ('system', '跟随系统代理'),
+                                  ('custom', '自定义代理'),
+                                ].map((m) {
+                                  final active =
+                                      NetworkProxyConfig.normalizeMode(
+                                            s.proxyMode,
+                                          ) ==
+                                          m.$1;
+                                  return MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      onTap: () async {
+                                        await ctrl.updateSettings(
+                                          s.copyWith(proxyMode: m.$1),
+                                        );
+                                        _showToast('网络模式已切至：${m.$2}');
+                                      },
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 150),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: active
+                                              ? p.accent
+                                              : p.surfaceElevated,
+                                          borderRadius:
+                                              BorderRadius.circular(8),
+                                          border: Border.all(
+                                            color: active
+                                                ? p.accent
+                                                : p.cardBorder,
+                                          ),
+                                        ),
+                                        child: Text(
+                                          m.$2,
+                                          style: TextStyle(
+                                            fontSize: 11,
+                                            fontWeight: active
+                                                ? FontWeight.w700
+                                                : FontWeight.w600,
+                                            color: active
+                                                ? p.onAccent
+                                                : p.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 14),
+
                         // 分组 1：视觉与渲染实验
                         Padding(
                           padding: const EdgeInsets.only(left: 2, bottom: 8),
