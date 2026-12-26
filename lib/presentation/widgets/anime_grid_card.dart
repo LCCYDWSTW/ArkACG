@@ -2,6 +2,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/cache/temp_cache_manager.dart';
 import '../../core/network/cached_image_provider.dart';
@@ -211,59 +212,55 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           onTap: widget.onTap,
-          child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          transform: Matrix4.translationValues(0, _hovered ? -4.0 : 0.0, 0),
-          decoration: BoxDecoration(
-            color: cardSurface,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: _hovered
-                  ? p.accent.withValues(alpha: 0.55)
-                  : p.cardBorder,
-              width: 1.0,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: p.shadowColor,
-                blurRadius: _hovered ? 26 : 16,
-                offset: Offset(0, _hovered ? 12 : 6),
-              ),
-              if (_hovered)
-                BoxShadow(
-                  color: p.accent.withValues(alpha: 0.14),
-                  blurRadius: 12,
-                  offset: const Offset(0, 2),
+          child: AnimatedScale(
+            scale: _hovered ? 1.02 : 1.0,
+            duration: AppMotion.micro,
+            curve: AppMotion.snappyCurve,
+            child: Container(
+              decoration: BoxDecoration(
+                color: cardSurface,
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(
+                  color: _hovered
+                      ? p.accent.withValues(alpha: 0.72)
+                      : p.cardBorder,
+                  width: 1.0,
                 ),
-            ],
-          ),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(15),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                AspectRatio(
-                  aspectRatio: 0.74,
-                  child: LayoutBuilder(
-                    builder: (_, box) {
-                      final fadeH = (box.maxHeight *
-                              widget.fadeHeightRatio.clamp(0.10, 0.35))
-                          .clamp(24.0, box.maxHeight * 0.45);
-                      return Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          RhodesCachedImage(
-                            url: work.hasPoster
-                                ? work.posterUrl
-                                : work.bannerUrl,
-                            cacheManager: widget.cacheManager,
-                            width: double.infinity,
-                            height: double.infinity,
-                            fit: BoxFit.cover,
-                            alignment: const Alignment(0, -0.15),
-                          ),
+                boxShadow: [
+                  BoxShadow(
+                    color: p.shadowColor,
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(15),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    AspectRatio(
+                      aspectRatio: 0.74,
+                      child: LayoutBuilder(
+                        builder: (_, box) {
+                          final fadeH = (box.maxHeight *
+                                  widget.fadeHeightRatio.clamp(0.10, 0.35))
+                              .clamp(24.0, box.maxHeight * 0.45);
+                          return Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              RhodesCachedImage(
+                                url: work.hasPoster
+                                    ? work.posterUrl
+                                    : work.bannerUrl,
+                                cacheManager: widget.cacheManager,
+                                cacheWidth: AppMotion.coverCardCacheWidth,
+                                width: double.infinity,
+                                height: double.infinity,
+                                fit: BoxFit.cover,
+                                alignment: const Alignment(0, -0.15),
+                              ),
                           Positioned(
                             top: 9,
                             left: 9,
@@ -386,6 +383,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
             ),
           ),
         ),
+        ),
       ),
       ),
     );
@@ -410,40 +408,42 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
           child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            AnimatedContainer(
-              duration: const Duration(milliseconds: 200),
-              curve: Curves.easeOutCubic,
-              transform: Matrix4.translationValues(0, _hovered ? -5.0 : 0.0, 0),
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(
-                  color: _hovered
-                      ? p.accent.withValues(alpha: 0.75)
-                      : p.cardBorder,
-                ),
-                boxShadow: [
-                  BoxShadow(
-                    color: p.shadowColor,
-                    blurRadius: _hovered ? 24 : 12,
-                    offset: Offset(0, _hovered ? 12 : 6),
+            AnimatedScale(
+              scale: _hovered ? 1.02 : 1.0,
+              duration: AppMotion.micro,
+              curve: AppMotion.snappyCurve,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(
+                    color: _hovered
+                        ? p.accent.withValues(alpha: 0.78)
+                        : p.cardBorder,
                   ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(13.5),
-                child: AspectRatio(
-                  aspectRatio: 3 / 4,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      RhodesCachedImage(
-                        url: work.hasPoster ? work.posterUrl : work.bannerUrl,
-                        cacheManager: widget.cacheManager,
-                        width: double.infinity,
-                        height: double.infinity,
-                        fit: BoxFit.cover,
-                        alignment: const Alignment(0, -0.15),
-                      ),
+                  boxShadow: [
+                    BoxShadow(
+                      color: p.shadowColor,
+                      blurRadius: 12,
+                      offset: const Offset(0, 5),
+                    ),
+                  ],
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(13.5),
+                  child: AspectRatio(
+                    aspectRatio: 3 / 4,
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        RhodesCachedImage(
+                          url: work.hasPoster ? work.posterUrl : work.bannerUrl,
+                          cacheManager: widget.cacheManager,
+                          cacheWidth: AppMotion.coverCardCacheWidth,
+                          width: double.infinity,
+                          height: double.infinity,
+                          fit: BoxFit.cover,
+                          alignment: const Alignment(0, -0.15),
+                        ),
                       Positioned(
                         top: 9,
                         left: 9,
@@ -493,6 +493,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
                   ),
                 ),
               ),
+            ),
             ),
             const SizedBox(height: 10),
             Text(

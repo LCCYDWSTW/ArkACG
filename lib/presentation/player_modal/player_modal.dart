@@ -12,6 +12,7 @@ import 'package:path/path.dart' as p;
 import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/kazumi/kazumi_rule.dart';
 import '../../core/network/cached_image_provider.dart';
@@ -151,6 +152,7 @@ class PlayerPageState extends State<PlayerPage> {
   List<MediaStream> _localStreams = const [];
 
   // MPV streams
+  Timer? _bootstrapDeferTimer;
   Timer? _persistTimer;
   Timer? _statsTimer;
   StreamSubscription<bool>? _playingSub;
@@ -220,7 +222,10 @@ class PlayerPageState extends State<PlayerPage> {
     _bindMpvStreams();
     HardwareKeyboard.instance.addHandler(_handleHardwareKey);
     unawaited(_pickRandomBackdrop());
-    _bootstrapInitialMode();
+    // V4.4.2 错峰 160ms 启动 BT 检索/在线嗅探/TorrServer 探活，避免与 190ms 进场过渡争抢主线程
+    _bootstrapDeferTimer = Timer(AppMotion.deferHeavyLoad, () {
+      if (mounted) unawaited(_bootstrapInitialMode());
+    });
 
     _persistTimer = Timer.periodic(const Duration(seconds: 5), (_) {
       _persistCurrentProgress();
@@ -2194,6 +2199,7 @@ class PlayerPageState extends State<PlayerPage> {
     _volumeNotifier.dispose();
     _mutedNotifier.dispose();
     _rightHoldTimer?.cancel();
+    _bootstrapDeferTimer?.cancel();
     _osdTimer?.cancel();
     _screenshotBannerTimer?.cancel();
     _resumeBannerTimer?.cancel();
@@ -2462,7 +2468,7 @@ class PlayerPageState extends State<PlayerPage> {
         barrierDismissible: true,
         barrierLabel: '关闭主题调色盘',
         barrierColor: Colors.black.withValues(alpha: 0.16),
-        transitionDuration: const Duration(milliseconds: 160),
+        transitionDuration: AppMotion.pageEnter,
         pageBuilder: (dialogCtx, _, _) {
           return SafeArea(
             child: Align(

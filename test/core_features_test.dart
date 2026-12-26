@@ -5,6 +5,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:anime_client/app/app_controller.dart';
+import 'package:anime_client/app/app_motion.dart';
 import 'package:anime_client/app/rhodes_theme.dart';
 import 'package:anime_client/core/cache/temp_cache_manager.dart';
 import 'package:anime_client/core/database/app_database.dart';
@@ -23,6 +24,7 @@ import 'package:anime_client/core/subtitle/opencc_ass_converter.dart';
 import 'package:anime_client/domain/models/anime_models.dart';
 import 'package:anime_client/domain/slots/provider_slots.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
+import 'package:anime_client/presentation/pages/anime_detail_page.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
 import 'package:anime_client/presentation/player_modal/player_hud_controller.dart';
 import 'package:anime_client/presentation/player_modal/player_modal.dart';
@@ -4385,4 +4387,210 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(ctrl.rankingForTab('all').first.work.title, '现代测试新番');
     });
   });
+
+  group('V4.4.2 AppMotion Snappy Spec, KeepAlive Tab Stack & Deferred Detail Load', () {
+    test('enforces AppMotion snappy curve, 3-tier durations, and 900px list prewarm extent', () {
+      expect(AppMotion.snappyCurve, const Cubic(0.16, 1.0, 0.3, 1.0));
+      expect(AppMotion.micro.inMilliseconds, inInclusiveRange(90, 120));
+      expect(AppMotion.tabSwitch.inMilliseconds, inInclusiveRange(140, 160));
+      expect(AppMotion.pageEnter.inMilliseconds, inInclusiveRange(180, 200));
+      expect(AppMotion.pageExit.inMilliseconds, inInclusiveRange(130, 150));
+      expect(AppMotion.deferHeavyLoad.inMilliseconds, 160);
+      expect(AppMotion.listCacheExtent, greaterThanOrEqualTo(900.0));
+    });
+
+    testWidgets('KeepAliveMotionPage builds lazily, preserves state across tab switches, and disables inactive TickerMode', (tester) async {
+      int pageBInitCount = 0;
+      String activeTab = 'a';
+      final visited = <String>{'a'};
+      late StateSetter outerSetState;
+
+      Widget buildHarness() {
+        return MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                outerSetState = setState;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    KeepAliveMotionPage(
+                      key: const ValueKey('slot_a'),
+                      active: activeTab == 'a',
+                      hasVisited: visited.contains('a'),
+                      builder: (_) => const Center(child: Text('PAGE_A')),
+                    ),
+                    KeepAliveMotionPage(
+                      key: const ValueKey('slot_b'),
+                      active: activeTab == 'b',
+                      hasVisited: visited.contains('b'),
+                      builder: (_) => _StatefulCounterProbe(
+                        key: const ValueKey('probe_b'),
+                        onInit: () => pageBInitCount++,
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        );
+      }
+
+      await tester.pumpWidget(buildHarness());
+      await tester.pumpAndSettle();
+
+      // 1. 首次未访问 Page B 时，绝对不构建
+      expect(pageBInitCount, 0);
+      expect(find.byKey(const ValueKey('probe_b')), findsNothing);
+
+      // 2. 首次切到 Page B -> 构建 1 次并交互递增状态
+      outerSetState(() {
+        visited.add('b');
+        activeTab = 'b';
+      });
+      await tester.pumpAndSettle();
+      expect(pageBInitCount, 1);
+      await tester.tap(find.byKey(const ValueKey('probe_b_btn')));
+      await tester.pump();
+      expect(find.text('COUNT=1'), findsOneWidget);
+
+      // 3. 切回 Page A -> Page B 保持挂载在 Offstage 且 TickerMode=false，绝不销毁
+      outerSetState(() => activeTab = 'a');
+      await tester.pumpAndSettle();
+      final tickerModeB = tester.widget<TickerMode>(
+        find.descendant(
+          of: find.byKey(const ValueKey('slot_b'), skipOffstage: false),
+          matching: find.byType(TickerMode, skipOffstage: false),
+          skipOffstage: false,
+        ),
+      );
+      expect(tickerModeB.enabled, isFalse);
+
+      // 4. 再次切回 Page B -> 零重新初始化、状态完整保留、TickerMode=true
+      outerSetState(() => activeTab = 'b');
+      await tester.pumpAndSettle();
+      expect(pageBInitCount, 1);
+      expect(find.text('COUNT=1'), findsOneWidget);
+      final tickerModeBActive = tester.widget<TickerMode>(
+        find.descendant(
+          of: find.byKey(const ValueKey('slot_b')),
+          matching: find.byType(TickerMode),
+        ),
+      );
+      expect(tickerModeBActive.enabled, isTrue);
+    });
+
+    testWidgets('AnimeDetailPage renders first-frame title, score, and play CTA immediately without blocking on secondary fetches', (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late Directory tempDir;
+      late AppDatabase db;
+      late AppController ctrl;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('ark_v442_det_');
+        final cm = await TempCacheManager.init(
+          customRootPath: tempDir.path,
+          limitGb: 2.0,
+        );
+        db = await AppDatabase.open(customPath: p.join(tempDir.path, 'd.db'));
+        final store = await UserDataStore.open(
+          customRootDir: Directory(p.join(tempDir.path, 'user')),
+        );
+        ctrl = AppController.createForTest(
+          db: db,
+          userDataStore: store,
+          cacheManager: cm,
+        );
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await db.close();
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      final item = AnimeShowcaseItem(
+        work: const Work(
+          id: 'local_v442_demo',
+          title: '秒开测试动画',
+          originalTitle: 'Fast Open Anime',
+          description: '验证首帧零阻塞立即渲染核心信息。',
+          score: '8.7',
+          year: 2026,
+          categories: ['all', '奇幻'],
+          airDay: 1,
+          airTime: '2026-10-01',
+          posterUrl: '',
+          bannerUrl: '',
+          totalEpisodes: 12,
+          featured: false,
+          createdAt: 0,
+        ),
+        releases: const [],
+        episodes: const [],
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(AppThemeConfig.defaultConfig),
+          home: AnimeDetailPage(
+            controller: ctrl,
+            item: item,
+            onBack: () {},
+            onStartPlay: (_, {episode}) {},
+            onOpenRelatedDetail: (_) {},
+            onShowToast: (_) {},
+            onMinimizeWindow: () {},
+            onToggleMaximizeWindow: () {},
+            onCloseApp: () {},
+            isWindowMaximized: false,
+          ),
+        ),
+      );
+
+      // 首帧即可见顶栏与 Hero 大标题、评分与立即观看按钮（无需等待 160ms 错峰任务或网络完成）
+      expect(find.text('秒开测试动画'), findsWidgets);
+      expect(find.textContaining('8.7'), findsWidgets);
+      expect(find.textContaining('立即观看'), findsOneWidget);
+
+      // 在 160ms 错峰任务触发前立即退出详情页，验证 Timer 被干净取消无挂起泄漏
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  });
+}
+
+class _StatefulCounterProbe extends StatefulWidget {
+  const _StatefulCounterProbe({super.key, required this.onInit});
+  final VoidCallback onInit;
+
+  @override
+  State<_StatefulCounterProbe> createState() => _StatefulCounterProbeState();
+}
+
+class _StatefulCounterProbeState extends State<_StatefulCounterProbe> {
+  int _count = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.onInit();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Center(
+      child: ElevatedButton(
+        key: const ValueKey('probe_b_btn'),
+        onPressed: () => setState(() => _count++),
+        child: Text('COUNT=$_count'),
+      ),
+    );
+  }
 }

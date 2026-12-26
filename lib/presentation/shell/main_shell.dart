@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/proxy_http_client.dart';
 import '../../domain/models/anime_models.dart';
@@ -49,6 +50,7 @@ class _MainShellState extends State<MainShell> {
   String _activePage = 'feed';
   String _previousPage = 'feed';
   String _activeSection = 'home'; // 'home' | 'schedule' | 'ranking'
+  final Set<String> _visitedPages = <String>{'feed'};
   int _heroIndex = 0;
 
   final List<AnimeShowcaseItem> _detailStack = [];
@@ -144,8 +146,8 @@ class _MainShellState extends State<MainShell> {
         if (_scrollController.hasClients) {
           _scrollController.animateTo(
             0,
-            duration: const Duration(milliseconds: 420),
-            curve: Curves.easeOutCubic,
+            duration: AppMotion.carouselStep,
+            curve: AppMotion.snappyCurve,
           );
         }
         return;
@@ -155,8 +157,8 @@ class _MainShellState extends State<MainShell> {
       if (ctx != null) {
         Scrollable.ensureVisible(
           ctx,
-          duration: const Duration(milliseconds: 460),
-          curve: Curves.easeOutCubic,
+          duration: AppMotion.carouselStep,
+          curve: AppMotion.snappyCurve,
           alignment: 0.0,
         );
       }
@@ -174,6 +176,7 @@ class _MainShellState extends State<MainShell> {
       if (_activePage != targetPage) {
         _previousPage = _activePage;
       }
+      _visitedPages.add(targetPage);
       _activePage = targetPage;
       _showLabsPanel = false;
       _showPalettePanel = false;
@@ -192,7 +195,8 @@ class _MainShellState extends State<MainShell> {
     });
   }
 
-  Future<void> _openAnimeDetail(AnimeShowcaseItem item) async {
+  /// V4.4.2 同步首帧即开详情页（绝不等待 SQLite 写盘阻塞前 3 帧，持久化延后 160ms 后台执行）
+  void _openAnimeDetail(AnimeShowcaseItem item) {
     setState(() {
       _showMeDrawer = false;
       _showLabsPanel = false;
@@ -200,19 +204,19 @@ class _MainShellState extends State<MainShell> {
       _modalAnime = null;
       _modalInitialEpisode = null;
       _modalOverrideVideoPath = null;
-    });
-    final persisted = await widget.controller.ensureItemPersisted(item);
-    if (!mounted) return;
-    setState(() {
       if (_detailStack.isNotEmpty &&
-          _detailStack.last.work.id == persisted.work.id) {
-        _detailStack[_detailStack.length - 1] = persisted;
+          _detailStack.last.work.id == item.work.id) {
+        _detailStack[_detailStack.length - 1] = item;
       } else {
-        _detailStack.add(persisted);
+        _detailStack.add(item);
         if (_detailStack.length > 12) {
           _detailStack.removeAt(0);
         }
       }
+    });
+    Future<void>.delayed(AppMotion.deferHeavyLoad, () {
+      if (!mounted) return;
+      unawaited(widget.controller.ensureItemPersisted(item));
     });
   }
 
@@ -221,22 +225,23 @@ class _MainShellState extends State<MainShell> {
     setState(() => _detailStack.removeLast());
   }
 
-  Future<void> _openPlayerModal(
+  /// V4.4.2 同步首帧即开播放页（持久化延后 160ms 后台执行，保证进场动效零卡顿）
+  void _openPlayerModal(
     AnimeShowcaseItem item, {
     String? overrideVideoPath,
     int? initialEpisode,
-  }) async {
+  }) {
     setState(() {
       _showMeDrawer = false;
       _showLabsPanel = false;
       _showPalettePanel = false;
-    });
-    final persisted = await widget.controller.ensureItemPersisted(item);
-    if (!mounted) return;
-    setState(() {
-      _modalAnime = persisted;
+      _modalAnime = item;
       _modalOverrideVideoPath = overrideVideoPath;
       _modalInitialEpisode = initialEpisode;
+    });
+    Future<void>.delayed(AppMotion.deferHeavyLoad, () {
+      if (!mounted) return;
+      unawaited(widget.controller.ensureItemPersisted(item));
     });
   }
 
@@ -383,176 +388,186 @@ class _MainShellState extends State<MainShell> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // ==================== MAIN ACTIVE VIEW (丝滑 220ms 淡入切换，严格顶部对齐防留白) ====================
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 220),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  layoutBuilder: (currentChild, previousChildren) {
-                    return Stack(
-                      alignment: Alignment.topCenter,
-                      fit: StackFit.expand,
-                      children: [
-                        ...previousChildren,
-                        ?currentChild,
-                      ],
-                    );
-                  },
-                  child: _activePage == 'category'
-                      ? CategoryPage(
-                          key: const ValueKey('page_category'),
-                          controller: ctrl,
-                          onOpenPlayer: (item) => _openAnimeDetail(item),
-                        )
-                      : _activePage == 'search'
-                          ? SearchPage(
-                              key: const ValueKey('page_search'),
-                              controller: ctrl,
-                              initialQuery: _pendingSearchQuery,
-                              onBack: () => setState(() {
-                                _activePage = _previousPage == 'search'
-                                    ? 'feed'
-                                    : _previousPage;
-                              }),
-                              onGoCategory: () => _openSubPage('category'),
-                              onOpenPlayer: (item) => _openAnimeDetail(item),
-                            )
-                          : _activePage == 'profile'
-                              ? ProfileHomePage(
-                                  key: const ValueKey('page_profile'),
-                                  controller: ctrl,
-                                  onBackHome: () => _scrollToSection('home'),
-                                  onOpenPlayer: (item, {overrideVideoPath}) {
-                                    if (overrideVideoPath != null) {
-                                      _openPlayerModal(
-                                        item,
-                                        overrideVideoPath: overrideVideoPath,
-                                      );
-                                    } else {
-                                      _openAnimeDetail(item);
-                                    }
-                                  },
-                                  onOpenSystemConsole: () =>
-                                      setState(() => _showMeDrawer = true),
-                                  onShowToast: _showToast,
-                                )
-                              : SingleChildScrollView(
-                                  key: const ValueKey('page_feed'),
-                                  controller: _scrollController,
-                                  padding: const EdgeInsets.only(bottom: 64),
-                                  child: Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      KeyedSubtree(
-                                        key: _homeKey,
-                                        child: HeroSection(
-                                          featuredItems: ctrl.featuredItems,
-                                          heroIndex: _heroIndex,
-                                          cacheManager: ctrl.cacheManager,
-                                          isLoading: ctrl.isLoadingCatalog,
-                                          sourceStatus:
-                                              ctrl.catalogSourceStatus,
-                                          topInset: 58,
-                                          ambientBlurEnabled: ctrl.settings
-                                              .heroAmbientBlurEnabled,
-                                          ambientBlurSigma: ctrl.settings
-                                              .heroAmbientBlurSigma,
-                                          ambientOpacity:
-                                              ctrl.settings.heroAmbientOpacity,
-                                          onPrevHero: _prevHero,
-                                          onNextHero: _nextHero,
-                                          onOpenPlayer: (item) =>
-                                              _openAnimeDetail(item),
-                                          onRefreshCatalog: () =>
-                                              ctrl.refreshRemoteCatalog(),
-                                        ),
-                                      ),
-                                      KeyedSubtree(
-                                        key: _scheduleKey,
-                                        child: ScheduleSection(
-                                          calendarItems: ctrl.calendarItems,
-                                          calendarItemsAll:
-                                              ctrl.calendarItemsAll,
-                                          cacheManager: ctrl.cacheManager,
-                                          preferredColumns:
-                                              ctrl.settings.scheduleColumns,
-                                          seamlessFadeCardEnabled: ctrl.settings
-                                              .seamlessFadeCardEnabled,
-                                          seamlessFadeHeightRatio: ctrl.settings
-                                              .seamlessFadeHeightRatio,
-                                          onChangeColumns: (cols) => unawaited(
-                                            ctrl.updateScheduleAndCardLabSettings(
-                                              scheduleColumns: cols,
-                                              persist: true,
-                                            ),
-                                          ),
-                                          onLoadSeason: (quarter,
-                                                  {required onlyJapanese}) =>
-                                              ctrl.loadSeasonSchedule(
-                                            quarter,
-                                            onlyJapanese: onlyJapanese,
-                                          ),
-                                          onOpenPlayer: (item) =>
-                                              _openAnimeDetail(item),
-                                        ),
-                                      ),
-                                      KeyedSubtree(
-                                        key: _rankingKey,
-                                        child: RankingSection(
-                                          seasonItems:
-                                              ctrl.rankingForTab('season'),
-                                          pastItems: ctrl.rankingForTab('past'),
-                                          allItems: ctrl.rankingForTab('all'),
-                                          movieItems:
-                                              ctrl.rankingForTab('movie'),
-                                          selectedPastQuarter:
-                                              ctrl.selectedPastQuarter,
-                                          isLoadingPastQuarter:
-                                              ctrl.isLoadingPastQuarter,
-                                          onSelectPastQuarter: (q) =>
-                                              ctrl.loadPastQuarterRanking(q),
-                                          sortMode: ctrl.rankingSortMode,
-                                          isLoadingSortMode:
-                                              ctrl.isLoadingRankingMode,
-                                          onSelectSortMode: (mode) =>
-                                              ctrl.setRankingSortMode(mode),
-                                          rankingSource: ctrl.rankingSource,
-                                          onSelectRankingSource: (src) =>
-                                              ctrl.setRankingSource(src),
-                                          anilistAllSubMode:
-                                              ctrl.anilistAllSubMode,
-                                          onSelectAniListAllSubMode: (sub) =>
-                                              ctrl.setAniListAllSubMode(sub),
-                                          bangumiEraFilter:
-                                              ctrl.bangumiEraFilter,
-                                          onSelectBangumiEraFilter: (era) =>
-                                              ctrl.setBangumiEraFilter(era),
-                                          galleryStyle: ctrl.settings
-                                              .rankingGalleryStyle,
-                                          rankingError: ctrl.rankingError,
-                                          isDirectMode:
-                                              NetworkProxyConfig.normalizeMode(
-                                                    ctrl.settings.proxyMode,
-                                                  ) ==
-                                                  NetworkProxyConfig.modeDirect,
-                                          onRetryRanking: () =>
-                                              ctrl.refreshRemoteCatalog(),
-                                          onSwitchDirect: () async {
-                                            await ctrl
-                                                .switchToDirectNetworkMode();
-                                            _showToast('已切至「纯直连」并重新同步榜单');
-                                          },
-                                          cacheManager: ctrl.cacheManager,
-                                          onOpenPlayer: (item) =>
-                                              _openAnimeDetail(item),
-                                          onQuickPlay: (item) =>
-                                              _openPlayerModal(item),
-                                        ),
-                                      ),
-                                    ],
+                // ==================== MAIN ACTIVE VIEW (V4.4.2 懒加载保活栈 + 纯 GPU 150ms 瞬切转场) ====================
+                Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    // 1. 首页 / 更新表 / 排行主信息流（常驻保活 + 900px 视口预热）
+                    KeepAliveMotionPage(
+                      key: const ValueKey('keepalive_feed'),
+                      active: _activePage == 'feed',
+                      hasVisited: true,
+                      builder: (_) => CustomScrollView(
+                        key: const ValueKey('page_feed'),
+                        controller: _scrollController,
+                        scrollCacheExtent: AppMotion.listScrollCacheExtent,
+                        slivers: [
+                          SliverPadding(
+                            padding: const EdgeInsets.only(bottom: 64),
+                            sliver: SliverList.list(
+                              children: [
+                                KeyedSubtree(
+                                  key: _homeKey,
+                                  child: HeroSection(
+                                    featuredItems: ctrl.featuredItems,
+                                    heroIndex: _heroIndex,
+                                    cacheManager: ctrl.cacheManager,
+                                    isLoading: ctrl.isLoadingCatalog,
+                                    sourceStatus: ctrl.catalogSourceStatus,
+                                    topInset: 58,
+                                    ambientBlurEnabled:
+                                        ctrl.settings.heroAmbientBlurEnabled,
+                                    ambientBlurSigma:
+                                        ctrl.settings.heroAmbientBlurSigma,
+                                    ambientOpacity:
+                                        ctrl.settings.heroAmbientOpacity,
+                                    onPrevHero: _prevHero,
+                                    onNextHero: _nextHero,
+                                    onOpenPlayer: (item) =>
+                                        _openAnimeDetail(item),
+                                    onRefreshCatalog: () =>
+                                        ctrl.refreshRemoteCatalog(),
                                   ),
                                 ),
+                                KeyedSubtree(
+                                  key: _scheduleKey,
+                                  child: ScheduleSection(
+                                    calendarItems: ctrl.calendarItems,
+                                    calendarItemsAll: ctrl.calendarItemsAll,
+                                    cacheManager: ctrl.cacheManager,
+                                    preferredColumns:
+                                        ctrl.settings.scheduleColumns,
+                                    seamlessFadeCardEnabled:
+                                        ctrl.settings.seamlessFadeCardEnabled,
+                                    seamlessFadeHeightRatio:
+                                        ctrl.settings.seamlessFadeHeightRatio,
+                                    onChangeColumns: (cols) => unawaited(
+                                      ctrl.updateScheduleAndCardLabSettings(
+                                        scheduleColumns: cols,
+                                        persist: true,
+                                      ),
+                                    ),
+                                    onLoadSeason: (quarter,
+                                            {required onlyJapanese}) =>
+                                        ctrl.loadSeasonSchedule(
+                                      quarter,
+                                      onlyJapanese: onlyJapanese,
+                                    ),
+                                    onOpenPlayer: (item) =>
+                                        _openAnimeDetail(item),
+                                  ),
+                                ),
+                                KeyedSubtree(
+                                  key: _rankingKey,
+                                  child: RankingSection(
+                                    seasonItems: ctrl.rankingForTab('season'),
+                                    pastItems: ctrl.rankingForTab('past'),
+                                    allItems: ctrl.rankingForTab('all'),
+                                    movieItems: ctrl.rankingForTab('movie'),
+                                    selectedPastQuarter:
+                                        ctrl.selectedPastQuarter,
+                                    isLoadingPastQuarter:
+                                        ctrl.isLoadingPastQuarter,
+                                    onSelectPastQuarter: (q) =>
+                                        ctrl.loadPastQuarterRanking(q),
+                                    sortMode: ctrl.rankingSortMode,
+                                    isLoadingSortMode:
+                                        ctrl.isLoadingRankingMode,
+                                    onSelectSortMode: (mode) =>
+                                        ctrl.setRankingSortMode(mode),
+                                    rankingSource: ctrl.rankingSource,
+                                    onSelectRankingSource: (src) =>
+                                        ctrl.setRankingSource(src),
+                                    anilistAllSubMode: ctrl.anilistAllSubMode,
+                                    onSelectAniListAllSubMode: (sub) =>
+                                        ctrl.setAniListAllSubMode(sub),
+                                    bangumiEraFilter: ctrl.bangumiEraFilter,
+                                    onSelectBangumiEraFilter: (era) =>
+                                        ctrl.setBangumiEraFilter(era),
+                                    galleryStyle:
+                                        ctrl.settings.rankingGalleryStyle,
+                                    rankingError: ctrl.rankingError,
+                                    isDirectMode:
+                                        NetworkProxyConfig.normalizeMode(
+                                              ctrl.settings.proxyMode,
+                                            ) ==
+                                            NetworkProxyConfig.modeDirect,
+                                    onRetryRanking: () =>
+                                        ctrl.refreshRemoteCatalog(),
+                                    onSwitchDirect: () async {
+                                      await ctrl.switchToDirectNetworkMode();
+                                      _showToast('已切至「纯直连」并重新同步榜单');
+                                    },
+                                    cacheManager: ctrl.cacheManager,
+                                    onOpenPlayer: (item) =>
+                                        _openAnimeDetail(item),
+                                    onQuickPlay: (item) =>
+                                        _openPlayerModal(item),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+
+                    // 2. 分类索引页（首次访问懒加载，切走后保活不销毁）
+                    KeepAliveMotionPage(
+                      key: const ValueKey('keepalive_category'),
+                      active: _activePage == 'category',
+                      hasVisited: _visitedPages.contains('category'),
+                      builder: (_) => CategoryPage(
+                        key: const ValueKey('page_category'),
+                        controller: ctrl,
+                        onOpenPlayer: (item) => _openAnimeDetail(item),
+                      ),
+                    ),
+
+                    // 3. 搜索页（首次访问懒加载，保活历史与结果状态）
+                    KeepAliveMotionPage(
+                      key: const ValueKey('keepalive_search'),
+                      active: _activePage == 'search',
+                      hasVisited: _visitedPages.contains('search'),
+                      builder: (_) => SearchPage(
+                        key: const ValueKey('page_search'),
+                        controller: ctrl,
+                        initialQuery: _pendingSearchQuery,
+                        onBack: () => setState(() {
+                          _activePage = _previousPage == 'search'
+                              ? 'feed'
+                              : _previousPage;
+                        }),
+                        onGoCategory: () => _openSubPage('category'),
+                        onOpenPlayer: (item) => _openAnimeDetail(item),
+                      ),
+                    ),
+
+                    // 4. 「我的」独立个人主页（首次访问懒加载，保活滚动位置与横幅构图）
+                    KeepAliveMotionPage(
+                      key: const ValueKey('keepalive_profile'),
+                      active: _activePage == 'profile',
+                      hasVisited: _visitedPages.contains('profile'),
+                      builder: (_) => ProfileHomePage(
+                        key: const ValueKey('page_profile'),
+                        controller: ctrl,
+                        onBackHome: () => _scrollToSection('home'),
+                        onOpenPlayer: (item, {overrideVideoPath}) {
+                          if (overrideVideoPath != null) {
+                            _openPlayerModal(
+                              item,
+                              overrideVideoPath: overrideVideoPath,
+                            );
+                          } else {
+                            _openAnimeDetail(item);
+                          }
+                        },
+                        onOpenSystemConsole: () =>
+                            setState(() => _showMeDrawer = true),
+                        onShowToast: _showToast,
+                      ),
+                    ),
+                  ],
                 ),
 
                 // ==================== FIXED COMPACT 58PX TOP NAV BAR (V4.0 居中搜索栏 + 分类导航 + V4.3 调色盘) ====================
@@ -1035,113 +1050,210 @@ class _MainShellState extends State<MainShell> {
                   ),
                 ),
 
-                // ==================== V4.3 THEME & PALETTE POPOVER PANEL ====================
-                if (_showPalettePanel)
-                  Positioned(
-                    top: 64,
-                    right: (Platform.isWindows ||
-                            Platform.isLinux ||
-                            Platform.isMacOS)
-                        ? 188
-                        : 92,
-                    width: 356,
-                    child: ThemePalettePanel(
-                      config: ctrl.themeConfig,
-                      onChangeBaseMode: (m) =>
-                          unawaited(ctrl.updateThemeConfig(baseMode: m)),
-                      onChangeAccentColor: (c) => unawaited(
-                        ctrl.updateThemeConfig(
-                          accentColor: c,
-                          debouncePersist: true,
-                        ),
+                // ==================== V4.3 / V4.4.2 THEME & PALETTE POPOVER PANEL (纯 GPU 190ms 进 / 140ms 退) ====================
+                Positioned(
+                  top: 64,
+                  right: (Platform.isWindows ||
+                          Platform.isLinux ||
+                          Platform.isMacOS)
+                      ? 188
+                      : 92,
+                  width: 356,
+                  child: AnimatedSwitcher(
+                    duration: AppMotion.pageEnter,
+                    reverseDuration: AppMotion.pageExit,
+                    switchInCurve: AppMotion.snappyCurve,
+                    switchOutCurve: AppMotion.exitCurve,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.96, end: 1.0)
+                            .animate(anim),
+                        alignment: Alignment.topRight,
+                        child: child,
                       ),
-                      onReset: () => unawaited(ctrl.resetThemeConfig()),
-                      onClose: () => setState(() => _showPalettePanel = false),
                     ),
+                    child: _showPalettePanel
+                        ? ThemePalettePanel(
+                            key: const ValueKey('shell_palette_open'),
+                            config: ctrl.themeConfig,
+                            onChangeBaseMode: (m) =>
+                                unawaited(ctrl.updateThemeConfig(baseMode: m)),
+                            onChangeAccentColor: (c) => unawaited(
+                              ctrl.updateThemeConfig(
+                                accentColor: c,
+                                debouncePersist: true,
+                              ),
+                            ),
+                            onReset: () => unawaited(ctrl.resetThemeConfig()),
+                            onClose: () =>
+                                setState(() => _showPalettePanel = false),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey('shell_palette_closed'),
+                          ),
                   ),
+                ),
 
                 // ==================== UNIFIED EXTENSIBLE LABS POPOVER PANEL ====================
-                if (_showLabsPanel)
-                  Positioned(
-                    top: 64,
-                    right: (Platform.isWindows ||
-                            Platform.isLinux ||
-                            Platform.isMacOS)
-                        ? 148
-                        : 52,
-                    width: 344,
-                    child: _buildLabsPopoverPanel(ctrl),
+                Positioned(
+                  top: 64,
+                  right: (Platform.isWindows ||
+                          Platform.isLinux ||
+                          Platform.isMacOS)
+                      ? 148
+                      : 52,
+                  width: 344,
+                  child: AnimatedSwitcher(
+                    duration: AppMotion.pageEnter,
+                    reverseDuration: AppMotion.pageExit,
+                    switchInCurve: AppMotion.snappyCurve,
+                    switchOutCurve: AppMotion.exitCurve,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.96, end: 1.0)
+                            .animate(anim),
+                        alignment: Alignment.topRight,
+                        child: child,
+                      ),
+                    ),
+                    child: _showLabsPanel
+                        ? KeyedSubtree(
+                            key: const ValueKey('shell_labs_open'),
+                            child: _buildLabsPopoverPanel(ctrl),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey('shell_labs_closed'),
+                          ),
                   ),
+                ),
 
                 // ==================== SYSTEM & SOURCE CONSOLE DRAWER (从「我的」主页唤起) ====================
-                if (_showMeDrawer)
-                  PersonalConsoleDrawer(
-                    controller: ctrl,
-                    onClose: () => setState(() => _showMeDrawer = false),
-                    onOpenPlayer: (item, {overrideVideoPath}) =>
-                        _openPlayerModal(
-                      item,
-                      overrideVideoPath: overrideVideoPath,
+                Positioned.fill(
+                  child: AnimatedSwitcher(
+                    duration: AppMotion.pageEnter,
+                    reverseDuration: AppMotion.pageExit,
+                    switchInCurve: AppMotion.snappyCurve,
+                    switchOutCurve: AppMotion.exitCurve,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: child,
                     ),
-                    onShowToast: _showToast,
-                  ),
-
-                // ==================== V4.2 独立「动画标题详情页」 ====================
-                if (_activeDetailAnime != null && _modalAnime == null)
-                  Positioned.fill(
-                    child: AnimeDetailPage(
-                      key: ValueKey('detail_${_activeDetailAnime!.work.id}'),
-                      controller: ctrl,
-                      item: _activeDetailAnime!,
-                      onBack: _closeAnimeDetail,
-                      onStartPlay: (item, {episode}) => _openPlayerModal(
-                        item,
-                        initialEpisode: episode,
-                      ),
-                      onOpenRelatedDetail: (relItem) =>
-                          _openAnimeDetail(relItem),
-                      onShowToast: _showToast,
-                      onMinimizeWindow: _minimizeWindow,
-                      onToggleMaximizeWindow: _toggleMaximizeWindow,
-                      onCloseApp: _closeAppCleanly,
-                      isWindowMaximized: _isWindowMaximized,
-                    ),
-                  ),
-
-                // ==================== FULL-WINDOW PLAYER PAGE (V4.3 响应全站浅昼/暗夜/昼夜剧场主题) ====================
-                if (_modalAnime != null)
-                  Positioned.fill(
-                    child: Theme(
-                      data: RhodesPalette.buildTheme(
-                        ctrl.themeConfig,
-                        isPlayerPage: true,
-                      ),
-                      child: PlayerPage(
-                        key: _playerPageKey,
-                        controller: ctrl,
-                        item: _modalAnime!,
-                        initialEpisode: _modalInitialEpisode,
-                        initialVideoPath: _modalOverrideVideoPath,
-                        onBack: _closePlayerModal,
-                        onOpenDetail: () => _openAnimeDetail(_modalAnime!),
-                        onSwitchAnime: (relItem) => _openAnimeDetail(relItem),
-                        onOpenRuleManager: () {
-                          showDialog<void>(
-                            context: context,
-                            builder: (_) => KazumiRuleManagerDialog(
-                              controller: ctrl,
-                              onShowToast: _showToast,
+                    child: _showMeDrawer
+                        ? PersonalConsoleDrawer(
+                            key: const ValueKey('shell_drawer_open'),
+                            controller: ctrl,
+                            onClose: () =>
+                                setState(() => _showMeDrawer = false),
+                            onOpenPlayer: (item, {overrideVideoPath}) =>
+                                _openPlayerModal(
+                              item,
+                              overrideVideoPath: overrideVideoPath,
                             ),
-                          );
-                        },
-                        onShowToast: _showToast,
-                        onMinimizeWindow: _minimizeWindow,
-                        onToggleMaximizeWindow: _toggleMaximizeWindow,
-                        onCloseApp: _closeAppCleanly,
-                        isWindowMaximized: _isWindowMaximized,
+                            onShowToast: _showToast,
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey('shell_drawer_closed'),
+                          ),
+                  ),
+                ),
+
+                // ==================== V4.2 / V4.4.2 独立「动画标题详情页」（纯 GPU 190ms 进 / 140ms 退） ====================
+                Positioned.fill(
+                  child: AnimatedSwitcher(
+                    duration: AppMotion.pageEnter,
+                    reverseDuration: AppMotion.pageExit,
+                    switchInCurve: AppMotion.snappyCurve,
+                    switchOutCurve: AppMotion.exitCurve,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.985, end: 1.0)
+                            .animate(anim),
+                        child: child,
                       ),
                     ),
+                    child: (_activeDetailAnime != null && _modalAnime == null)
+                        ? AnimeDetailPage(
+                            key: ValueKey(
+                              'detail_${_activeDetailAnime!.work.id}',
+                            ),
+                            controller: ctrl,
+                            item: _activeDetailAnime!,
+                            onBack: _closeAnimeDetail,
+                            onStartPlay: (item, {episode}) => _openPlayerModal(
+                              item,
+                              initialEpisode: episode,
+                            ),
+                            onOpenRelatedDetail: (relItem) =>
+                                _openAnimeDetail(relItem),
+                            onShowToast: _showToast,
+                            onMinimizeWindow: _minimizeWindow,
+                            onToggleMaximizeWindow: _toggleMaximizeWindow,
+                            onCloseApp: _closeAppCleanly,
+                            isWindowMaximized: _isWindowMaximized,
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey('shell_detail_closed'),
+                          ),
                   ),
+                ),
+
+                // ==================== FULL-WINDOW PLAYER PAGE (纯 GPU 190ms 进 / 140ms 退) ====================
+                Positioned.fill(
+                  child: AnimatedSwitcher(
+                    duration: AppMotion.pageEnter,
+                    reverseDuration: AppMotion.pageExit,
+                    switchInCurve: AppMotion.snappyCurve,
+                    switchOutCurve: AppMotion.exitCurve,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.985, end: 1.0)
+                            .animate(anim),
+                        child: child,
+                      ),
+                    ),
+                    child: _modalAnime != null
+                        ? Theme(
+                            key: ValueKey('player_${_modalAnime!.work.id}'),
+                            data: RhodesPalette.buildTheme(
+                              ctrl.themeConfig,
+                              isPlayerPage: true,
+                            ),
+                            child: PlayerPage(
+                              key: _playerPageKey,
+                              controller: ctrl,
+                              item: _modalAnime!,
+                              initialEpisode: _modalInitialEpisode,
+                              initialVideoPath: _modalOverrideVideoPath,
+                              onBack: _closePlayerModal,
+                              onOpenDetail: () =>
+                                  _openAnimeDetail(_modalAnime!),
+                              onSwitchAnime: (relItem) =>
+                                  _openAnimeDetail(relItem),
+                              onOpenRuleManager: () {
+                                showDialog<void>(
+                                  context: context,
+                                  builder: (_) => KazumiRuleManagerDialog(
+                                    controller: ctrl,
+                                    onShowToast: _showToast,
+                                  ),
+                                );
+                              },
+                              onShowToast: _showToast,
+                              onMinimizeWindow: _minimizeWindow,
+                              onToggleMaximizeWindow: _toggleMaximizeWindow,
+                              onCloseApp: _closeAppCleanly,
+                              isWindowMaximized: _isWindowMaximized,
+                            ),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey('shell_player_closed'),
+                          ),
+                  ),
+                ),
 
                 // ==================== TOAST NOTIFICATION ====================
                 if (_toastMessage != null)

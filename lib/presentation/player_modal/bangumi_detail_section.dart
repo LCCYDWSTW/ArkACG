@@ -1,6 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/cached_image_provider.dart';
 import '../../core/network/proxy_http_client.dart';
@@ -42,11 +45,15 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   String? _loadError;
   int? _loadedSubjectId;
   int _requestToken = 0;
+  Timer? _deferLoadTimer;
 
   @override
   void initState() {
     super.initState();
-    _loadBundleIfNeeded();
+    // V4.4.2 错峰 160ms 启动详情二次拉取，绝不与 190ms 详情页进场过渡争抢主线程
+    _deferLoadTimer = Timer(AppMotion.deferHeavyLoad, () {
+      if (mounted) unawaited(_loadBundleIfNeeded());
+    });
   }
 
   @override
@@ -54,8 +61,17 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
     super.didUpdateWidget(oldWidget);
     if (widget.item.work.id != oldWidget.item.work.id ||
         widget.item.work.bangumiId != oldWidget.item.work.bangumiId) {
-      _loadBundleIfNeeded();
+      _deferLoadTimer?.cancel();
+      _deferLoadTimer = Timer(AppMotion.deferHeavyLoad, () {
+        if (mounted) unawaited(_loadBundleIfNeeded());
+      });
     }
+  }
+
+  @override
+  void dispose() {
+    _deferLoadTimer?.cancel();
+    super.dispose();
   }
 
   int? _resolveBangumiId() {
@@ -559,6 +575,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                     height: 214,
                     child: ListView.separated(
                       scrollDirection: Axis.horizontal,
+                      scrollCacheExtent: AppMotion.listScrollCacheExtent,
                       itemCount: relations.length,
                       separatorBuilder: (_, _) => const SizedBox(width: 12),
                       itemBuilder: (context, idx) {
@@ -885,6 +902,7 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
                 cacheManager: widget.controller.cacheManager,
                 width: size,
                 height: size,
+                cacheWidth: AppMotion.coverThumbCacheWidth,
                 fit: BoxFit.cover,
                 alignment: const Alignment(0, -0.2),
               )
@@ -919,46 +937,50 @@ class _RelationPosterTileState extends State<_RelationPosterTile> {
   @override
   Widget build(BuildContext context) {
     final p = AppThemePalette.of(context);
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: SizedBox(
-          width: 122,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              AnimatedContainer(
-                duration: const Duration(milliseconds: 180),
-                height: 162,
-                width: 122,
-                transform: Matrix4.translationValues(0, _hovered ? -3.0 : 0, 0),
-                decoration: BoxDecoration(
-                  borderRadius: BorderRadius.circular(11),
-                  border: Border.all(
-                    color: _hovered ? p.accent : p.cardBorder,
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: p.shadowColor,
-                      blurRadius: _hovered ? 14 : 6,
-                      offset: const Offset(0, 4),
-                    ),
-                  ],
-                ),
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      RhodesCachedImage(
-                        url: widget.rel.posterUrl,
-                        cacheManager: widget.cacheManager,
-                        fit: BoxFit.cover,
-                        alignment: const Alignment(0, -0.15),
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: SizedBox(
+            width: 122,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                AnimatedScale(
+                  scale: _hovered ? 1.02 : 1.0,
+                  duration: AppMotion.micro,
+                  curve: AppMotion.snappyCurve,
+                  child: Container(
+                    height: 162,
+                    width: 122,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(
+                        color: _hovered ? p.accent : p.cardBorder,
                       ),
+                      boxShadow: [
+                        BoxShadow(
+                          color: p.shadowColor,
+                          blurRadius: 8,
+                          offset: const Offset(0, 3),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(10),
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          RhodesCachedImage(
+                            url: widget.rel.posterUrl,
+                            cacheManager: widget.cacheManager,
+                            cacheWidth: 260,
+                            fit: BoxFit.cover,
+                            alignment: const Alignment(0, -0.15),
+                          ),
                       Positioned(
                         top: 6,
                         left: 6,
@@ -985,6 +1007,7 @@ class _RelationPosterTileState extends State<_RelationPosterTile> {
                   ),
                 ),
               ),
+              ),
               const SizedBox(height: 6),
               Text(
                 widget.rel.displayTitle,
@@ -1000,6 +1023,7 @@ class _RelationPosterTileState extends State<_RelationPosterTile> {
             ],
           ),
         ),
+      ),
       ),
     );
   }

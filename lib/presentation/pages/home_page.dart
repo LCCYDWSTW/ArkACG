@@ -3,6 +3,7 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/cache/temp_cache_manager.dart';
 import '../../core/network/cached_image_provider.dart';
@@ -506,7 +507,9 @@ class _HeroSectionState extends State<HeroSection> {
                   fit: StackFit.expand,
                   children: [
                     AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 380),
+                      duration: AppMotion.pageEnter,
+                      switchInCurve: AppMotion.snappyCurve,
+                      switchOutCurve: AppMotion.exitCurve,
                       layoutBuilder: (cur, prev) => Stack(
                         fit: StackFit.expand,
                         children: [...prev, ?cur],
@@ -515,6 +518,7 @@ class _HeroSectionState extends State<HeroSection> {
                         key: ValueKey('${work.id}_$posterUrl'),
                         url: posterUrl,
                         cacheManager: widget.cacheManager,
+                        cacheWidth: AppMotion.coverHeroPosterCacheWidth,
                         width: double.infinity,
                         height: double.infinity,
                         fit: BoxFit.cover,
@@ -543,7 +547,8 @@ class _HeroSectionState extends State<HeroSection> {
                     // 悬停播放微动效
                     AnimatedOpacity(
                       opacity: _posterHovered ? 1.0 : 0.0,
-                      duration: const Duration(milliseconds: 200),
+                      duration: AppMotion.micro,
+                      curve: AppMotion.snappyCurve,
                       child: Container(
                         color: Colors.black.withValues(alpha: 0.14),
                         alignment: Alignment.center,
@@ -640,6 +645,7 @@ class _AmbientBlurBackdrop extends StatelessWidget {
       child: RhodesCachedImage(
         url: imageUrl,
         cacheManager: cacheManager,
+        cacheWidth: AppMotion.coverBlurBackdropCacheWidth,
         width: double.infinity,
         height: double.infinity,
         fit: BoxFit.cover,

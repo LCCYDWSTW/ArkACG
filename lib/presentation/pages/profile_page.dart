@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path/path.dart' as p;
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/cached_image_provider.dart';
 import '../../core/services/player_backdrop_picker.dart';
@@ -394,6 +395,8 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                           File(profile.bannerPath),
                           fit: BoxFit.cover,
                           alignment: Alignment(0, alignY),
+                          filterQuality: FilterQuality.medium,
+                          gaplessPlayback: true,
                           width: double.infinity,
                           height: double.infinity,
                         ),
@@ -461,8 +464,8 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                 children: [
                                   AnimatedOpacity(
                                     opacity: hovered ? 1.0 : 0.45,
-                                    duration:
-                                        const Duration(milliseconds: 180),
+                                    duration: AppMotion.micro,
+                                    curve: AppMotion.snappyCurve,
                                     child: _bannerActionPill(
                                       icon: Icons.arrow_back_rounded,
                                       label: '返回首页',
@@ -474,8 +477,8 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                     children: [
                                       AnimatedOpacity(
                                         opacity: hovered ? 1.0 : 0.0,
-                                        duration:
-                                            const Duration(milliseconds: 180),
+                                        duration: AppMotion.micro,
+                                        curve: AppMotion.snappyCurve,
                                         child: IgnorePointer(
                                           ignoring: !hovered,
                                           child: Row(
@@ -579,11 +582,17 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
                                                 ? Image.file(
                                                     File(profile.avatarPath),
                                                     cacheWidth: 192,
+                                                    filterQuality:
+                                                        FilterQuality.medium,
+                                                    gaplessPlayback: true,
                                                     fit: BoxFit.cover,
                                                   )
                                                 : Image.asset(
                                                     'assets/icons/app_icon.png',
                                                     cacheWidth: 192,
+                                                    filterQuality:
+                                                        FilterQuality.medium,
+                                                    gaplessPlayback: true,
                                                     fit: BoxFit.cover,
                                                   ),
                                           ),
@@ -931,6 +940,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
               height: 138,
               child: ListView.separated(
                 scrollDirection: Axis.horizontal,
+                scrollCacheExtent: AppMotion.listScrollCacheExtent,
                 itemCount: recent.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 14),
                 itemBuilder: (_, idx) {
@@ -1610,13 +1620,11 @@ class _BackdropThumbTileState extends State<_BackdropThumbTile> {
               color: _hovered ? p.accent : p.borderSubtle,
               width: _hovered ? 1.5 : 1.0,
             ),
-            boxShadow: [
+            boxShadow: const [
               BoxShadow(
-                color: _hovered
-                    ? const Color(0x221C242B)
-                    : const Color(0x101C242B),
-                blurRadius: _hovered ? 14 : 6,
-                offset: const Offset(0, 4),
+                color: Color(0x141C242B),
+                blurRadius: 8,
+                offset: Offset(0, 3),
               ),
             ],
           ),
@@ -1630,12 +1638,14 @@ class _BackdropThumbTileState extends State<_BackdropThumbTile> {
                         File(widget.path),
                         cacheWidth: 420,
                         filterQuality: FilterQuality.medium,
+                        gaplessPlayback: true,
                         fit: BoxFit.cover,
                       )
                     : Image.asset(
                         widget.path,
                         cacheWidth: 420,
                         filterQuality: FilterQuality.medium,
+                        gaplessPlayback: true,
                         fit: BoxFit.cover,
                       ),
                 if (_hovered)

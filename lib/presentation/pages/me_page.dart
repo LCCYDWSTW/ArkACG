@@ -549,6 +549,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                                     ? a.work.posterUrl
                                                     : a.work.bannerUrl,
                                                 cacheManager: ctrl.cacheManager,
+                                                cacheWidth: 120,
                                               ),
                                             ),
                                           ),

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/cached_image_provider.dart';
 import '../../core/services/bangumi_service.dart';
@@ -406,6 +407,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                     child: RhodesCachedImage(
                       url: posterUrl,
                       cacheManager: widget.controller.cacheManager,
+                      cacheWidth: AppMotion.coverBlurBackdropCacheWidth,
                       fit: BoxFit.cover,
                       alignment: Alignment.center,
                     ),
@@ -504,7 +506,8 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                         widget.controller.cacheManager,
                                     width: posterW,
                                     height: posterH,
-                                    cacheWidth: 640,
+                                    cacheWidth:
+                                        AppMotion.coverHeroPosterCacheWidth,
                                     fit: BoxFit.cover,
                                     alignment: const Alignment(0, -0.15),
                                   )
