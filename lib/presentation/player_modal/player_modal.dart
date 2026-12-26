@@ -116,8 +116,9 @@ class PlayerPageState extends State<PlayerPage> {
   late final ScrollController _sideScrollCtrl;
 
   // ==================== Mode 2: BT TorrServer ====================
-  String _btCategory = 'best'; // 'best' | 'bd' | 'webdl' | 'batch'
+  String _btCategory = 'all'; // 'all' | 'bluray' | 'standard' | 'batch'
   bool _btDetailsExpanded = false; // 原始磁力明细默认折叠
+  bool _userManuallyLockedBtGroup = false; // 用户手动点选字幕组后，切换优先级不覆盖其选择
   List<TorrentSourceCandidate> _btCandidates = const [];
   List<BtSlotProgress> _btSlotStates = const [];
   bool _isBtSearching = false;
@@ -172,6 +173,7 @@ class PlayerPageState extends State<PlayerPage> {
   /// 供顶层键盘监听调用：先收回调色盘/字幕浮层 → 退出纯黑影院模式 → 返回主页
   bool handleEscapeKey() {
     if (_palettePopoverOpen) {
+      Navigator.of(context, rootNavigator: true).maybePop();
       setState(() => _palettePopoverOpen = false);
       return true;
     }
@@ -255,6 +257,7 @@ class PlayerPageState extends State<PlayerPage> {
       _onlineHits = const [];
       _onlineRoads = const [];
       _btCandidates = const [];
+      _userManuallyLockedBtGroup = false;
       _failedBtSubGroups.clear();
       _btFailureCanFallback = false;
       _onlineSearchCtrl.text =
@@ -285,17 +288,23 @@ class PlayerPageState extends State<PlayerPage> {
 
   bool _hasAlternativeBtGroup() {
     if (_btCandidates.isEmpty) return false;
+    final priority = widget.controller.btSourcePriority;
+    final epCount = _computeBtEpisodeCount();
     final categoryPool =
         MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
     final altInCat = MagnetSourceResolver.pickRecommendedGroup(
       categoryPool,
       targetEpisode: _activeEp,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
       excludeSubGroups: _failedBtSubGroups,
     );
     if (altInCat != null) return true;
     final altAll = MagnetSourceResolver.pickRecommendedGroup(
       _btCandidates,
       targetEpisode: _activeEp,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
       excludeSubGroups: _failedBtSubGroups,
     );
     return altAll != null;
@@ -304,16 +313,22 @@ class PlayerPageState extends State<PlayerPage> {
   /// V4.3 超时/元数据失败时一键切换至下一个可用健康字幕组并自动起播
   Future<void> _switchToNextAvailableBtGroup() async {
     if (_isBusy) return;
+    final priority = widget.controller.btSourcePriority;
+    final epCount = _computeBtEpisodeCount();
     final categoryPool =
         MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
     final nextGroup = MagnetSourceResolver.pickRecommendedGroup(
           categoryPool,
           targetEpisode: _activeEp,
+          priority: priority,
+          fallbackEpisodeCount: epCount,
           excludeSubGroups: _failedBtSubGroups,
         ) ??
         MagnetSourceResolver.pickRecommendedGroup(
           _btCandidates,
           targetEpisode: _activeEp,
+          priority: priority,
+          fallbackEpisodeCount: epCount,
           excludeSubGroups: _failedBtSubGroups,
         );
 
@@ -603,6 +618,7 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   void _bindMpvStreams() {
+    if (!widget.controller.mpvService.isNativeReady) return;
     final player = widget.controller.mpvService.player;
     _playingSub = player.stream.playing.listen((v) {
       if (mounted) {
@@ -958,6 +974,7 @@ class PlayerPageState extends State<PlayerPage> {
             : null);
 
     setState(() {
+      _userManuallyLockedBtGroup = true;
       _lockedBtSubGroup = subGroup;
       _lockedBtSubtitleTag = seed?.subtitleTag;
       _lockedBtReleaseType = seed?.releaseType;
@@ -1106,14 +1123,22 @@ class PlayerPageState extends State<PlayerPage> {
 
   void _selectBtCategory(String category) {
     if (_btCategory == category) return;
+    final priority = widget.controller.btSourcePriority;
+    final epCount = _computeBtEpisodeCount();
     final filtered = MagnetSourceResolver.filterByCategory(
       _btCandidates,
       category,
     );
-    final groups = MagnetSourceResolver.summarizeSourceGroups(filtered);
+    final groups = MagnetSourceResolver.summarizeSourceGroups(
+      filtered,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
+    );
     final recommended = MagnetSourceResolver.pickRecommendedGroup(
       filtered,
       targetEpisode: _activeEp,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
     );
     setState(() {
       _btCategory = category;
@@ -1141,6 +1166,36 @@ class PlayerPageState extends State<PlayerPage> {
     _resetSideScroll();
   }
 
+  Future<void> _selectBtPriority(BtSourcePriority priority) async {
+    await widget.controller.setBtSourcePriority(priority);
+    if (!mounted) return;
+    final epCount = _computeBtEpisodeCount();
+    final filtered = MagnetSourceResolver.filterByCategory(
+      _btCandidates,
+      _btCategory,
+    );
+    final activePool = filtered.isNotEmpty ? filtered : _btCandidates;
+    final recommended = MagnetSourceResolver.pickRecommendedGroup(
+      activePool,
+      targetEpisode: _activeEp,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
+    );
+    setState(() {
+      if (!_userManuallyLockedBtGroup &&
+          !_isRealMedia &&
+          recommended != null) {
+        _lockedBtSubGroup = recommended.subGroup;
+        _lockedBtSubtitleTag = recommended.representative.subtitleTag;
+        _lockedBtReleaseType = recommended.representative.releaseType;
+        _lockedBtResolution = recommended.representative.resolution;
+        _pipelineStatus =
+            '已切至「${priority.label}」· 自动推荐 ${recommended.subGroup}';
+      }
+    });
+    _resetSideScroll();
+  }
+
   void _resetSideScroll() {
     if (_sideScrollCtrl.hasClients) {
       _sideScrollCtrl.jumpTo(0);
@@ -1148,10 +1203,10 @@ class PlayerPageState extends State<PlayerPage> {
   }
 
   String _btCategoryLabel(String category) => switch (category) {
-        'bd' => 'BD',
-        'webdl' => 'WEB-DL',
+        'bluray' || 'bd' => '蓝光',
+        'standard' || 'webdl' => '普通',
         'batch' => '合集',
-        _ => '综合最佳',
+        _ => '全部',
       };
 
   void _applyIncrementalBtCandidates(
@@ -1162,15 +1217,23 @@ class PlayerPageState extends State<PlayerPage> {
     bool allFailed = false,
     String? errorDetail,
   }) {
+    final priority = widget.controller.btSourcePriority;
+    final epCount = _computeBtEpisodeCount();
     final categoryPool = MagnetSourceResolver.filterByCategory(
       candidates,
       _btCategory,
     );
     final activePool = categoryPool.isNotEmpty ? categoryPool : candidates;
-    final groups = MagnetSourceResolver.summarizeSourceGroups(activePool);
+    final groups = MagnetSourceResolver.summarizeSourceGroups(
+      activePool,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
+    );
     final recommended = MagnetSourceResolver.pickRecommendedGroup(
       activePool,
       targetEpisode: _activeEp,
+      priority: priority,
+      fallbackEpisodeCount: epCount,
     );
     final curLockedKey = _lockedBtSubGroup?.trim().toLowerCase();
     final lockedValid = curLockedKey != null &&
@@ -1813,197 +1876,224 @@ class PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    // 2. V4.3 主题自适应一屏剧场主布局（罗德岛浅昼 / 影院暗夜 / 昼夜剧场全自动跟随 + 顶栏调色盘浮层）
+    // 2. V4.3.3 主题自适应一屏剧场主布局（精简 52px 顶栏 + 独立标题横栏 + 左16:9视频/右等高片源栏 + 底部选集）
     return Material(
       color: p.canvasBg,
-      child: Stack(
-        fit: StackFit.expand,
+      child: Column(
         children: [
-          Column(
-            children: [
-              _buildTopBar(gpuShort: gpuShort, gpuStatusBadge: gpuStatusBadge),
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final viewportW = constraints.maxWidth;
-                    final viewportH = constraints.maxHeight;
-                    const hMargin = 18.0;
-                    const midGap = 14.0;
-                    const bottomGap = 14.0;
+          _buildTopBar(),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final viewportW = constraints.maxWidth;
+                final viewportH = constraints.maxHeight;
+                const hMargin = 18.0;
+                const midGap = 14.0;
+                const titleBannerH = 50.0;
+                const titleGap = 10.0;
+                const bottomGap = 14.0;
 
-                    final fullStageW = math.max(320.0, viewportW - hMargin * 2);
-                    final isTheaterRow = fullStageW >= 880.0;
+                final fullStageW = math.max(320.0, viewportW - hMargin * 2);
+                final isTheaterRow = fullStageW >= 880.0;
 
-                    if (!isTheaterRow) {
-                      final videoH = fullStageW * 9.0 / 16.0;
-                      return SingleChildScrollView(
-                        padding: const EdgeInsets.fromLTRB(
-                          hMargin,
-                          12,
-                          hMargin,
-                          20,
-                        ),
-                        child: SizedBox(
-                          width: fullStageW,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                if (!isTheaterRow) {
+                  final videoH = fullStageW * 9.0 / 16.0;
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                      hMargin,
+                      10,
+                      hMargin,
+                      20,
+                    ),
+                    child: SizedBox(
+                      width: fullStageW,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          _buildTitleBannerBar(
+                            width: fullStageW,
+                            gpuStatusBadge: gpuStatusBadge,
+                          ),
+                          const SizedBox(height: titleGap),
+                          _buildRoundedVideoCard(
+                            width: fullStageW,
+                            height: videoH,
+                          ),
+                          const SizedBox(height: bottomGap),
+                          _buildRightSourcePanel(
+                            width: fullStageW,
+                            height: 360,
+                          ),
+                          const SizedBox(height: bottomGap),
+                          _buildBottomEpisodesCard(width: fullStageW),
+                        ],
+                      ),
+                    ),
+                  );
+                }
+
+                const reserveEpisodesH = 112.0;
+                final availMiddleH = (viewportH -
+                        24.0 -
+                        titleBannerH -
+                        titleGap -
+                        bottomGap -
+                        reserveEpisodesH)
+                    .clamp(340.0, 780.0);
+                final minSide = fullStageW >= 1360.0 ? 420.0 : 380.0;
+
+                double videoHeight = availMiddleH;
+                double videoWidth = videoHeight * 16.0 / 9.0;
+                double sideWidth = fullStageW - videoWidth - midGap;
+
+                if (sideWidth < minSide) {
+                  sideWidth = minSide;
+                  videoWidth =
+                      math.max(460.0, fullStageW - sideWidth - midGap);
+                  videoHeight = videoWidth * 9.0 / 16.0;
+                  if (videoHeight > availMiddleH) {
+                    videoHeight = availMiddleH;
+                    videoWidth = videoHeight * 16.0 / 9.0;
+                    sideWidth = (fullStageW - videoWidth - midGap)
+                        .clamp(minSide, 540.0);
+                  }
+                } else if (sideWidth > 540.0) {
+                  sideWidth = 540.0;
+                }
+
+                final stageWidth = videoWidth + midGap + sideWidth;
+
+                return SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(
+                    hMargin,
+                    10,
+                    hMargin,
+                    16,
+                  ),
+                  child: Center(
+                    child: SizedBox(
+                      width: stageWidth,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 独立番剧标题横栏（与下方剧场舞台左右边缘像素级对齐）
+                          _buildTitleBannerBar(
+                            width: stageWidth,
+                            gpuStatusBadge: gpuStatusBadge,
+                          ),
+                          const SizedBox(height: titleGap),
+
+                          // 中段主体行：左严格 16:9 视频卡片 + 右侧等高片源面板
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
                               _buildRoundedVideoCard(
-                                width: fullStageW,
-                                height: videoH,
+                                width: videoWidth,
+                                height: videoHeight,
                               ),
-                              const SizedBox(height: bottomGap),
+                              const SizedBox(width: midGap),
                               _buildRightSourcePanel(
-                                width: fullStageW,
-                                height: 360,
+                                width: sideWidth,
+                                height: videoHeight,
                               ),
-                              const SizedBox(height: bottomGap),
-                              _buildBottomEpisodesCard(width: fullStageW),
                             ],
                           ),
-                        ),
-                      );
-                    }
+                          const SizedBox(height: bottomGap),
 
-                    const reserveEpisodesH = 112.0;
-                    final availMiddleH =
-                        (viewportH - 26.0 - bottomGap - reserveEpisodesH)
-                            .clamp(380.0, 840.0);
-                    final minSide = fullStageW >= 1360.0 ? 420.0 : 380.0;
-
-                    double videoHeight = availMiddleH;
-                    double videoWidth = videoHeight * 16.0 / 9.0;
-                    double sideWidth = fullStageW - videoWidth - midGap;
-
-                    if (sideWidth < minSide) {
-                      sideWidth = minSide;
-                      videoWidth =
-                          math.max(460.0, fullStageW - sideWidth - midGap);
-                      videoHeight = videoWidth * 9.0 / 16.0;
-                      if (videoHeight > availMiddleH) {
-                        videoHeight = availMiddleH;
-                        videoWidth = videoHeight * 16.0 / 9.0;
-                        sideWidth = (fullStageW - videoWidth - midGap)
-                            .clamp(minSide, 540.0);
-                      }
-                    } else if (sideWidth > 540.0) {
-                      sideWidth = 540.0;
-                    }
-
-                    final stageWidth = videoWidth + midGap + sideWidth;
-
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(
-                        hMargin,
-                        12,
-                        hMargin,
-                        16,
+                          // 底部紧凑选集卡片（与上方剧场区严丝合缝对齐）
+                          _buildBottomEpisodesCard(width: stageWidth),
+                        ],
                       ),
-                      child: Center(
-                        child: SizedBox(
-                          width: stageWidth,
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              // 中段主体行：左严格 16:9 视频卡片 + 右侧等高片源面板
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  _buildRoundedVideoCard(
-                                    width: videoWidth,
-                                    height: videoHeight,
-                                  ),
-                                  const SizedBox(width: midGap),
-                                  _buildRightSourcePanel(
-                                    width: sideWidth,
-                                    height: videoHeight,
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: bottomGap),
-
-                              // 底部紧凑选集卡片（与上方剧场区严丝合缝对齐）
-                              _buildBottomEpisodesCard(width: stageWidth),
-                            ],
-                          ),
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              ),
-            ],
+                    ),
+                  ),
+                );
+              },
+            ),
           ),
-
-          // 播放页顶栏快捷调色盘浮层
-          if (_palettePopoverOpen) ...[
-            Positioned.fill(
-              child: GestureDetector(
-                behavior: HitTestBehavior.translucent,
-                onTap: () => setState(() => _palettePopoverOpen = false),
-                child: const SizedBox.expand(),
-              ),
-            ),
-            Positioned(
-              top: 56,
-              right: 22,
-              child: ThemePalettePanel(
-                config: widget.controller.themeConfig,
-                onChangeBaseMode: (mode) => unawaited(
-                  widget.controller.updateThemeConfig(baseMode: mode),
-                ),
-                onChangeAccentColor: (color) => unawaited(
-                  widget.controller.updateThemeConfig(accentColor: color),
-                ),
-                onReset: () => unawaited(widget.controller.resetThemeConfig()),
-                onClose: () => setState(() => _palettePopoverOpen = false),
-              ),
-            ),
-          ],
         ],
       ),
     );
   }
 
-  // ==================== 1. 52PX TOP BAR ====================
-
-  Widget _buildTopBar({
-    required String gpuShort,
-    required String gpuStatusBadge,
-  }) {
-    final p = AppThemePalette.of(context);
-    final work = widget.item.work;
-    final hasError = _pipelineError != null;
-    final hasBtSpeed = _liveStats != null && _sourceMode == PlayerSourceMode.bt;
-
-    final String statusPillText;
-    final Color statusBg;
-    final Color statusBorder;
-    final Color statusFg;
-
-    if (hasError) {
-      statusPillText = _pipelineError!;
-      statusBg = const Color(0x24EF4444);
-      statusBorder = const Color(0x5CEF4444);
-      statusFg = p.isDark ? const Color(0xFFFCA5A5) : const Color(0xFFDC2626);
-    } else if (hasBtSpeed) {
-      statusPillText =
-          '${_liveStats!.formattedSpeed} · ${_liveStats!.activePeers}节点 · $gpuStatusBadge';
-      statusBg = p.accentSoft;
-      statusBorder = p.accent.withValues(alpha: 0.36);
-      statusFg = p.accentText;
-    } else if (_isBusy || _isMpvBuffering) {
-      statusPillText =
-          '${_isMpvBuffering ? "缓冲中 · " : ""}$_pipelineStatus';
-      statusBg = RhodesPalette.accentGold.withValues(alpha: 0.16);
-      statusBorder = RhodesPalette.accentGold.withValues(alpha: 0.42);
-      statusFg = p.isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
-    } else {
-      statusPillText = gpuStatusBadge;
-      statusBg = p.accentSoft;
-      statusBorder = p.accent.withValues(alpha: 0.32);
-      statusFg = p.accentText;
+  /// V4.3.3 强制通过 Root Navigator 顶层弹出调色盘（彻底杜绝无界约束/层级遮挡失灵，切换实时联动全站）
+  Future<void> _openThemePaletteDialog() async {
+    if (_palettePopoverOpen) return;
+    setState(() => _palettePopoverOpen = true);
+    try {
+      await showGeneralDialog<void>(
+        context: context,
+        useRootNavigator: true,
+        barrierDismissible: true,
+        barrierLabel: '关闭主题调色盘',
+        barrierColor: Colors.black.withValues(alpha: 0.16),
+        transitionDuration: const Duration(milliseconds: 160),
+        pageBuilder: (dialogCtx, _, _) {
+          return SafeArea(
+            child: Align(
+              alignment: Alignment.topRight,
+              child: Padding(
+                padding: const EdgeInsets.only(top: 56, right: 20),
+                child: Material(
+                  color: Colors.transparent,
+                  child: ListenableBuilder(
+                    listenable: widget.controller,
+                    builder: (ctx, _) {
+                      final cfg = widget.controller.themeConfig;
+                      return Theme(
+                        data: RhodesPalette.buildTheme(
+                          cfg,
+                          isPlayerPage: true,
+                        ),
+                        child: ThemePalettePanel(
+                          key: const Key('player_theme_palette_panel'),
+                          config: cfg,
+                          onChangeBaseMode: (mode) => unawaited(
+                            widget.controller.updateThemeConfig(baseMode: mode),
+                          ),
+                          onChangeAccentColor: (color) => unawaited(
+                            widget.controller
+                                .updateThemeConfig(accentColor: color),
+                          ),
+                          onReset: () =>
+                              unawaited(widget.controller.resetThemeConfig()),
+                          onClose: () =>
+                              Navigator.of(dialogCtx, rootNavigator: true)
+                                  .maybePop(),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+        transitionBuilder: (_, anim, _, child) {
+          final curved = CurvedAnimation(
+            parent: anim,
+            curve: Curves.easeOutCubic,
+          );
+          return FadeTransition(
+            opacity: curved,
+            child: ScaleTransition(
+              scale: Tween<double>(begin: 0.96, end: 1.0).animate(curved),
+              alignment: Alignment.topRight,
+              child: child,
+            ),
+          );
+        },
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _palettePopoverOpen = false);
+      }
     }
+  }
+
+  // ==================== 1. 52PX MINIMALIST TOP BAR ====================
+
+  Widget _buildTopBar() {
+    final p = AppThemePalette.of(context);
 
     return Container(
       height: 52,
@@ -2060,131 +2150,73 @@ class PlayerPageState extends State<PlayerPage> {
                 ),
               ),
             ),
-            const SizedBox(width: 12),
 
-            // 番剧标题
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 300),
-              child: Text(
-                work.title,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 14.5,
-                  fontWeight: FontWeight.w700,
-                  color: p.textPrimary,
-                ),
-              ),
-            ),
-
-            // 当前集数 EP.XX
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
-              decoration: BoxDecoration(
-                color: p.surfaceSubtle,
-                borderRadius: BorderRadius.circular(999),
-                border: Border.all(color: p.borderSubtle),
-              ),
-              child: Text(
-                'EP.${_activeEp.toString().padLeft(2, '0')}',
-                style: RhodesPalette.mono(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: p.textPrimary,
-                ),
-              ),
-            ),
-
-            // 精简实时状态胶囊（显卡硬解 / BT 网速 / 错误）
-            const SizedBox(width: 8),
-            Tooltip(
-              message: statusPillText,
-              child: ConstrainedBox(
-                constraints: const BoxConstraints(maxWidth: 280),
-                child: Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 9,
-                    vertical: 3,
-                  ),
-                  decoration: BoxDecoration(
-                    color: statusBg,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(color: statusBorder),
-                  ),
-                  child: Text(
-                    statusPillText,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: RhodesPalette.mono(
-                      fontSize: 10.5,
-                      fontWeight: FontWeight.w700,
-                      color: statusFg,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-
-            // 中间拖动区
-            const Expanded(
+            // 中间拖动区（严格仅覆盖空白区域，绝不遮挡左右任何可点击按钮）
+            Expanded(
               child: DragToMoveArea(
-                child: SizedBox.expand(),
+                child: const SizedBox.expand(),
               ),
             ),
 
-            // V4.3.1 播放页显性「主题」调色盘胶囊按钮（带当前强调色圆点）
+            // V4.3.3 播放页显性「主题」调色盘胶囊按钮（顶层 Root Dialog 弹出，实时全站联动）
             Tooltip(
               message:
                   '主题与调色盘（当前：${widget.controller.themeConfig.baseMode.label}）',
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  onTap: () => setState(
-                    () => _palettePopoverOpen = !_palettePopoverOpen,
-                  ),
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(999),
-                      color: _palettePopoverOpen ? p.accent : p.surfaceSubtle,
-                      border: Border.all(
-                        color: _palettePopoverOpen ? p.accent : p.borderSubtle,
+                child: Material(
+                  color: Colors.transparent,
+                  child: InkWell(
+                    key: const Key('player_theme_button'),
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: _openThemePaletteDialog,
+                    child: AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 5.5,
                       ),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 7.5,
-                          height: 7.5,
-                          decoration: BoxDecoration(
-                            color: _palettePopoverOpen ? p.onAccent : p.accent,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 5),
-                        Icon(
-                          Icons.palette_outlined,
-                          size: 14,
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(999),
+                        color: _palettePopoverOpen ? p.accent : p.surfaceSubtle,
+                        border: Border.all(
                           color:
-                              _palettePopoverOpen ? p.onAccent : p.accentText,
+                              _palettePopoverOpen ? p.accent : p.borderSubtle,
                         ),
-                        const SizedBox(width: 4),
-                        Text(
-                          '主题',
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            fontWeight: FontWeight.w600,
-                            color:
-                                _palettePopoverOpen ? p.onAccent : p.textPrimary,
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Container(
+                            width: 7.5,
+                            height: 7.5,
+                            decoration: BoxDecoration(
+                              color:
+                                  _palettePopoverOpen ? p.onAccent : p.accent,
+                              shape: BoxShape.circle,
+                            ),
                           ),
-                        ),
-                      ],
+                          const SizedBox(width: 5),
+                          Icon(
+                            Icons.palette_outlined,
+                            size: 14,
+                            color: _palettePopoverOpen
+                                ? p.onAccent
+                                : p.accentText,
+                          ),
+                          const SizedBox(width: 4),
+                          Text(
+                            '主题',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: _palettePopoverOpen
+                                  ? p.onAccent
+                                  : p.textPrimary,
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
                 ),
@@ -2201,7 +2233,7 @@ class PlayerPageState extends State<PlayerPage> {
                   child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 11,
-                      vertical: 5,
+                      vertical: 5.5,
                     ),
                     decoration: BoxDecoration(
                       color: p.surfaceSubtle,
@@ -2259,6 +2291,266 @@ class PlayerPageState extends State<PlayerPage> {
                 onTap: widget.onCloseApp,
               ),
             ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  // ==================== 1.5. V4.3.3 INDEPENDENT TITLE BANNER BAR ====================
+
+  Widget _buildTitleBannerBar({
+    required double width,
+    required String gpuStatusBadge,
+  }) {
+    final p = AppThemePalette.of(context);
+    final work = widget.item.work;
+    final colStatus = widget.controller.getCollectionStatus(work.id);
+    final hasError = _pipelineError != null;
+    final hasBtSpeed = _liveStats != null && _sourceMode == PlayerSourceMode.bt;
+
+    final String statusPillText;
+    final Color statusBg;
+    final Color statusBorder;
+    final Color statusFg;
+
+    if (hasError) {
+      statusPillText = _pipelineError!;
+      statusBg = const Color(0x24EF4444);
+      statusBorder = const Color(0x5CEF4444);
+      statusFg = p.isDark ? const Color(0xFFFCA5A5) : const Color(0xFFDC2626);
+    } else if (hasBtSpeed) {
+      statusPillText =
+          '${_liveStats!.formattedSpeed} · ${_liveStats!.activePeers}节点 · $gpuStatusBadge';
+      statusBg = p.accentSoft;
+      statusBorder = p.accent.withValues(alpha: 0.36);
+      statusFg = p.accentText;
+    } else if (_isBusy || _isMpvBuffering) {
+      statusPillText = '${_isMpvBuffering ? "缓冲中 · " : ""}$_pipelineStatus';
+      statusBg = RhodesPalette.accentGold.withValues(alpha: 0.16);
+      statusBorder = RhodesPalette.accentGold.withValues(alpha: 0.42);
+      statusFg = p.isDark ? const Color(0xFFFCD34D) : const Color(0xFFB45309);
+    } else {
+      statusPillText = gpuStatusBadge;
+      statusBg = p.accentSoft;
+      statusBorder = p.accent.withValues(alpha: 0.32);
+      statusFg = p.accentText;
+    }
+
+    final validScore = work.score.trim().isNotEmpty &&
+        work.score.trim() != '0' &&
+        work.score.trim() != '0.0' &&
+        work.score.trim() != '暂无';
+
+    return SizedBox(
+      key: const Key('player_title_banner'),
+      width: width,
+      height: 50,
+      child: _PlayerSurfaceCard(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+        backgroundColor: p.surface,
+        borderColor: p.borderSubtle,
+        radius: 14,
+        child: Row(
+          children: [
+            // 左侧：大号粗体中文主标题 + 高亮 EP.XX 胶囊 + 评分/年份元信息
+            Expanded(
+              child: Row(
+                children: [
+                  Flexible(
+                    child: Text(
+                      work.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                        letterSpacing: -0.2,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.accentSoft,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: p.accent.withValues(alpha: 0.42),
+                      ),
+                    ),
+                    child: Text(
+                      'EP.${_activeEp.toString().padLeft(2, '0')}',
+                      style: RhodesPalette.mono(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w800,
+                        color: p.accentText,
+                      ),
+                    ),
+                  ),
+                  if (validScore) ...[
+                    const SizedBox(width: 10),
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.star_rounded,
+                          size: 14.5,
+                          color: RhodesPalette.accentGold,
+                        ),
+                        const SizedBox(width: 2),
+                        Text(
+                          work.score.trim(),
+                          style: RhodesPalette.mono(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: p.isDark
+                                ? const Color(0xFFFCD34D)
+                                : const Color(0xFFB45309),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                  if (work.year > 1950) ...[
+                    const SizedBox(width: 8),
+                    Text(
+                      '${work.year}年',
+                      style: RhodesPalette.mono(
+                        fontSize: 11.5,
+                        color: p.textMuted,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+
+            // 右侧：快捷收藏/追番状态菜单 + 硬件解码/BT 速率状态胶囊
+            PopupMenuButton<String>(
+              tooltip: '切换收藏 / 追番状态',
+              color: p.surfaceElevated,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              onSelected: (val) async {
+                if (val == 'remove') {
+                  await widget.controller
+                      .setCollectionStatus(widget.item, null);
+                  widget.onShowToast('已移出追番收藏');
+                } else {
+                  final next = CollectionStatus.fromKey(val);
+                  await widget.controller
+                      .setCollectionStatus(widget.item, next);
+                  widget.onShowToast('已标记为「${next.label}」');
+                }
+              },
+              itemBuilder: (_) => [
+                PopupMenuItem(
+                  value: CollectionStatus.watching.key,
+                  child: Text(
+                    '在看（追番中）',
+                    style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: CollectionStatus.wish.key,
+                  child: Text(
+                    '想看（稍后看）',
+                    style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+                  ),
+                ),
+                PopupMenuItem(
+                  value: CollectionStatus.watched.key,
+                  child: Text(
+                    '看过（已完结）',
+                    style: TextStyle(fontSize: 12.5, color: p.textPrimary),
+                  ),
+                ),
+                if (colStatus != null)
+                  const PopupMenuItem(
+                    value: 'remove',
+                    child: Text(
+                      '取消收藏',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: Color(0xFFEF4444),
+                      ),
+                    ),
+                  ),
+              ],
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: colStatus != null ? p.accentSoft : p.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: colStatus != null
+                        ? p.accent.withValues(alpha: 0.48)
+                        : p.borderSubtle,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      colStatus != null
+                          ? Icons.bookmark_rounded
+                          : Icons.bookmark_add_outlined,
+                      size: 14,
+                      color: colStatus != null ? p.accentText : p.textSecondary,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      colStatus != null ? '已收藏 · ${colStatus.label}' : '收藏 / 追番',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                        color:
+                            colStatus != null ? p.accentText : p.textSecondary,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+
+            Tooltip(
+              message: statusPillText,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 270),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4.5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: statusBg,
+                    borderRadius: BorderRadius.circular(999),
+                    border: Border.all(color: statusBorder),
+                  ),
+                  child: Text(
+                    statusPillText,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: RhodesPalette.mono(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w700,
+                      color: statusFg,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           ],
         ),
       ),
@@ -3705,9 +3997,9 @@ class PlayerPageState extends State<PlayerPage> {
                 spacing: 6,
                 runSpacing: 6,
                 children: const [
-                  ('best', '综合最佳'),
-                  ('bd', 'BD'),
-                  ('webdl', 'WEB-DL'),
+                  ('all', '全部'),
+                  ('bluray', '蓝光'),
+                  ('standard', '普通'),
                   ('batch', '合集'),
                 ].map((tab) {
                   return _SmallPill(
@@ -4084,10 +4376,14 @@ class PlayerPageState extends State<PlayerPage> {
   Widget _buildBtRightTab() {
     final p = AppThemePalette.of(context);
     final epCount = _computeBtEpisodeCount();
+    final activePriority = widget.controller.btSourcePriority;
     final categoryFiltered =
         MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
-    final sourceGroups =
-        MagnetSourceResolver.summarizeSourceGroups(categoryFiltered);
+    final sourceGroups = MagnetSourceResolver.summarizeSourceGroups(
+      categoryFiltered,
+      priority: activePriority,
+      fallbackEpisodeCount: epCount,
+    );
     final lockedKey = _lockedBtSubGroup?.trim().toLowerCase();
     final lockedSummary = lockedKey == null
         ? null
@@ -4290,11 +4586,11 @@ class PlayerPageState extends State<PlayerPage> {
             ),
           )
         else ...[
-          // 字幕组路线列表（顶级白名单置顶，空壳/0种低健康度自动沉底标灰）
+          // V4.3.3 可交互持久化优先级选择栏（蓝光优先 | 普通优先 | 综合均衡 | 做种极速）
           Row(
             children: [
               Text(
-                '字幕组路线（顶级白名单优先）',
+                '路线优先级',
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w700,
@@ -4311,20 +4607,110 @@ class PlayerPageState extends State<PlayerPage> {
               ),
             ],
           ),
+          const SizedBox(height: 7),
+          Wrap(
+            spacing: 5,
+            runSpacing: 5,
+            children: BtSourcePriority.values.map((mode) {
+              final selected = activePriority == mode;
+              return MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => unawaited(_selectBtPriority(mode)),
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 150),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 9,
+                      vertical: 4.5,
+                    ),
+                    decoration: BoxDecoration(
+                      color: selected ? p.accent : p.surfaceSubtle,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                        color: selected ? p.accent : p.borderSubtle,
+                      ),
+                    ),
+                    child: Text(
+                      mode.label,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.w600,
+                        color: selected ? p.onAccent : p.textSecondary,
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
           const SizedBox(height: 10),
 
           if (sourceGroups.isEmpty)
             Container(
               width: double.infinity,
-              padding: const EdgeInsets.all(14),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
               decoration: BoxDecoration(
                 color: p.surfaceElevated,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: p.borderSubtle),
               ),
-              child: Text(
-                '当前版本筛选下暂无片源，请切回「综合最佳」。',
-                style: TextStyle(fontSize: 12, color: p.textMuted),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    _btCategory == 'bluray'
+                        ? '该番暂未发布蓝光资源'
+                        : '当前分类下暂无匹配片源',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    alignment: WrapAlignment.center,
+                    children: [
+                      ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: p.accent,
+                          foregroundColor: p.onAccent,
+                          elevation: 0,
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 7,
+                          ),
+                          shape: const StadiumBorder(),
+                        ),
+                        onPressed: () => _selectBtCategory('all'),
+                        child: const Text(
+                          '切回「全部」',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                      if (_btCategory == 'bluray')
+                        OutlinedButton(
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: p.textPrimary,
+                            side: BorderSide(color: p.borderSubtle),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 7,
+                            ),
+                            shape: const StadiumBorder(),
+                          ),
+                          onPressed: () => _selectBtCategory('standard'),
+                          child: const Text(
+                            '查看「普通」源',
+                            style: TextStyle(fontSize: 11.5),
+                          ),
+                        ),
+                    ],
+                  ),
+                ],
               ),
             )
           else
@@ -4335,202 +4721,223 @@ class PlayerPageState extends State<PlayerPage> {
                 final rep = isSelected && activeRouteCandidate != null
                     ? activeRouteCandidate
                     : g.representative;
-                final grade = rep.qualityGrade;
+                final clarity =
+                    rep.clarityBadge(fallbackEpisodeCount: epCount);
+                final isHighBitrate =
+                    rep.isHighBitratePack(fallbackEpisodeCount: epCount);
                 final seed = rep.seederStatus;
                 final isGoodSpeed = seed.level == 'fast' || seed.level == 'ok';
                 final isLowHealth = g.isLowHealth || rep.isLowHealth;
                 final hasFailedEp = _failedBtSubGroups.contains(groupKey);
                 final hasTag = g.sampleSubtitleTag.isNotEmpty &&
                     g.sampleSubtitleTag != '外挂/未知';
+                final hoverTip =
+                    '${rep.title}\n编码：${rep.codec} · ${rep.resolution} · 来源：${rep.mergedSourcesLabel}\n体积与估算码率：${rep.formatSizeAndBitrate(fallbackEpisodeCount: epCount)}';
 
                 return Padding(
                   padding: const EdgeInsets.only(bottom: 9),
-                  child: Opacity(
-                    opacity: (isLowHealth || hasFailedEp) && !isSelected
-                        ? 0.56
-                        : 1.0,
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: () => _selectFixedBtGroup(g.subGroup),
-                        child: AnimatedContainer(
-                          duration: const Duration(milliseconds: 150),
-                          decoration: BoxDecoration(
-                            color: isSelected
-                                ? p.accentSoft
-                                : p.surfaceElevated,
-                            borderRadius: BorderRadius.circular(12),
-                            border: Border.all(
-                              color: isSelected ? p.accent : p.borderSubtle,
-                              width: isSelected ? 1.5 : 1.0,
+                  child: Tooltip(
+                    message: hoverTip,
+                    waitDuration: const Duration(milliseconds: 350),
+                    child: Opacity(
+                      opacity: (isLowHealth || hasFailedEp) && !isSelected
+                          ? 0.56
+                          : 1.0,
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        child: GestureDetector(
+                          onTap: () => _selectFixedBtGroup(g.subGroup),
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 150),
+                            decoration: BoxDecoration(
+                              color: isSelected
+                                  ? p.accentSoft
+                                  : p.surfaceElevated,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(
+                                color: isSelected ? p.accent : p.borderSubtle,
+                                width: isSelected ? 1.5 : 1.0,
+                              ),
                             ),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: BorderRadius.circular(11),
-                            child: IntrinsicHeight(
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  // 选中项左侧强调色竖条高亮
-                                  AnimatedContainer(
-                                    duration: const Duration(milliseconds: 150),
-                                    width: isSelected ? 4 : 0,
-                                    color: p.accent,
-                                  ),
-                                  Expanded(
-                                    child: Padding(
-                                      padding: const EdgeInsets.fromLTRB(
-                                        12,
-                                        10,
-                                        12,
-                                        10,
-                                      ),
-                                      child: Column(
-                                        crossAxisAlignment:
-                                            CrossAxisAlignment.start,
-                                        children: [
-                                          // 第一行：14px 粗体字幕组名 + 选中勾选
-                                          Row(
-                                            children: [
-                                              if (g.isPriorityFansub)
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                    right: 5,
+                            child: ClipRRect(
+                              borderRadius: BorderRadius.circular(11),
+                              child: IntrinsicHeight(
+                                child: Row(
+                                  crossAxisAlignment:
+                                      CrossAxisAlignment.stretch,
+                                  children: [
+                                    // 选中项左侧强调色竖条高亮
+                                    AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 150),
+                                      width: isSelected ? 4 : 0,
+                                      color: p.accent,
+                                    ),
+                                    Expanded(
+                                      child: Padding(
+                                        padding: const EdgeInsets.fromLTRB(
+                                          12,
+                                          10,
+                                          12,
+                                          10,
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            // 第一行：14px 粗体字幕组名 + 字幕标签 + 选中勾选
+                                            Row(
+                                              children: [
+                                                if (g.isPriorityFansub)
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                      right: 5,
+                                                    ),
+                                                    child: Icon(
+                                                      Icons.star_rounded,
+                                                      size: 16,
+                                                      color: isSelected
+                                                          ? p.accentText
+                                                          : RhodesPalette
+                                                              .accentGold,
+                                                    ),
                                                   ),
-                                                  child: Icon(
-                                                    Icons.star_rounded,
-                                                    size: 16,
-                                                    color: isSelected
-                                                        ? p.accentText
-                                                        : RhodesPalette
-                                                            .accentGold,
+                                                Expanded(
+                                                  child: Text(
+                                                    g.subGroup,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: TextStyle(
+                                                      fontSize: 14,
+                                                      fontWeight:
+                                                          FontWeight.w700,
+                                                      color: isSelected
+                                                          ? p.accentText
+                                                          : p.textPrimary,
+                                                    ),
                                                   ),
                                                 ),
-                                              Expanded(
-                                                child: Text(
-                                                  g.subGroup,
-                                                  maxLines: 1,
-                                                  overflow:
-                                                      TextOverflow.ellipsis,
-                                                  style: TextStyle(
-                                                    fontSize: 14,
-                                                    fontWeight: FontWeight.w700,
-                                                    color: isSelected
-                                                        ? p.accentText
-                                                        : p.textPrimary,
+                                                if (hasTag) ...[
+                                                  const SizedBox(width: 6),
+                                                  _TagChip(
+                                                    g.sampleSubtitleTag,
+                                                    highlight: rep.isSimplified,
                                                   ),
-                                                ),
-                                              ),
-                                              if (hasTag) ...[
-                                                const SizedBox(width: 6),
-                                                _TagChip(
-                                                  g.sampleSubtitleTag,
-                                                  highlight: rep.isSimplified,
-                                                ),
+                                                ],
+                                                if (isSelected) ...[
+                                                  const SizedBox(width: 6),
+                                                  Icon(
+                                                    Icons.check_circle_rounded,
+                                                    size: 17,
+                                                    color: p.accentText,
+                                                  ),
+                                                ],
                                               ],
-                                              if (isSelected) ...[
-                                                const SizedBox(width: 6),
-                                                Icon(
-                                                  Icons.check_circle_rounded,
-                                                  size: 17,
-                                                  color: p.accentText,
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                          const SizedBox(height: 7),
+                                            ),
+                                            const SizedBox(height: 7),
 
-                                          // 第二行：清晰彩色画质 / 做种 / 体积码率徽章横向排布
-                                          Wrap(
-                                            spacing: 6,
-                                            runSpacing: 5,
-                                            crossAxisAlignment:
-                                                WrapCrossAlignment.center,
-                                            children: [
-                                              _MiniStatusBadge(
-                                                label: grade.label,
-                                                bg: grade.tier == 'S'
-                                                    ? const Color(0x2AF59E0B)
-                                                    : (grade.tier == 'A'
-                                                        ? p.accentSoft
-                                                        : p.surfaceSubtle),
-                                                fg: grade.tier == 'S'
-                                                    ? (p.isDark
+                                            // 第二行：V4.3.3 直观清晰度（蓝光琥珀金/普通青绿）+ 高码大包 + 单集/均集体积 + 活跃度
+                                            Wrap(
+                                              spacing: 6,
+                                              runSpacing: 5,
+                                              crossAxisAlignment:
+                                                  WrapCrossAlignment.center,
+                                              children: [
+                                                _MiniStatusBadge(
+                                                  label: clarity.label,
+                                                  bg: clarity.isBluray
+                                                      ? const Color(0x2CF59E0B)
+                                                      : (clarity.isEconomy
+                                                          ? p.surfaceSubtle
+                                                          : p.accentSoft),
+                                                  fg: clarity.isBluray
+                                                      ? (p.isDark
+                                                          ? const Color(
+                                                              0xFFFBBF24)
+                                                          : const Color(
+                                                              0xFFB45309))
+                                                      : (clarity.isEconomy
+                                                          ? p.textMuted
+                                                          : p.accentText),
+                                                ),
+                                                if (isHighBitrate)
+                                                  _MiniStatusBadge(
+                                                    label: '高码大包',
+                                                    bg: const Color(0x2CEF4444),
+                                                    fg: p.isDark
                                                         ? const Color(
-                                                            0xFFFBBF24)
+                                                            0xFFFCA5A5)
                                                         : const Color(
-                                                            0xFFB45309))
-                                                    : (grade.tier == 'A'
-                                                        ? p.accentText
-                                                        : p.textSecondary),
-                                              ),
-                                              _MiniStatusBadge(
-                                                label: seed.label,
-                                                bg: isGoodSpeed
-                                                    ? const Color(0x2610B981)
-                                                    : p.surfaceSubtle,
-                                                fg: isGoodSpeed
-                                                    ? (p.isDark
+                                                            0xFFDC2626),
+                                                  ),
+                                                _MiniStatusBadge(
+                                                  label: rep
+                                                      .formatCompactVolume(
+                                                    fallbackEpisodeCount:
+                                                        epCount,
+                                                  ),
+                                                  bg: p.surfaceSubtle,
+                                                  fg: rep.hasKnownSize
+                                                      ? p.textSecondary
+                                                      : p.textMuted,
+                                                ),
+                                                if (rep.seeders != null)
+                                                  _MiniStatusBadge(
+                                                    label: seed.label,
+                                                    bg: isGoodSpeed
                                                         ? const Color(
-                                                            0xFF34D399)
+                                                            0x2610B981)
+                                                        : p.surfaceSubtle,
+                                                    fg: isGoodSpeed
+                                                        ? (p.isDark
+                                                            ? const Color(
+                                                                0xFF34D399)
+                                                            : const Color(
+                                                                0xFF059669))
+                                                        : p.textMuted,
+                                                  ),
+                                                if (rep.hasDirectTorrentUrl)
+                                                  _MiniStatusBadge(
+                                                    label: '种子直链',
+                                                    bg: const Color(0x2238BDF8),
+                                                    fg: p.isDark
+                                                        ? const Color(
+                                                            0xFF7DD3FC)
                                                         : const Color(
-                                                            0xFF059669))
-                                                    : p.textMuted,
-                                              ),
-                                              _MiniStatusBadge(
-                                                label: rep.hasKnownSize
-                                                    ? rep.formatSizeAndBitrate(
-                                                        fallbackEpisodeCount:
-                                                            epCount,
-                                                      )
-                                                    : '体积未知',
-                                                bg: p.surfaceSubtle,
-                                                fg: rep.hasKnownSize
-                                                    ? p.textSecondary
-                                                    : p.textMuted,
-                                              ),
-                                              if (g.hasBatchPack)
-                                                _MiniStatusBadge(
-                                                  label: '含合集',
-                                                  bg: p.accentSoft,
-                                                  fg: p.accentText,
-                                                ),
-                                              if (rep.hasDirectTorrentUrl)
-                                                _MiniStatusBadge(
-                                                  label: '种子直链',
-                                                  bg: const Color(0x2238BDF8),
-                                                  fg: p.isDark
-                                                      ? const Color(0xFF7DD3FC)
-                                                      : const Color(0xFF0284C7),
-                                                ),
-                                              if (hasFailedEp)
-                                                _MiniStatusBadge(
-                                                  label: '本集超时',
-                                                  bg: const Color(0x22EF4444),
-                                                  fg: p.isDark
-                                                      ? const Color(0xFFFCA5A5)
-                                                      : const Color(0xFFDC2626),
-                                                )
-                                              else if (g.isConfirmedDead)
-                                                _MiniStatusBadge(
-                                                  label: '0 做种 · 死种',
-                                                  bg: p.surfaceSubtle,
-                                                  fg: p.textMuted,
-                                                )
-                                              else if (isLowHealth)
-                                                _MiniStatusBadge(
-                                                  label: '待验证',
-                                                  bg: p.surfaceSubtle,
-                                                  fg: p.textMuted,
-                                                ),
-                                            ],
-                                          ),
-                                        ],
+                                                            0xFF0284C7),
+                                                  ),
+                                                if (hasFailedEp)
+                                                  _MiniStatusBadge(
+                                                    label: '本集超时',
+                                                    bg: const Color(0x22EF4444),
+                                                    fg: p.isDark
+                                                        ? const Color(
+                                                            0xFFFCA5A5)
+                                                        : const Color(
+                                                            0xFFDC2626),
+                                                  )
+                                                else if (g.isConfirmedDead)
+                                                  _MiniStatusBadge(
+                                                    label: '0 做种 · 死种',
+                                                    bg: p.surfaceSubtle,
+                                                    fg: p.textMuted,
+                                                  )
+                                                else if (!g.isVerifiedActive)
+                                                  _MiniStatusBadge(
+                                                    label: '待验证',
+                                                    bg: p.surfaceSubtle,
+                                                    fg: p.textMuted,
+                                                  ),
+                                              ],
+                                            ),
+                                          ],
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ],
+                                  ],
+                                ),
                               ),
                             ),
                           ),
@@ -5026,8 +5433,11 @@ class PlayerPageState extends State<PlayerPage> {
   }) {
     final categoryFiltered =
         MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
-    final sourceGroups =
-        MagnetSourceResolver.summarizeSourceGroups(categoryFiltered);
+    final sourceGroups = MagnetSourceResolver.summarizeSourceGroups(
+      categoryFiltered,
+      priority: widget.controller.btSourcePriority,
+      fallbackEpisodeCount: _computeBtEpisodeCount(),
+    );
     final lockedKey = _lockedBtSubGroup?.trim().toLowerCase();
     final lockedSummary = lockedKey == null
         ? null
@@ -5190,12 +5600,14 @@ class _PlayerSurfaceCard extends StatelessWidget {
     this.padding = const EdgeInsets.all(16),
     this.backgroundColor,
     this.borderColor,
+    this.radius = 16,
   });
 
   final Widget child;
   final EdgeInsetsGeometry padding;
   final Color? backgroundColor;
   final Color? borderColor;
+  final double radius;
 
   @override
   Widget build(BuildContext context) {
@@ -5204,7 +5616,7 @@ class _PlayerSurfaceCard extends StatelessWidget {
       padding: padding,
       decoration: BoxDecoration(
         color: backgroundColor ?? p.surface,
-        borderRadius: BorderRadius.circular(16),
+        borderRadius: BorderRadius.circular(radius),
         border: Border.all(
           color: borderColor ?? p.borderSubtle,
           width: 1,

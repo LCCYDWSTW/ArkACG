@@ -24,7 +24,9 @@ import 'package:anime_client/domain/slots/provider_slots.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
 import 'package:anime_client/presentation/player_modal/player_hud_controller.dart';
+import 'package:anime_client/presentation/player_modal/player_modal.dart';
 import 'package:anime_client/presentation/player_modal/player_shortcut_guard.dart';
+import 'package:anime_client/presentation/widgets/theme_palette_panel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -3331,6 +3333,320 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(parsed.total, 1);
       expect(parsed.items.length, 1);
       expect(parsed.items.first.titleCn, '命运石之门');
+    });
+  });
+
+  group('V4.3.3 Player Palette Dialog, Title Banner & BT Bluray/Standard Priority', () {
+    test('classifies Bluray vs Standard cleanly and labels High-Bitrate (>=700MB) & Economy (<180MB)', () {
+      final bd4k = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] Frieren [BDRip 2160p HEVC-10bit][简日双语]',
+        link: 'magnet:?xt=urn:btih:1000000000000000000000000000000000000001',
+        torrentUrl: 'https://mikanime.tv/Download/bd4k.torrent',
+        sizeBytes: 1200 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 15,
+      );
+      final bd1080 = MagnetSourceResolver.analyzeCandidate(
+        title: '[7³ACG] 链锯人 - 01 [BDRip 1080p Ma10p][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:1000000000000000000000000000000000000002',
+        torrentUrl: 'https://mikanime.tv/Download/bd1080.torrent',
+        sizeBytes: 820 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 11,
+      );
+      final webNormal = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 链锯人 - 01 [WebRip 1080p][简日双语]',
+        link: 'magnet:?xt=urn:btih:1000000000000000000000000000000000000003',
+        torrentUrl: 'https://mikanime.tv/Download/web.torrent',
+        sizeBytes: 307 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 22,
+      );
+      final webEconomy = MagnetSourceResolver.analyzeCandidate(
+        title: '[ANi] 链锯人 - 01 [1080P][Baha][WEB-DL][CHT][MP4]',
+        link: 'magnet:?xt=urn:btih:1000000000000000000000000000000000000004',
+        torrentUrl: 'https://mikanime.tv/Download/econ.torrent',
+        sizeBytes: 102 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 18,
+      );
+      final batchPack = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 链锯人 [01-12 合集][WebRip 1080p HEVC-10bit][简繁内封]',
+        link: 'magnet:?xt=urn:btih:1000000000000000000000000000000000000005',
+        torrentUrl: 'https://mikanime.tv/Download/batch.torrent',
+        sizeBytes: 12 * 402 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 9,
+      );
+
+      expect(bd4k.isBlurayClass, isTrue);
+      expect(bd4k.clarityBadge().label, '蓝光 · 4K');
+      expect(bd4k.isHighBitratePack(), isTrue);
+
+      expect(bd1080.isBlurayClass, isTrue);
+      expect(bd1080.clarityBadge().label, '蓝光 · 1080p 10bit');
+      expect(bd1080.isHighBitratePack(), isTrue);
+      expect(bd1080.formatCompactVolume(), '单集 820 MB');
+
+      expect(webNormal.isStandardClass, isTrue);
+      expect(webNormal.isBlurayClass, isFalse);
+      expect(webNormal.clarityBadge().label, '普通 · 1080p');
+      expect(webNormal.isHighBitratePack(), isFalse);
+      expect(webNormal.isEconomyBitrate(), isFalse);
+      expect(webNormal.formatCompactVolume(), '单集 307 MB');
+
+      expect(webEconomy.isStandardClass, isTrue);
+      expect(webEconomy.isEconomyBitrate(), isTrue);
+      expect(webEconomy.clarityBadge().label, '普通 · 1080p 省流');
+
+      expect(batchPack.isBatchPack, isTrue);
+      expect(batchPack.formatCompactVolume(), '合集 · 均 402 MB/集');
+
+      final all = [bd4k, bd1080, webNormal, webEconomy, batchPack];
+      expect(
+        MagnetSourceResolver.filterByCategory(all, 'bluray').map((e) => e.subGroup),
+        ['VCB-Studio', '7³ACG'],
+      );
+      expect(
+        MagnetSourceResolver.filterByCategory(all, 'standard').map((e) => e.subGroup),
+        ['喵萌奶茶屋', 'ANi', 'LoliHouse'],
+      );
+      expect(
+        MagnetSourceResolver.filterByCategory(all, 'batch').map((e) => e.subGroup),
+        ['LoliHouse'],
+      );
+    });
+
+    test('orders groups accurately by BlurayFirst (with Standard fallback), StandardFirst, FastestSeeders & strictly Verified > Unverified', () {
+      // 未验证（待验证）的白名单蓝光源：无做种、无体积、无种子直链
+      final unverifiedBd = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 测试番 - 01 [BDRip 1080p Ma10p][简中]',
+        link: 'magnet:?xt=urn:btih:2000000000000000000000000000000000000001',
+        sizeBytes: 0,
+        sourceSlotName: 'DMHY',
+      );
+      // 已验证活跃蓝光源：11 做种 + 920 MB + 种子直链（高码大包）
+      final verifiedBd = MagnetSourceResolver.analyzeCandidate(
+        title: '[7³ACG] 测试番 - 01 [BDRip 1080p HEVC-10bit][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:2000000000000000000000000000000000000002',
+        torrentUrl: 'https://mikanime.tv/Download/73bd.torrent',
+        sizeBytes: 920 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 11,
+      );
+      // 已验证活跃普通源：喵萌奶茶屋 38 做种 + 310 MB
+      final verifiedStdNeko = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 测试番 - 01 [WebRip 1080p][简日双语]',
+        link: 'magnet:?xt=urn:btih:2000000000000000000000000000000000000003',
+        torrentUrl: 'https://mikanime.tv/Download/neko.torrent',
+        sizeBytes: 310 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 38,
+      );
+      // 已验证活跃高做种普通源：ANi 95 做种 + 240 MB
+      final fastAni = MagnetSourceResolver.analyzeCandidate(
+        title: '[ANi] 测试番 - 01 [1080P][WEB-DL][CHT]',
+        link: 'magnet:?xt=urn:btih:2000000000000000000000000000000000000004',
+        torrentUrl: 'https://mikanime.tv/Download/ani.torrent',
+        sizeBytes: 240 * 1024 * 1024,
+        sourceSlotName: 'Nyaa',
+        seeders: 95,
+      );
+
+      final mix = [unverifiedBd, verifiedBd, verifiedStdNeko, fastAni];
+
+      // 1. 蓝光优先：蓝光置顶，且同为蓝光时已验证(7³ACG) 严格压过待验证(VCB-Studio)
+      final bdOrder = MagnetSourceResolver.summarizeSourceGroups(
+        mix,
+        priority: BtSourcePriority.blurayFirst,
+      );
+      expect(bdOrder[0].subGroup, '7³ACG');
+      expect(bdOrder[1].subGroup, 'VCB-Studio');
+      expect(bdOrder[2].subGroup, '喵萌奶茶屋');
+
+      // 2. 无蓝光新番在「蓝光优先」模式下自动回落锁定最优普通源（绝不空白）
+      final onlyStandard = [verifiedStdNeko, fastAni];
+      final fallbackPick = MagnetSourceResolver.pickRecommendedGroup(
+        onlyStandard,
+        targetEpisode: 1,
+        priority: BtSourcePriority.blurayFirst,
+      );
+      expect(fallbackPick, isNotNull);
+      expect(fallbackPick!.subGroup, '喵萌奶茶屋');
+
+      // 3. 普通优先：普通源置顶（喵萌白名单 > ANi），蓝光排在下方
+      final stdOrder = MagnetSourceResolver.summarizeSourceGroups(
+        mix,
+        priority: BtSourcePriority.standardFirst,
+      );
+      expect(stdOrder[0].subGroup, '喵萌奶茶屋');
+      expect(stdOrder[1].subGroup, 'ANi');
+      expect(stdOrder[2].subGroup, '7³ACG');
+
+      // 4. 做种极速：按实时做种数严格降序（95 > 38 > 11 > 未知）
+      final seedOrder = MagnetSourceResolver.summarizeSourceGroups(
+        mix,
+        priority: BtSourcePriority.fastestSeeders,
+      );
+      expect(
+        seedOrder.map((g) => g.subGroup).toList(),
+        ['ANi', '喵萌奶茶屋', '7³ACG', 'VCB-Studio'],
+      );
+    });
+
+    test('persists BtSourcePriority in UserDataStore across restarts', () async {
+      final tmp = await Directory.systemTemp.createTemp('arkacg_v433_btpref_');
+      try {
+        final store1 = await UserDataStore.open(customRootDir: tmp);
+        expect(store1.btSourcePriority, BtSourcePriority.balanced);
+
+        await store1.saveBtSourcePriority(BtSourcePriority.blurayFirst);
+        expect(store1.btSourcePriority, BtSourcePriority.blurayFirst);
+
+        final store2 = await UserDataStore.open(customRootDir: tmp);
+        expect(store2.btSourcePriority, BtSourcePriority.blurayFirst);
+
+        await store2.saveBtSourcePriority(BtSourcePriority.fastestSeeders);
+        final store3 = await UserDataStore.open(customRootDir: tmp);
+        expect(store3.btSourcePriority, BtSourcePriority.fastestSeeders);
+      } finally {
+        if (tmp.existsSync()) await tmp.delete(recursive: true);
+      }
+    });
+
+    testWidgets('PlayerPage shows independent Title Banner and opens visible ThemePalettePanel on top with live sync', (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final tmp = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('arkacg_v433_player_ui_'),
+      );
+      final db = (await tester.runAsync(
+        () => AppDatabase.open(customPath: p.join(tmp!.path, 'test.db')),
+      ))!;
+      final store = (await tester.runAsync(
+        () => UserDataStore.open(
+          customRootDir: Directory(p.join(tmp!.path, 'user_data')),
+        ),
+      ))!;
+      final cache = (await tester.runAsync(
+        () => TempCacheManager.init(
+          customRootPath: p.join(tmp!.path, 'cache'),
+          limitGb: 2.0,
+        ),
+      ))!;
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await db.close();
+          if (tmp != null && tmp.existsSync()) {
+            try {
+              await tmp.delete(recursive: true);
+            } catch (_) {}
+          }
+        });
+      });
+
+      final ctrl = AppController.createForTest(
+        db: db,
+        userDataStore: store,
+        cacheManager: cache,
+      );
+      final sampleItem = AnimeShowcaseItem(
+        work: const Work(
+          id: 'bgm_433',
+          bangumiId: 433,
+          title: '葬送的芙莉莲',
+          originalTitle: '葬送のフリーレン',
+          description: '勇者一行打倒魔王之后的奇幻旅程。',
+          score: '9.1',
+          year: 2023,
+          categories: ['奇幻', '冒险'],
+          airDay: 5,
+          airTime: '2023-09-29',
+          totalEpisodes: 28,
+          featured: true,
+          createdAt: 1,
+        ),
+        releases: const [],
+        episodes: const [],
+      );
+
+      await tester.pumpWidget(
+        ListenableBuilder(
+          listenable: ctrl,
+          builder: (context, _) {
+            return MaterialApp(
+              theme: RhodesPalette.buildTheme(
+                ctrl.themeConfig,
+                isPlayerPage: true,
+              ),
+              home: PlayerPage(
+                controller: ctrl,
+                item: sampleItem,
+                initialEpisode: 8,
+                onBack: () {},
+                onOpenRuleManager: () {},
+                onShowToast: (_) {},
+                onMinimizeWindow: () {},
+                onToggleMaximizeWindow: () {},
+                onCloseApp: () {},
+                isWindowMaximized: false,
+              ),
+            );
+          },
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 100));
+
+      // 1. 断言独立标题横栏可见，且展示中文主标题、EP.08 与收藏按钮
+      final titleBanner = find.byKey(const Key('player_title_banner'));
+      expect(titleBanner, findsOneWidget);
+      expect(
+        find.descendant(of: titleBanner, matching: find.text('葬送的芙莉莲')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: titleBanner, matching: find.text('EP.08')),
+        findsOneWidget,
+      );
+      expect(
+        find.descendant(of: titleBanner, matching: find.text('收藏 / 追番')),
+        findsOneWidget,
+      );
+
+      // 2. 点击播放页顶栏「主题」按钮 -> 断言 ThemePalettePanel 真实渲染在顶层且尺寸完整可见
+      final themeBtn = find.byKey(const Key('player_theme_button'));
+      expect(themeBtn, findsOneWidget);
+      await tester.tap(themeBtn);
+      await tester.pumpAndSettle();
+
+      final paletteFinder = find.byKey(const Key('player_theme_palette_panel'));
+      expect(paletteFinder, findsOneWidget);
+      expect(find.byType(ThemePalettePanel), findsOneWidget);
+      final panelRect = tester.getRect(paletteFinder);
+      expect(panelRect.width, greaterThanOrEqualTo(320));
+      expect(panelRect.height, greaterThanOrEqualTo(200));
+
+      // 3. 在调色盘内切换「影院暗夜」基调与强调色「辉夜绯红」，断言零延迟实时生效并写入持久化
+      await tester.tap(find.text('影院暗夜'));
+      await tester.pumpAndSettle();
+      expect(ctrl.themeConfig.baseMode, AppThemeBaseMode.dark);
+
+      await tester.tap(find.text('辉夜绯红'));
+      await tester.pumpAndSettle();
+      expect(ctrl.themeConfig.accentHex, '#F43F5E');
+
+      // 4. 点击关闭按钮收起调色盘
+      await tester.tap(
+        find.descendant(
+          of: paletteFinder,
+          matching: find.byIcon(Icons.close_rounded),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('player_theme_palette_panel')), findsNothing);
     });
   });
 }

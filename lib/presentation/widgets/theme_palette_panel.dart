@@ -71,7 +71,15 @@ class _ThemePalettePanelState extends State<ThemePalettePanel> {
 
     return GestureDetector(
       onTap: () {}, // 拦截点击穿透，避免误关面板
-      child: FrostedGlassBox(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(
+          minWidth: 320,
+          maxWidth: 368,
+          maxHeight: 560,
+        ),
+        child: SizedBox(
+          width: 356,
+          child: FrostedGlassBox(
         blur: 26,
         borderRadius: BorderRadius.circular(18),
         color: p.surfaceElevated,
@@ -299,7 +307,7 @@ class _ThemePalettePanelState extends State<ThemePalettePanel> {
                 physics: const NeverScrollableScrollPhysics(),
                 crossAxisSpacing: 8,
                 mainAxisSpacing: 8,
-                childAspectRatio: 1.55,
+                childAspectRatio: 1.30,
                 children: kThemePresetColors.map((preset) {
                   final active =
                       preset.color.toARGB32() == widget.config.accentColor.toARGB32();
@@ -519,6 +527,8 @@ class _ThemePalettePanelState extends State<ThemePalettePanel> {
               ],
             ],
           ),
+        ),
+      ),
         ),
       ),
     );

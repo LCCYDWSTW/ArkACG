@@ -54,25 +54,29 @@ class MpvPlayerService {
     required this.cacheManager,
     required this.gpuInfo,
     required this._hwdecMode,
-  }) {
-    player = Player(
-      configuration: const PlayerConfiguration(
-        title: 'Private Anime Terminal',
-        libass: true,
-        osc: false,
-      ),
-    );
-    videoController = VideoController(
-      player,
-      configuration: const VideoControllerConfiguration(
-        enableHardwareAcceleration: true,
-      ),
-    );
+    bool enableNativePlayer = true,
+  }) : isNativeReady = enableNativePlayer {
+    if (enableNativePlayer) {
+      player = Player(
+        configuration: const PlayerConfiguration(
+          title: 'Private Anime Terminal',
+          libass: true,
+          osc: false,
+        ),
+      );
+      videoController = VideoController(
+        player,
+        configuration: const VideoControllerConfiguration(
+          enableHardwareAcceleration: true,
+        ),
+      );
+    }
   }
 
   final TempCacheManager cacheManager;
   GpuEnvironmentInfo gpuInfo;
   String _hwdecMode;
+  final bool isNativeReady;
 
   void updateGpuInfo(GpuEnvironmentInfo info) {
     gpuInfo = info;
@@ -251,7 +255,9 @@ class MpvPlayerService {
   }
 
   Future<void> stopRealMedia() async {
-    await player.stop();
+    if (isNativeReady) {
+      await player.stop();
+    }
     _currentMediaPath = null;
     _activeExternalSubPath = null;
     _t2sActive = false;
@@ -478,6 +484,8 @@ class MpvPlayerService {
 
   Future<void> dispose() async {
     await _hwdecErrorWatchSub?.cancel();
-    await player.dispose();
+    if (isNativeReady) {
+      await player.dispose();
+    }
   }
 }

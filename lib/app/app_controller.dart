@@ -43,6 +43,41 @@ class AppController extends ChangeNotifier {
     required this._kazumiRules,
   });
 
+  @visibleForTesting
+  static AppController createForTest({
+    required AppDatabase db,
+    required UserDataStore userDataStore,
+    required TempCacheManager cacheManager,
+    AppSettings settings = const AppSettings(),
+  }) {
+    final bgm = BangumiService(cacheManager: cacheManager);
+    final torr = TorrServerManager(cacheManager: cacheManager);
+    final mpv = MpvPlayerService(
+      cacheManager: cacheManager,
+      gpuInfo: GpuEnvironmentInfo.unknown,
+      hwdecMode: settings.hwdecMode,
+      enableNativePlayer: false,
+    );
+    return AppController._(
+      db: db,
+      userDataStore: userDataStore,
+      cacheManager: cacheManager,
+      gpuInfo: GpuEnvironmentInfo.unknown,
+      mpvService: mpv,
+      bangumiService: bgm,
+      torrServer: torr,
+      settings: settings,
+      dbItems: const [],
+      cacheStats: const CacheStats(
+        usedBytes: 0,
+        limitBytes: 4 * 1024 * 1024 * 1024,
+        fileCount: 0,
+      ),
+      slots: const [],
+      kazumiRules: const [],
+    );
+  }
+
   final AppDatabase db;
   final UserDataStore userDataStore;
   final TempCacheManager cacheManager;
@@ -1334,6 +1369,16 @@ class AppController extends ChangeNotifier {
 
   Future<void> resetThemeConfig() async {
     await userDataStore.saveThemeConfig(AppThemeConfig.defaultConfig);
+    notifyListeners();
+  }
+
+  // ==================== V4.3.3 BT 优先级持久化偏好 ====================
+
+  BtSourcePriority get btSourcePriority => userDataStore.btSourcePriority;
+
+  Future<void> setBtSourcePriority(BtSourcePriority priority) async {
+    if (userDataStore.btSourcePriority == priority) return;
+    await userDataStore.saveBtSourcePriority(priority);
     notifyListeners();
   }
 

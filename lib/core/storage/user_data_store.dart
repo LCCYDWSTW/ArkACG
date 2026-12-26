@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 import '../../app/rhodes_theme.dart';
 import '../../domain/models/anime_models.dart';
 import '../services/bangumi_service.dart';
+import '../services/magnet_source_resolver.dart';
 import 'legacy_data_migrator.dart';
 
 /// 收藏 / 追番状态枚举
@@ -436,12 +437,14 @@ class UserDataStore {
 
   UserProfile _profile = const UserProfile();
   AppThemeConfig _themeConfig = AppThemeConfig.defaultConfig;
+  BtSourcePriority _btSourcePriority = BtSourcePriority.balanced;
   final Map<String, CollectionEntry> _collections = {};
   final Map<String, PlaybackMemoryEntry> _playbackHistory = {};
   List<String> _searchHistory = [];
 
   UserProfile get profile => _profile;
   AppThemeConfig get themeConfig => _themeConfig;
+  BtSourcePriority get btSourcePriority => _btSourcePriority;
   List<CollectionEntry> get collections {
     final list = _collections.values.toList()
       ..sort((a, b) => b.bookmarkedAt.compareTo(a.bookmarkedAt));
@@ -458,6 +461,7 @@ class UserDataStore {
 
   File get _profileFile => File(p.join(rootDir.path, 'profile.json'));
   File get _themeFile => File(p.join(rootDir.path, 'theme.json'));
+  File get _btPrefsFile => File(p.join(rootDir.path, 'bt_preferences.json'));
   File get _collectionsFile => File(p.join(rootDir.path, 'collections.json'));
   File get _playbackFile =>
       File(p.join(rootDir.path, 'playback_history.json'));
@@ -569,6 +573,16 @@ class UserDataStore {
         final decoded =
             jsonDecode(await _themeFile.readAsString()) as Map<String, dynamic>;
         _themeConfig = AppThemeConfig.fromJson(decoded);
+      }
+    } catch (_) {}
+
+    // 6. bt_preferences.json (V4.3.3 BT 优先级记忆)
+    try {
+      if (_btPrefsFile.existsSync()) {
+        final decoded =
+            jsonDecode(await _btPrefsFile.readAsString()) as Map<String, dynamic>;
+        _btSourcePriority =
+            BtSourcePriority.fromKey(decoded['priority'] as String?);
       }
     } catch (_) {}
   }
@@ -824,5 +838,12 @@ class UserDataStore {
   Future<void> saveThemeConfig(AppThemeConfig config) async {
     _themeConfig = config;
     await _writeJsonAtomic(_themeFile, _themeConfig.toJson());
+  }
+
+  // ==================== 8. V4.3.3 BT Priority Preference ====================
+
+  Future<void> saveBtSourcePriority(BtSourcePriority priority) async {
+    _btSourcePriority = priority;
+    await _writeJsonAtomic(_btPrefsFile, {'priority': priority.key});
   }
 }
