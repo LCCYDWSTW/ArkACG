@@ -383,10 +383,11 @@ class AppSettings {
   final double seamlessFadeHeightRatio; // 0.10 ~ 0.35, default 0.22
   // V3.8 实验性功能 #3：排行页画廊风格 ('stacked' 层叠纵深 | 'flat' 平铺分离)
   final String rankingGalleryStyle;
-  // V4.4 排行榜现代化数据源与年代筛选持久化
-  final String rankingSource; // 'anilist' (默认) | 'bangumi'
+  // V4.4.1 排行榜数据源与年代筛选持久化（默认 Bangumi 近 3 年现代热播，1 秒纯中文直出）
+  final String rankingSource; // 'bangumi' (默认) | 'anilist'
   final String anilistAllSubMode; // 'trending' (当下热播) | 'popularity' (人气总榜)
-  final String bangumiEraFilter; // 'all' | 'recent3' | 'recent10'
+  final String bangumiEraFilter; // 'recent3' (默认近3年) | 'recent10' | 'all'
+  final int rankingPrefsVersion; // 2 = V4.4.1 默认迁移标记
   final List<String> favoriteWorkIds;
 
   const AppSettings({
@@ -408,9 +409,10 @@ class AppSettings {
     this.seamlessFadeCardEnabled = false,
     this.seamlessFadeHeightRatio = 0.22,
     this.rankingGalleryStyle = 'stacked',
-    this.rankingSource = 'anilist',
+    this.rankingSource = 'bangumi',
     this.anilistAllSubMode = 'trending',
-    this.bangumiEraFilter = 'all',
+    this.bangumiEraFilter = 'recent3',
+    this.rankingPrefsVersion = 2,
     this.favoriteWorkIds = const [],
   });
 
@@ -436,6 +438,7 @@ class AppSettings {
     String? rankingSource,
     String? anilistAllSubMode,
     String? bangumiEraFilter,
+    int? rankingPrefsVersion,
     List<String>? favoriteWorkIds,
   }) {
     final normalizedStyle =
@@ -443,17 +446,17 @@ class AppSettings {
             ? 'flat'
             : 'stacked';
     final normalizedSource =
-        (rankingSource ?? this.rankingSource) == 'bangumi'
-            ? 'bangumi'
-            : 'anilist';
+        (rankingSource ?? this.rankingSource) == 'anilist'
+            ? 'anilist'
+            : 'bangumi';
     final normalizedSubMode =
         (anilistAllSubMode ?? this.anilistAllSubMode) == 'popularity'
             ? 'popularity'
             : 'trending';
     final rawEra = bangumiEraFilter ?? this.bangumiEraFilter;
-    final normalizedEra = (rawEra == 'recent3' || rawEra == 'recent10')
+    final normalizedEra = (rawEra == 'all' || rawEra == 'recent10')
         ? rawEra
-        : 'all';
+        : 'recent3';
     return AppSettings(
       cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
       autoClearCacheOnExit: autoClearCacheOnExit ?? this.autoClearCacheOnExit,
@@ -483,6 +486,7 @@ class AppSettings {
       rankingSource: normalizedSource,
       anilistAllSubMode: normalizedSubMode,
       bangumiEraFilter: normalizedEra,
+      rankingPrefsVersion: rankingPrefsVersion ?? this.rankingPrefsVersion,
       favoriteWorkIds: favoriteWorkIds ?? this.favoriteWorkIds,
     );
   }
@@ -509,60 +513,66 @@ class AppSettings {
         'rankingSource': rankingSource,
         'anilistAllSubMode': anilistAllSubMode,
         'bangumiEraFilter': bangumiEraFilter,
+        'rankingPrefsVersion': rankingPrefsVersion,
         'favoriteWorkIds': favoriteWorkIds,
       };
 
-  factory AppSettings.fromJson(Map<String, dynamic> json) => AppSettings(
-        cacheLimitGb: ((json['cacheLimitGb'] as num?)?.toDouble() ?? 4.0)
-            .clamp(2.0, 5.0),
-        autoClearCacheOnExit: json['autoClearCacheOnExit'] as bool? ?? true,
-        hwdecMode: json['hwdecMode'] as String? ?? 'd3d11va',
-        preferredGpuHint: json['preferredGpuHint'] as String? ?? 'NVIDIA',
-        defaultT2sEnabled: json['defaultT2sEnabled'] as bool? ?? false,
-        proxyMode: json['proxyMode'] as String? ?? 'smart',
-        customProxyUrl:
-            json['customProxyUrl'] as String? ?? 'http://127.0.0.1:7890',
-        bangumiBaseUrl:
-            json['bangumiBaseUrl'] as String? ?? 'https://api.bgm.tv',
-        anilistEndpoint:
-            json['anilistEndpoint'] as String? ?? 'https://graphql.anilist.co',
-        torrServerCustomPath: json['torrServerCustomPath'] as String? ?? '',
-        customTrackers: json['customTrackers'] as String? ?? '',
-        heroAmbientBlurEnabled:
-            json['heroAmbientBlurEnabled'] as bool? ?? true,
-        heroAmbientBlurSigma:
-            ((json['heroAmbientBlurSigma'] as num?)?.toDouble() ?? 30.0)
-                .clamp(0.0, 60.0),
-        heroAmbientOpacity:
-            ((json['heroAmbientOpacity'] as num?)?.toDouble() ?? 0.62)
-                .clamp(0.0, 1.0),
-        scheduleColumns:
-            ((json['scheduleColumns'] as num?)?.toInt() ?? 6).clamp(5, 8),
-        seamlessFadeCardEnabled:
-            json['seamlessFadeCardEnabled'] as bool? ?? false,
-        seamlessFadeHeightRatio:
-            ((json['seamlessFadeHeightRatio'] as num?)?.toDouble() ?? 0.22)
-                .clamp(0.10, 0.35),
-        rankingGalleryStyle:
-            (json['rankingGalleryStyle'] as String?) == 'flat'
-                ? 'flat'
-                : 'stacked',
-        rankingSource:
-            (json['rankingSource'] as String?) == 'bangumi'
-                ? 'bangumi'
-                : 'anilist',
-        anilistAllSubMode:
-            (json['anilistAllSubMode'] as String?) == 'popularity'
-                ? 'popularity'
-                : 'trending',
-        bangumiEraFilter:
-            (json['bangumiEraFilter'] as String?) == 'recent3' ||
-                    (json['bangumiEraFilter'] as String?) == 'recent10'
-                ? (json['bangumiEraFilter'] as String)
-                : 'all',
-        favoriteWorkIds: (json['favoriteWorkIds'] as List?)
-                ?.map((e) => e.toString())
-                .toList() ??
-            const [],
-      );
+  factory AppSettings.fromJson(Map<String, dynamic> json) {
+    final prefsVer = (json['rankingPrefsVersion'] as num?)?.toInt() ?? 1;
+    final rawSource = json['rankingSource'] as String?;
+    final rawEra = json['bangumiEraFilter'] as String?;
+    // V4.4.1 一次性轻量迁移：旧版 V4.4.0 默认落在 anilist/all，升级后自动切回 Bangumi 近3年纯中文默认体验
+    final migratedSource = prefsVer < 2
+        ? 'bangumi'
+        : (rawSource == 'anilist' ? 'anilist' : 'bangumi');
+    final migratedEra = prefsVer < 2
+        ? 'recent3'
+        : ((rawEra == 'all' || rawEra == 'recent10') ? rawEra! : 'recent3');
+
+    return AppSettings(
+      cacheLimitGb: ((json['cacheLimitGb'] as num?)?.toDouble() ?? 4.0)
+          .clamp(2.0, 5.0),
+      autoClearCacheOnExit: json['autoClearCacheOnExit'] as bool? ?? true,
+      hwdecMode: json['hwdecMode'] as String? ?? 'd3d11va',
+      preferredGpuHint: json['preferredGpuHint'] as String? ?? 'NVIDIA',
+      defaultT2sEnabled: json['defaultT2sEnabled'] as bool? ?? false,
+      proxyMode: json['proxyMode'] as String? ?? 'smart',
+      customProxyUrl:
+          json['customProxyUrl'] as String? ?? 'http://127.0.0.1:7890',
+      bangumiBaseUrl:
+          json['bangumiBaseUrl'] as String? ?? 'https://api.bgm.tv',
+      anilistEndpoint:
+          json['anilistEndpoint'] as String? ?? 'https://graphql.anilist.co',
+      torrServerCustomPath: json['torrServerCustomPath'] as String? ?? '',
+      customTrackers: json['customTrackers'] as String? ?? '',
+      heroAmbientBlurEnabled: json['heroAmbientBlurEnabled'] as bool? ?? true,
+      heroAmbientBlurSigma:
+          ((json['heroAmbientBlurSigma'] as num?)?.toDouble() ?? 30.0)
+              .clamp(0.0, 60.0),
+      heroAmbientOpacity:
+          ((json['heroAmbientOpacity'] as num?)?.toDouble() ?? 0.62)
+              .clamp(0.0, 1.0),
+      scheduleColumns:
+          ((json['scheduleColumns'] as num?)?.toInt() ?? 6).clamp(5, 8),
+      seamlessFadeCardEnabled: json['seamlessFadeCardEnabled'] as bool? ?? false,
+      seamlessFadeHeightRatio:
+          ((json['seamlessFadeHeightRatio'] as num?)?.toDouble() ?? 0.22)
+              .clamp(0.10, 0.35),
+      rankingGalleryStyle:
+          (json['rankingGalleryStyle'] as String?) == 'flat'
+              ? 'flat'
+              : 'stacked',
+      rankingSource: migratedSource,
+      anilistAllSubMode:
+          (json['anilistAllSubMode'] as String?) == 'popularity'
+              ? 'popularity'
+              : 'trending',
+      bangumiEraFilter: migratedEra,
+      rankingPrefsVersion: 2,
+      favoriteWorkIds: (json['favoriteWorkIds'] as List?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+    );
+  }
 }

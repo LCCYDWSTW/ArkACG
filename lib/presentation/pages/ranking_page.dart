@@ -82,11 +82,11 @@ class RankingSection extends StatefulWidget {
     this.sortMode = 'heat',
     this.isLoadingSortMode = false,
     this.onSelectSortMode,
-    this.rankingSource = 'anilist',
+    this.rankingSource = 'bangumi',
     this.onSelectRankingSource,
     this.anilistAllSubMode = 'trending',
     this.onSelectAniListAllSubMode,
-    this.bangumiEraFilter = 'all',
+    this.bangumiEraFilter = 'recent3',
     this.onSelectBangumiEraFilter,
     this.galleryStyle = 'stacked',
     this.rankingError,
@@ -413,18 +413,6 @@ class _RankingSectionState extends State<RankingSection> {
         mainAxisSize: MainAxisSize.min,
         children: [
           _sortModePill(
-            label: 'AniList 流行',
-            icon: Icons.trending_up_rounded,
-            active: isAniList,
-            onTap: () {
-              if (!isAniList) {
-                setState(() => _expandTo50 = false);
-                widget.onSelectRankingSource?.call('anilist');
-              }
-            },
-          ),
-          const SizedBox(width: 3),
-          _sortModePill(
             label: 'Bangumi',
             icon: Icons.auto_awesome_mosaic_rounded,
             active: !isAniList,
@@ -432,6 +420,18 @@ class _RankingSectionState extends State<RankingSection> {
               if (isAniList) {
                 setState(() => _expandTo50 = false);
                 widget.onSelectRankingSource?.call('bangumi');
+              }
+            },
+          ),
+          const SizedBox(width: 3),
+          _sortModePill(
+            label: 'AniList',
+            icon: Icons.trending_up_rounded,
+            active: isAniList,
+            onTap: () {
+              if (!isAniList) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectRankingSource?.call('anilist');
               }
             },
           ),
@@ -1575,6 +1575,7 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                             cacheManager: widget.cacheManager,
                             width: double.infinity,
                             height: double.infinity,
+                            cacheWidth: 260,
                             fit: BoxFit.cover,
                             alignment: Alignment.center,
                           ),
@@ -1651,6 +1652,7 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                   cacheManager: widget.cacheManager,
                                   width: posterW,
                                   height: posterH,
+                                  cacheWidth: 420,
                                   fit: BoxFit.cover,
                                   alignment: Alignment.center,
                                 ),
@@ -1777,18 +1779,27 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                 ),
                                 const SizedBox(height: 12),
 
-                                // 3–4 Lines Crisp Synopsis
-                                Text(
-                                  work.description.trim().isNotEmpty
-                                      ? work.description.trim()
-                                      : '暂无剧情简介，点击立即观看探索本作。',
-                                  maxLines: compactText ? 3 : 4,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: compactText ? 12.5 : 13.5,
-                                    height: 1.6,
-                                    color: Colors.white.withValues(alpha: 0.84),
-                                  ),
+                                // 3–4 Lines Crisp Synopsis（严格通过中文净化守卫，绝不裸露整段英文或纯日文简介）
+                                Builder(
+                                  builder: (_) {
+                                    final cleanCn = sanitizeChineseSummary(
+                                      work.description,
+                                    );
+                                    return Text(
+                                      cleanCn.isNotEmpty
+                                          ? cleanCn
+                                          : '暂未收录中文简介，点击查看完整档案',
+                                      maxLines: compactText ? 3 : 4,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: compactText ? 12.5 : 13.5,
+                                        height: 1.6,
+                                        color: Colors.white.withValues(
+                                          alpha: cleanCn.isNotEmpty ? 0.84 : 0.66,
+                                        ),
+                                      ),
+                                    );
+                                  },
                                 ),
                                 const SizedBox(height: 20),
 
@@ -1925,6 +1936,7 @@ class _CompactRankRowState extends State<_CompactRankRow> {
                   child: RhodesCachedImage(
                     url: work.hasPoster ? work.posterUrl : work.bannerUrl,
                     cacheManager: widget.cacheManager,
+                    cacheWidth: 120,
                     fit: BoxFit.cover,
                     alignment: const Alignment(0, -0.15),
                   ),

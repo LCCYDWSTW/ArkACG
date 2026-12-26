@@ -1,7 +1,7 @@
 name: anime_client
 description: "ArkACG — Compact & Refined Private HD Anime Desktop Client."
 publish_to: 'none'
-version: 4.4.0+11
+version: 4.4.1+12
 
 environment:
   sdk: ^3.14.4

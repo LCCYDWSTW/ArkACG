@@ -10,6 +10,62 @@ import '../cache/temp_cache_manager.dart';
 import '../network/cached_image_provider.dart';
 import '../network/proxy_http_client.dart';
 
+/// V4.4.1 统一中文简介净化守卫：
+/// - 剥离 HTML 标签与 Bangumi 附带的 `[简介原文]` / `【日文原文】` 原文段落
+/// - 拦截裸露的整段英文简介（如 AniList 原始 description）与纯日文简介（高假名占比、缺少中文句式）
+/// - 若无有效中文简介则返回空串 `''`，由 UI 统一展示简洁中文占位提示，彻底杜绝中/日/英混排割裂
+String sanitizeChineseSummary(String? raw) {
+  if (raw == null || raw.trim().isEmpty) return '';
+
+  // 1. 剥离 HTML 与压缩空白
+  var text = raw
+      .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
+      .replaceAll(RegExp(r'<[^>]+>'), '')
+      .replaceAll(RegExp(r'\r?\n+'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  if (text.isEmpty) return '';
+
+  // 2. 若夹带 `[简介原文]` / `【日文原文】` 等标记，仅保留其前面的中文段
+  final origMarker = RegExp(
+    r'(?:\[|【)\s*(?:简介原文|簡介原文|原文简介|原文簡介|日文原文|原文)\s*(?:\]|】)',
+  ).firstMatch(text);
+  if (origMarker != null) {
+    text = text.substring(0, origMarker.start).trim();
+    if (text.isEmpty) return '';
+  }
+
+  // 3. 语言成分统计：汉字 / 日文假名 / 拉丁字母
+  int hanCount = 0;
+  int kanaCount = 0;
+  int latinCount = 0;
+  for (final code in text.runes) {
+    if ((code >= 0x4E00 && code <= 0x9FFF) ||
+        (code >= 0x3400 && code <= 0x4DBF)) {
+      hanCount++;
+    } else if ((code >= 0x3040 && code <= 0x309F) ||
+        (code >= 0x30A0 && code <= 0x30FF) ||
+        (code >= 0xFF66 && code <= 0xFF9F)) {
+      kanaCount++;
+    } else if ((code >= 0x41 && code <= 0x5A) ||
+        (code >= 0x61 && code <= 0x7A)) {
+      latinCount++;
+    }
+  }
+
+  // 3a. 无汉字或英文占主导（如 AniList 原始英文简介）直接过滤
+  if (hanCount < 4) return '';
+  if (latinCount > 24 && latinCount > hanCount * 2) return '';
+
+  // 3b. 纯日文简介拦截（日文段落假名占比通常 30%~65%；正常中文即使含专有名词假名占比也极低）
+  final cjkTotal = hanCount + kanaCount;
+  if (kanaCount >= 6 && cjkTotal > 0 && (kanaCount / cjkTotal) >= 0.22) {
+    return '';
+  }
+
+  return text;
+}
+
 /// 历史/当季新番季度描述符（支持从当前年份回溯至 2010 年的 1月冬 / 4月春 / 7月夏 / 10月秋）
 class AnimeSeasonQuarter {
   const AnimeSeasonQuarter({required this.year, required this.quarter})
@@ -992,6 +1048,7 @@ class BangumiService {
     AnimeSeasonQuarter? pastQuarter,
     String sortMode = 'rank',
     String eraFilter = 'all',
+    Duration? maxAge,
   }) async {
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted();
     final normalizedMode = sortMode == 'heat' ? 'heat' : 'rank';
@@ -1004,7 +1061,7 @@ class BangumiService {
     final cacheKey = category == 'past'
         ? 'bgm_v42_rank_${normalizedMode}_past_${effectivePast.key}.json'
         : 'bgm_v42_rank_${normalizedMode}_$category$eraSuffix.json';
-    final raw = await _readApiCache(cacheKey);
+    final raw = await _readApiCache(cacheKey, maxAge: maxAge);
     if (raw == null) return null;
     try {
       final decoded = jsonDecode(raw);
@@ -1121,9 +1178,7 @@ class BangumiService {
           int.tryParse(dateStr.split('-').first) ??
           2025;
       final airDay = parsedDate != null ? (parsedDate.weekday % 7) : (id % 7);
-      final summary = (item['summary'] as String? ?? '')
-          .replaceAll(RegExp(r'\r?\n+'), ' ')
-          .trim();
+      final summary = sanitizeChineseSummary(item['summary'] as String?);
       final eps =
           (item['eps'] as int?) ?? (item['total_episodes'] as int?) ?? 12;
 
@@ -1189,10 +1244,16 @@ class BangumiService {
     } catch (_) {}
   }
 
-  Future<String?> _readApiCache(String name) async {
+  Future<String?> _readApiCache(String name, {Duration? maxAge}) async {
     try {
       final f = File(p.join(cacheManager.rootDir.path, 'api_cache', name));
       if (!f.existsSync()) return null;
+      if (maxAge != null) {
+        final modified = f.lastModifiedSync();
+        if (DateTime.now().difference(modified) > maxAge) {
+          return null;
+        }
+      }
       return await f.readAsString();
     } catch (_) {
       return null;

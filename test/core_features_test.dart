@@ -4206,4 +4206,183 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       );
     });
   });
+
+  group('V4.4.1 Bangumi Recent-3Y Default, 15m Ranking Cache, AniList Released Filter & CN Summary Sanitizer', () {
+    test('defaults to Bangumi recent3, migrates legacy V4.4.0 default, and preserves explicit user choice', () {
+      const defaults = AppSettings();
+      expect(defaults.rankingSource, 'bangumi');
+      expect(defaults.bangumiEraFilter, 'recent3');
+
+      // 旧 V4.4.0 JSON（无 rankingPrefsVersion）自动迁移至 Bangumi + 近 3 年
+      final migrated = AppSettings.fromJson({
+        'rankingSource': 'anilist',
+        'bangumiEraFilter': 'all',
+      });
+      expect(migrated.rankingSource, 'bangumi');
+      expect(migrated.bangumiEraFilter, 'recent3');
+
+      // 用户在 V4.4.1 显式切回 AniList + 全历史时持久化保留
+      final explicit = defaults.copyWith(
+        rankingSource: 'anilist',
+        bangumiEraFilter: 'all',
+      );
+      final restored = AppSettings.fromJson(
+        Map<String, dynamic>.from(explicit.toJson()),
+      );
+      expect(restored.rankingSource, 'anilist');
+      expect(restored.bangumiEraFilter, 'all');
+    });
+
+    test('AniList GraphQL query enforces status_in [RELEASING, FINISHED] and parser strips NOT_YET_RELEASED', () {
+      final req = AniListService.buildRankingGraphQLRequest(
+        category: 'all',
+        allSubMode: 'trending',
+      );
+      expect(req['query'], contains('status_in: [RELEASING, FINISHED]'));
+
+      const payload = '''
+      {
+        "data": {
+          "Page": {
+            "media": [
+              {
+                "id": 900001,
+                "status": "NOT_YET_RELEASED",
+                "title": {"native": "未来2027未播占位番", "romaji": "Future 2027"},
+                "format": "TV",
+                "seasonYear": 2027,
+                "averageScore": 0
+              },
+              {
+                "id": 21,
+                "status": "RELEASING",
+                "title": {"native": "ONE PIECE", "romaji": "ONE PIECE", "english": "ONE PIECE"},
+                "format": "TV",
+                "seasonYear": 1999,
+                "averageScore": 88,
+                "description": "Gold Roger was known as the Pirate King, the strongest and most infamous being to have sailed the Grand Line."
+              }
+            ]
+          }
+        }
+      }
+      ''';
+
+      final parsed = AniListService.parseGraphQLRankingJson(payload);
+      expect(parsed.length, 1);
+      expect(parsed.first.anilistId, 21);
+
+      // ONE PIECE 命中内置中文兜底，绝不裸露英文简介
+      final remote = parsed.first.toRemoteAnimeEntry();
+      expect(remote.titleCn, '航海王');
+      expect(remote.bangumiId, 975);
+      expect(remote.description, contains('海贼王'));
+      expect(remote.description, isNot(contains('Gold Roger')));
+    });
+
+    test('sanitizeChineseSummary blocks raw English & pure Japanese summaries while keeping clean Chinese', () {
+      // 1. 纯英文简介直接拦截
+      expect(
+        sanitizeChineseSummary(
+          'Gold Roger was known as the Pirate King, the strongest and most infamous being to have sailed the Grand Line.',
+        ),
+        isEmpty,
+      );
+
+      // 2. 纯日文简介（高假名占比）直接拦截
+      expect(
+        sanitizeChineseSummary(
+          '幕末の時代、美しい少女・紗都子はある日謎の殺し屋に命を狙われてしまい、生き延びるために結婚を申し込む。',
+        ),
+        isEmpty,
+      );
+
+      // 3. 夹带 [简介原文] 的 Bangumi 简介自动剥离后半日文原文
+      expect(
+        sanitizeChineseSummary(
+          '少女为了在乱世中生存下去，与冷酷杀手展开了一段危险的契约婚姻。\n[简介原文]\n幕末の時代、美しい少女はある日謎の殺し屋に命を狙われる。',
+        ),
+        '少女为了在乱世中生存下去，与冷酷杀手展开了一段危险的契约婚姻。',
+      );
+
+      // 4. 含少量英文专名的正常中文简介正常保留
+      expect(
+        sanitizeChineseSummary('《ONE PIECE》讲述了路飞与伙伴们在伟大航路追寻梦想的冒险故事。'),
+        '《ONE PIECE》讲述了路飞与伙伴们在伟大航路追寻梦想的冒险故事。',
+      );
+    });
+
+    test('AniList fallback query builder strips season suffixes and 15-min ranking cache hits instantly', () async {
+      const sample = AniListMediaEntry(
+        anilistId: 213805,
+        titleNative: 'ブラッククローバー 第2期',
+        titleRomaji: 'Black Clover 2nd Season',
+        titleEnglish: 'Black Clover Season 2',
+        seasonYear: 2026,
+      );
+      final queries = AniListService.buildFallbackBangumiQueries(sample);
+      expect(queries, contains('ブラッククローバー 第2期'));
+      expect(queries, contains('ブラッククローバー'));
+      expect(queries, contains('Black Clover'));
+
+      // 15 分钟内存与磁盘双缓存命中验证
+      final tempDir = await Directory.systemTemp.createTemp('ark_v441_cache_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final cm = await TempCacheManager.init(
+        customRootPath: tempDir.path,
+        limitGb: 2.0,
+      );
+      final db = await AppDatabase.open(customPath: p.join(tempDir.path, 't.db'));
+      addTearDown(() => db.close());
+      final store = await UserDataStore.open(
+        customRootDir: Directory(p.join(tempDir.path, 'user')),
+      );
+      final ctrl = AppController.createForTest(
+        db: db,
+        userDataStore: store,
+        cacheManager: cm,
+      );
+
+      final now = DateTime(2026, 12, 26, 22, 0);
+      final dummyWork = Work(
+        id: 'bgm_1001',
+        bangumiId: 1001,
+        title: '现代测试新番',
+        originalTitle: 'テストアニメ',
+        description: '一部2026年热门动画。',
+        score: '8.5',
+        year: 2026,
+        categories: const ['all'],
+        airDay: 1,
+        airTime: '2026-10-01',
+        posterUrl: '',
+        bannerUrl: '',
+        totalEpisodes: 12,
+        featured: false,
+        createdAt: now.millisecondsSinceEpoch,
+      );
+      ctrl.seedRankingBucketForTest(
+        'all',
+        [
+          AnimeShowcaseItem(
+            work: dummyWork,
+            releases: const [],
+            episodes: const [],
+          ),
+        ],
+        source: 'bangumi',
+        fetchedAt: now,
+      );
+
+      expect(
+        ctrl.isRankingBucketFresh('bgm_heat_recent3_all', now: now.add(const Duration(minutes: 10))),
+        isTrue,
+      );
+      expect(
+        ctrl.isRankingBucketFresh('bgm_heat_recent3_all', now: now.add(const Duration(minutes: 16))),
+        isFalse,
+      );
+      expect(ctrl.rankingForTab('all').first.work.title, '现代测试新番');
+    });
+  });
 }

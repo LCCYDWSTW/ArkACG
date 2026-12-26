@@ -1,6 +1,10 @@
 ﻿# Windows Release 构建脚本（自动绕过 MSBuild/gen_snapshot 对中文路径的编码截断问题）
 $ErrorActionPreference = "Stop"
 $env:Path = "C:\devtools\flutter\bin;$env:Path"
+$engineVerFile = "C:\devtools\flutter\bin\internal\engine.version"
+if ([string]::IsNullOrEmpty($env:FLUTTER_PREBUILT_ENGINE_VERSION) -and (Test-Path $engineVerFile)) {
+  $env:FLUTTER_PREBUILT_ENGINE_VERSION = (Get-Content $engineVerFile -Raw).Trim()
+}
 
 $projectDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $parentDir = Split-Path -Parent $projectDir

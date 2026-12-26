@@ -108,33 +108,40 @@ class AniListMediaEntry {
     return (averageScore / 10.0).toStringAsFixed(1);
   }
 
+  /// V4.4.1：严格使用中文映射 + 内置超级长篇兜底，绝不将 AniList 原始英文 description 裸露到界面
   RemoteAnimeEntry toRemoteAnimeEntry({AniListCnMapping? cnMatch}) {
-    final hasCn = cnMatch != null && cnMatch.titleCn.trim().isNotEmpty;
-    final resolvedTitle = hasCn ? cnMatch.titleCn.trim() : fallbackDisplayTitle;
+    final builtin = AniListService.lookupBuiltinCnFallback(this);
+    final effectiveCn = (cnMatch != null && cnMatch.titleCn.trim().isNotEmpty)
+        ? cnMatch
+        : builtin;
+
+    final hasCn = effectiveCn != null && effectiveCn.titleCn.trim().isNotEmpty;
+    final resolvedTitle =
+        hasCn ? effectiveCn.titleCn.trim() : fallbackDisplayTitle;
     final resolvedOrig = titleNative.trim().isNotEmpty
         ? titleNative.trim()
         : (titleRomaji.trim().isNotEmpty ? titleRomaji.trim() : resolvedTitle);
-    final resolvedDesc = (cnMatch != null && cnMatch.summary.trim().isNotEmpty)
-        ? cnMatch.summary.trim()
-        : _cleanPlainDescription(description);
-    final resolvedDate = (cnMatch != null && cnMatch.airDate.trim().isNotEmpty)
-        ? cnMatch.airDate.trim()
-        : airDate;
+    // 严格通过中文简介净化守卫，绝不透出英文或纯日文简介
+    final resolvedDesc = sanitizeChineseSummary(effectiveCn?.summary);
+    final resolvedDate =
+        (effectiveCn != null && effectiveCn.airDate.trim().isNotEmpty)
+            ? effectiveCn.airDate.trim()
+            : airDate;
     final translatedGenres = genres
         .map(AniListService.translateGenre)
         .where((g) => g.isNotEmpty)
         .toList();
     final isMovie = format.toUpperCase() == 'MOVIE';
     final effectiveEps = episodes > 0 ? episodes : (isMovie ? 1 : 12);
-    final resolvedId = (cnMatch != null && cnMatch.bangumiId > 0)
-        ? 'bgm_${cnMatch.bangumiId}'
-        : 'ani_$anilistId';
+    final bgmId =
+        (effectiveCn != null && effectiveCn.bangumiId > 0)
+            ? effectiveCn.bangumiId
+            : null;
+    final resolvedId = bgmId != null ? 'bgm_$bgmId' : 'ani_$anilistId';
 
     return RemoteAnimeEntry(
       id: resolvedId,
-      bangumiId: (cnMatch != null && cnMatch.bangumiId > 0)
-          ? cnMatch.bangumiId
-          : null,
+      bangumiId: bgmId,
       anilistId: anilistId,
       titleCn: resolvedTitle,
       titleOriginal: resolvedOrig,
@@ -145,7 +152,8 @@ class AniListMediaEntry {
       year: seasonYear > 1960 ? seasonYear : _parseYear(resolvedDate),
       airDay: _weekdayFromDate(resolvedDate),
       airTime: resolvedDate.isNotEmpty ? resolvedDate : '$seasonYear',
-      posterUrl: posterUrl.isNotEmpty ? posterUrl : (cnMatch?.posterUrl ?? ''),
+      posterUrl:
+          posterUrl.isNotEmpty ? posterUrl : (effectiveCn?.posterUrl ?? ''),
       bannerUrl: bannerUrl.isNotEmpty ? bannerUrl : null,
       totalEpisodes: effectiveEps,
       categories: [
@@ -171,18 +179,12 @@ class AniListMediaEntry {
     final dt = DateTime.tryParse(dateStr.trim());
     return dt?.weekday ?? 1;
   }
-
-  static String _cleanPlainDescription(String raw) {
-    if (raw.trim().isEmpty) return '';
-    return raw
-        .replaceAll(RegExp(r'<br\s*/?>', caseSensitive: false), ' ')
-        .replaceAll(RegExp(r'<[^>]+>'), '')
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
-  }
 }
 
-/// V4.4 AniList GraphQL 现代化实时流行排行服务（免 API Key）+ 异步 Bangumi 中文映射缓存
+/// V4.4.1 AniList GraphQL 现代化实时流行排行服务：
+/// - 强制 `status_in: [RELEASING, FINISHED]` 剔除未开播占位番（如 2027 预告条目）
+/// - 15 分钟磁盘缓存 + 优先级队列非阻塞全量 50 条中文化（Top 5 -> 6..20 -> 21..50，并发 6）
+/// - 多关键词回退匹配（native -> 去季号 native -> romaji -> english）+ 常见长篇内置中文映射兜底
 class AniListService {
   AniListService({
     required this.cacheManager,
@@ -193,7 +195,7 @@ class AniListService {
   String endpoint;
 
   static const _headers = {
-    'User-Agent': 'ArkACG/4.4 (Windows Desktop)',
+    'User-Agent': 'ArkACG/4.4.1 (Windows Desktop)',
     'Accept': 'application/json',
     'Content-Type': 'application/json',
   };
@@ -205,6 +207,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
       type: ANIME,
       countryOfOrigin: "JP",
       isAdult: false,
+      status_in: [RELEASING, FINISHED],
       sort: $sort,
       season: $season,
       seasonYear: $seasonYear,
@@ -232,10 +235,9 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
       trending
       favourites
       genres
-      description(asHtml: false)
       coverImage {
-        extraLarge
         large
+        medium
       }
       bannerImage
     }
@@ -264,6 +266,85 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     'Thriller': '惊悚',
   };
 
+  /// 常见超长篇/英文原名兜底映射（避免 `ONE PIECE` 等极短通用词被 Bangumi 搜索漏匹配）
+  static const Map<String, ({int bgmId, String cn, String summary})>
+      _knownTitleFallbacks = {
+    'onepiece': (
+      bgmId: 975,
+      cn: '航海王',
+      summary: '拥有财富、名声、权力，这世界上的一切的男人「海贼王」哥尔·D·罗杰，在临死前的一句话让全世界的人们趋之若鹜奔向大海。草帽小子路飞与伙伴们由此踏上伟大航路的冒险旅程。',
+    ),
+    'naruto': (
+      bgmId: 3425,
+      cn: '火影忍者',
+      summary: '在木叶隐村，体内封印着九尾妖狐的少年漩涡鸣人，立志成为村里最伟大的火影，并与同伴们在羁绊与磨砺中不断成长。',
+    ),
+    'narutoshippuden': (
+      bgmId: 2782,
+      cn: '火影忍者 疾风传',
+      summary: '经历两年半修行归来的漩涡鸣人，与木叶伙伴携手对抗晓组织并追寻昔日挚友佐助的脚步。',
+    ),
+    'bleach': (
+      bgmId: 1600,
+      cn: '死神',
+      summary: '天生能看见灵体的高中生黑崎一护意外获得死神之力，为了守护家人与现世踏上斩虚与尸魂界之战。',
+    ),
+    '名探偵コナン': (
+      bgmId: 899,
+      cn: '名侦探柯南',
+      summary: '高中生侦探工藤新一被神秘黑衣组织灌下毒药而身体缩小，化名江户川柯南寄居毛利侦探事务所，一边侦破离奇案件一边追查组织真相。',
+    ),
+    'detectiveconan': (
+      bgmId: 899,
+      cn: '名侦探柯南',
+      summary: '高中生侦探工藤新一被神秘黑衣组织灌下毒药而身体缩小，化名江户川柯南寄居毛利侦探事务所，一边侦破离奇案件一边追查组织真相。',
+    ),
+    'ドラえもん': (
+      bgmId: 18692,
+      cn: '哆啦A梦',
+      summary: '来自22世纪的猫型机器人哆啦A梦，用四次元口袋里的神奇道具帮助小学生野比大雄应对日常烦恼与奇幻冒险。',
+    ),
+    'doraemon': (
+      bgmId: 18692,
+      cn: '哆啦A梦',
+      summary: '来自22世纪的猫型机器人哆啦A梦，用四次元口袋里的神奇道具帮助小学生野比大雄应对日常烦恼与奇幻冒险。',
+    ),
+    'クレヨンしんちゃん': (
+      bgmId: 24823,
+      cn: '蜡笔小新',
+      summary: '春日部双叶幼稚园的五岁男孩野原新之助与家人朋友们爆笑温馨的日常生活物语。',
+    ),
+    'ポケットモンスター': (
+      bgmId: 3019,
+      cn: '宝可梦',
+      summary: '少年少女与形形色色的宝可梦结伴同行，在广阔世界中展开冒险、对战与成长的旅程。',
+    ),
+  };
+
+  /// 按常见长篇/英文名兜底表命中内置中文映射
+  static AniListCnMapping? lookupBuiltinCnFallback(AniListMediaEntry media) {
+    final keys = [
+      normalizeTitleForMatch(media.titleNative),
+      normalizeTitleForMatch(media.titleRomaji),
+      normalizeTitleForMatch(media.titleEnglish),
+    ];
+    for (final k in keys) {
+      if (k.isEmpty) continue;
+      final hit = _knownTitleFallbacks[k];
+      if (hit != null) {
+        return AniListCnMapping(
+          anilistId: media.anilistId,
+          bangumiId: hit.bgmId,
+          titleCn: hit.cn,
+          summary: hit.summary,
+          airDate: media.airDate,
+          posterUrl: media.posterUrl,
+        );
+      }
+    }
+    return null;
+  }
+
   static String translateGenre(String raw) => _genreCnMap[raw.trim()] ?? raw.trim();
 
   static String quarterToAniListSeason(int quarter) {
@@ -275,7 +356,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     };
   }
 
-  /// 构造 AniList GraphQL 排行请求载荷（纯静态方法，便于单测精准校验字段与排序）
+  /// 构造 AniList GraphQL 排行请求载荷（包含 `status_in: [RELEASING, FINISHED]` 过滤未播占位番）
   static Map<String, dynamic> buildRankingGraphQLRequest({
     required String category,
     String sortMode = 'heat', // 'heat' | 'rank'
@@ -313,7 +394,6 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
           ? ['SCORE_DESC', 'POPULARITY_DESC']
           : ['POPULARITY_DESC', 'TRENDING_DESC'];
     } else {
-      // 'all' 总排行：支持「当下热播 (TRENDING_DESC)」与「人气总榜 (POPULARITY_DESC / SCORE_DESC)」
       if (allSubMode == 'trending') {
         variables['sort'] = ['TRENDING_DESC', 'POPULARITY_DESC'];
       } else {
@@ -329,7 +409,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     };
   }
 
-  /// 解析 AniList GraphQL 排行响应 JSON
+  /// 解析 AniList GraphQL 排行响应 JSON（二次守卫过滤 NOT_YET_RELEASED 未开播条目）
   static List<AniListMediaEntry> parseGraphQLRankingJson(
     String jsonStr, {
     String categoryTag = 'all',
@@ -356,13 +436,17 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
       if (raw is! Map<String, dynamic>) continue;
       final id = (raw['id'] as num?)?.toInt();
       if (id == null || id <= 0) continue;
+      final status = (raw['status'] as String? ?? '').trim().toUpperCase();
+      if (status == 'NOT_YET_RELEASED' || status == 'CANCELLED') continue;
+
       final titleMap = raw['title'] as Map<String, dynamic>? ?? const {};
       final nativeTitle = (titleMap['native'] as String? ?? '').trim();
       final romajiTitle = (titleMap['romaji'] as String? ?? '').trim();
       final englishTitle = (titleMap['english'] as String? ?? '').trim();
       final coverMap = raw['coverImage'] as Map<String, dynamic>? ?? const {};
-      final poster = (coverMap['extraLarge'] as String? ??
-              coverMap['large'] as String? ??
+      final poster = (coverMap['large'] as String? ??
+              coverMap['extraLarge'] as String? ??
+              coverMap['medium'] as String? ??
               '')
           .trim();
       final banner = (raw['bannerImage'] as String? ?? '').trim();
@@ -389,7 +473,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
           titleRomaji: romajiTitle,
           titleEnglish: englishTitle,
           format: (raw['format'] as String? ?? 'TV').trim(),
-          status: (raw['status'] as String? ?? '').trim(),
+          status: status,
           episodes: (raw['episodes'] as num?)?.toInt() ?? 0,
           season: (raw['season'] as String? ?? '').trim(),
           seasonYear: seasonYear,
@@ -413,7 +497,6 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
   /// 标准化日文/中英文标题以做精准匹配
   static String normalizeTitleForMatch(String raw) {
     var s = raw.trim().toLowerCase();
-    // 全角转半角基础字符与去除标点空白
     s = s
         .replaceAll('！', '!')
         .replaceAll('？', '?')
@@ -425,6 +508,52 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     return s;
   }
 
+  /// 剥离季号/副标题后缀，生成高命中率二次搜索候选词
+  static List<String> buildFallbackBangumiQueries(AniListMediaEntry media) {
+    final queries = <String>[];
+    final seen = <String>{};
+
+    void add(String raw) {
+      final q = raw.trim();
+      if (q.length < 2) return;
+      final key = q.toLowerCase();
+      if (seen.add(key)) queries.add(q);
+    }
+
+    String stripSeasonAndSub(String s) {
+      var out = s
+          .replaceAll(RegExp(r'[～~〜].*[～~〜]'), ' ')
+          .replaceAll(
+            RegExp(
+              r'\s*(?:第[0-9一二三四五六七八九十]+[期季部]|Season\s*\d+|\d+(?:st|nd|rd|th)\s+Season|Part\s*\d+|Cour\s*\d+|Final\s+Season)\s*$',
+              caseSensitive: false,
+            ),
+            '',
+          )
+          .replaceAll(RegExp(r'\s+'), ' ')
+          .trim();
+      if (out.length > 36 && out.contains(' ')) {
+        out = out.split(' ').take(4).join(' ').trim();
+      }
+      return out;
+    }
+
+    // 1. 首选精确日文原名
+    add(media.titleNative);
+    // 2. 去掉季号/长副标题的日文主名
+    if (media.titleNative.isNotEmpty) {
+      add(stripSeasonAndSub(media.titleNative));
+    }
+    // 3. 罗马音主名 & 英文主名回退
+    if (media.titleRomaji.isNotEmpty) {
+      add(stripSeasonAndSub(media.titleRomaji));
+    }
+    if (media.titleEnglish.isNotEmpty) {
+      add(stripSeasonAndSub(media.titleEnglish));
+    }
+    return queries;
+  }
+
   /// 从 Bangumi 搜索候选中挑选与 AniList 条目最匹配的简中条目（纯静态可单测）
   static RemoteAnimeEntry? matchBestBangumiCandidate(
     AniListMediaEntry media,
@@ -433,6 +562,11 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     if (candidates.isEmpty) return null;
     final targetNative = normalizeTitleForMatch(media.titleNative);
     final targetRomaji = normalizeTitleForMatch(media.titleRomaji);
+    final targetEnglish = normalizeTitleForMatch(media.titleEnglish);
+    final strippedQueries = buildFallbackBangumiQueries(media)
+        .map(normalizeTitleForMatch)
+        .where((s) => s.length >= 2)
+        .toList();
     final targetYear = media.seasonYear;
     final targetIsMovie = media.format.toUpperCase() == 'MOVIE';
 
@@ -450,11 +584,25 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
         } else if (candOrig.contains(targetNative) ||
             targetNative.contains(candOrig)) {
           final lenDiff = (candOrig.length - targetNative.length).abs();
-          score += (75 - lenDiff * 3).clamp(25, 75);
+          score += (78 - lenDiff * 2).clamp(32, 78);
         }
       }
-      if (targetRomaji.isNotEmpty && candOrig == targetRomaji) {
-        score += 80;
+      if (targetRomaji.isNotEmpty &&
+          (candOrig == targetRomaji || candOrig.contains(targetRomaji))) {
+        score += 72;
+      }
+      if (targetEnglish.isNotEmpty &&
+          (candOrig == targetEnglish || candCn == targetEnglish)) {
+        score += 70;
+      }
+      if (score == 0) {
+        for (final sq in strippedQueries) {
+          if (candOrig.isNotEmpty &&
+              (candOrig == sq || candOrig.contains(sq) || sq.contains(candOrig))) {
+            score += 55;
+            break;
+          }
+        }
       }
       if (targetNative.isNotEmpty && candCn == targetNative) {
         score += 60;
@@ -468,7 +616,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
         } else if (dy == 1) {
           score += 15;
         } else if (dy >= 4) {
-          score -= 25;
+          score -= 20;
         }
       }
 
@@ -481,8 +629,9 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
       }
 
       // 有简中译名优先
-      if (c.titleCn.trim().isNotEmpty && c.titleCn.trim() != c.titleOriginal.trim()) {
-        score += 8;
+      if (c.titleCn.trim().isNotEmpty &&
+          c.titleCn.trim() != c.titleOriginal.trim()) {
+        score += 10;
       }
 
       if (score > bestScore) {
@@ -491,8 +640,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
       }
     }
 
-    // 低于最低匹配阈值时不乱配（保留原日文/罗马音名更稳妥）
-    if (best == null || bestScore < 45) return null;
+    if (best == null || bestScore < 42) return null;
     return best;
   }
 
@@ -515,12 +663,12 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
   }) {
     if (category == 'past') {
       final pq = pastQuarter ?? AnimeSeasonQuarter.latestCompleted();
-      return 'anilist_v44_rank_${sortMode}_past_${pq.key}.json';
+      return 'anilist_v441_rank_${sortMode}_past_${pq.key}.json';
     }
     if (category == 'all') {
-      return 'anilist_v44_rank_${sortMode}_all_$allSubMode.json';
+      return 'anilist_v441_rank_${sortMode}_all_$allSubMode.json';
     }
-    return 'anilist_v44_rank_${sortMode}_$category.json';
+    return 'anilist_v441_rank_${sortMode}_$category.json';
   }
 
   Future<Map<int, AniListCnMapping>> loadCnMappingCache() async {
@@ -620,6 +768,7 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     String sortMode = 'heat',
     String allSubMode = 'trending',
     AnimeSeasonQuarter? pastQuarter,
+    Duration? maxAge,
   }) async {
     await loadCnMappingCache();
     try {
@@ -632,6 +781,10 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
         ),
       );
       if (!f.existsSync()) return null;
+      if (maxAge != null &&
+          DateTime.now().difference(f.lastModifiedSync()) > maxAge) {
+        return null;
+      }
       final body = await f.readAsString();
       return parseGraphQLRankingJson(body, categoryTag: category);
     } catch (_) {
@@ -639,85 +792,129 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
     }
   }
 
-  /// 将 AniList 条目列表按当前已缓存的中文映射转为统一 RemoteAnimeEntry 列表
+  /// 将 AniList 条目列表按当前已缓存的中文映射（+ 内置兜底）转为统一 RemoteAnimeEntry 列表
   List<RemoteAnimeEntry> applyCnMappings(List<AniListMediaEntry> entries) {
     return entries
         .map((m) => m.toRemoteAnimeEntry(cnMatch: _cnMapCache[m.anilistId]))
         .toList();
   }
 
-  /// 后台限并发批量向 Bangumi 补全简体中文标题、简介与 subjectId（分批回调 UI，不阻塞首屏渲染）
+  Future<AniListCnMapping?> _matchSingleEntryWithFallback(
+    AniListMediaEntry media,
+    BangumiService bangumiService,
+    int nowMs,
+  ) async {
+    // 1. 优先命中内置超级长篇映射（如 ONE PIECE -> 航海王），避免无谓搜索
+    final builtin = lookupBuiltinCnFallback(media);
+    if (builtin != null) {
+      return AniListCnMapping(
+        anilistId: media.anilistId,
+        bangumiId: builtin.bangumiId,
+        titleCn: builtin.titleCn,
+        summary: builtin.summary,
+        airDate: builtin.airDate,
+        posterUrl: builtin.posterUrl,
+        updatedAt: nowMs,
+      );
+    }
+
+    // 2. 多关键词回退检索：精确 native -> 去季号 native -> romaji -> english
+    final queries = buildFallbackBangumiQueries(media);
+    for (final q in queries.take(3)) {
+      try {
+        final candidates = await bangumiService
+            .searchSubjectCandidatesForMatch(q, limit: 6)
+            .timeout(const Duration(seconds: 7));
+        final matched = matchBestBangumiCandidate(media, candidates);
+        if (matched != null && (matched.bangumiId ?? 0) > 0) {
+          final cleanSummary = sanitizeChineseSummary(matched.description);
+          return AniListCnMapping(
+            anilistId: media.anilistId,
+            bangumiId: matched.bangumiId!,
+            titleCn: matched.titleCn.trim().isNotEmpty
+                ? matched.titleCn.trim()
+                : media.fallbackDisplayTitle,
+            summary: cleanSummary,
+            airDate: matched.airTime.trim(),
+            posterUrl: matched.posterUrl.trim(),
+            updatedAt: nowMs,
+          );
+        }
+      } catch (_) {
+        // 单次关键词失败继续尝试下一个回退词
+      }
+    }
+    return null;
+  }
+
+  /// V4.4.1 优先级队列非阻塞全量中文化（先 Top 5 轮播 -> 再 6–20 可见区 -> 最后 21–50 其余条目，并发 6）
   Future<void> enrichWithBangumiChinese({
     required List<AniListMediaEntry> entries,
     required BangumiService bangumiService,
-    int maxItems = 30,
-    int concurrency = 3,
+    int maxItems = 50,
+    int concurrency = 6,
     void Function(Map<int, AniListCnMapping> updated)? onBatchUpdated,
   }) async {
     await loadCnMappingCache();
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     const ttlMs = 14 * 24 * 3600 * 1000;
 
-    final pending = <AniListMediaEntry>[];
-    for (final m in entries.take(maxItems)) {
-      if (m.titleNative.trim().isEmpty && m.titleRomaji.trim().isEmpty) {
-        continue;
+    final capped = entries.take(maxItems).toList();
+    bool isPending(AniListMediaEntry m) {
+      if (m.titleNative.trim().isEmpty &&
+          m.titleRomaji.trim().isEmpty &&
+          m.titleEnglish.trim().isEmpty) {
+        return false;
       }
       final cached = _cnMapCache[m.anilistId];
       if (cached != null &&
           cached.bangumiId > 0 &&
           (nowMs - cached.updatedAt) < ttlMs) {
-        continue;
+        return false;
       }
-      pending.add(m);
+      return true;
     }
-    if (pending.isEmpty) return;
+
+    // 分三层优先级队列：Tier1 Top 5 轮播 -> Tier2 6..20 列表可见区 -> Tier3 21..50
+    final tier1 = capped.take(5).where(isPending).toList();
+    final tier2 = capped.skip(5).take(15).where(isPending).toList();
+    final tier3 = capped.skip(20).where(isPending).toList();
 
     bool dirty = false;
-    final step = concurrency.clamp(1, 5);
-    for (int i = 0; i < pending.length; i += step) {
-      final batch = pending.sublist(
-        i,
-        (i + step > pending.length) ? pending.length : i + step,
-      );
-      final batchHits = <int, AniListCnMapping>{};
+    final step = concurrency.clamp(1, 8);
 
-      await Future.wait(
-        batch.map((media) async {
-          try {
-            final query = media.titleNative.trim().isNotEmpty
-                ? media.titleNative.trim()
-                : media.titleRomaji.trim();
-            final candidates = await bangumiService
-                .searchSubjectCandidatesForMatch(query, limit: 5)
-                .timeout(const Duration(seconds: 7));
-            final matched = matchBestBangumiCandidate(media, candidates);
-            if (matched != null && (matched.bangumiId ?? 0) > 0) {
-              final mapping = AniListCnMapping(
-                anilistId: media.anilistId,
-                bangumiId: matched.bangumiId!,
-                titleCn: matched.titleCn.trim().isNotEmpty
-                    ? matched.titleCn.trim()
-                    : media.fallbackDisplayTitle,
-                summary: matched.description.trim(),
-                airDate: matched.airTime.trim(),
-                posterUrl: matched.posterUrl.trim(),
-                updatedAt: nowMs,
-              );
+    Future<void> runTier(List<AniListMediaEntry> list, int batchSize) async {
+      for (int i = 0; i < list.length; i += batchSize) {
+        final batch = list.sublist(
+          i,
+          (i + batchSize > list.length) ? list.length : i + batchSize,
+        );
+        final batchHits = <int, AniListCnMapping>{};
+
+        await Future.wait(
+          batch.map((media) async {
+            final mapping = await _matchSingleEntryWithFallback(
+              media,
+              bangumiService,
+              nowMs,
+            );
+            if (mapping != null) {
               _cnMapCache[media.anilistId] = mapping;
               batchHits[media.anilistId] = mapping;
               dirty = true;
             }
-          } catch (_) {
-            // 单条匹配失败不影响其余条目与榜单展示
-          }
-        }),
-      );
+          }),
+        );
 
-      if (batchHits.isNotEmpty) {
-        onBatchUpdated?.call(batchHits);
+        if (batchHits.isNotEmpty) {
+          onBatchUpdated?.call(batchHits);
+        }
       }
     }
+
+    await runTier(tier1, 5);
+    await runTier(tier2, step);
+    await runTier(tier3, step);
 
     if (dirty) {
       await saveCnMappingCache();
@@ -737,41 +934,23 @@ query ($page: Int, $perPage: Int, $sort: [MediaSort], $season: MediaSeason, $sea
       final cached = _cnMapCache[anilistId];
       if (cached != null && cached.bangumiId > 0) return cached;
     }
-    final query = originalTitle.trim().isNotEmpty
-        ? originalTitle.trim()
-        : fallbackTitle.trim();
-    if (query.isEmpty) return null;
-
-    try {
-      final candidates = await bangumiService
-          .searchSubjectCandidatesForMatch(query, limit: 5)
-          .timeout(const Duration(seconds: 8));
-      final probe = AniListMediaEntry(
-        anilistId: anilistId ?? 0,
-        titleNative: query,
-        titleRomaji: fallbackTitle,
-        seasonYear: year,
-      );
-      final matched = matchBestBangumiCandidate(probe, candidates);
-      if (matched != null && (matched.bangumiId ?? 0) > 0) {
-        final mapping = AniListCnMapping(
-          anilistId: anilistId ?? 0,
-          bangumiId: matched.bangumiId!,
-          titleCn: matched.titleCn.trim().isNotEmpty
-              ? matched.titleCn.trim()
-              : fallbackTitle,
-          summary: matched.description.trim(),
-          airDate: matched.airTime.trim(),
-          posterUrl: matched.posterUrl.trim(),
-          updatedAt: DateTime.now().millisecondsSinceEpoch,
-        );
-        if (anilistId != null && anilistId > 0) {
-          _cnMapCache[anilistId] = mapping;
-          await saveCnMappingCache();
-        }
-        return mapping;
-      }
-    } catch (_) {}
-    return null;
+    final probe = AniListMediaEntry(
+      anilistId: anilistId ?? 0,
+      titleNative: originalTitle.trim().isNotEmpty
+          ? originalTitle.trim()
+          : fallbackTitle.trim(),
+      titleRomaji: fallbackTitle.trim(),
+      seasonYear: year,
+    );
+    final mapping = await _matchSingleEntryWithFallback(
+      probe,
+      bangumiService,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    if (mapping != null && anilistId != null && anilistId > 0) {
+      _cnMapCache[anilistId] = mapping;
+      await saveCnMappingCache();
+    }
+    return mapping;
   }
 }
