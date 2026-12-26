@@ -54,6 +54,7 @@ class TorrentSourceCandidate {
   final bool isPriorityFansub;
   final bool isSoftSubMkv;
   final bool isBatchPack;
+  final bool isRawDiscDump; // V4.3.4: 原盘目录/镜像 (BDMV / BDISO / DVDISO / .iso / 2BD+CD / 单集>18GB)，禁止自动锁定
   final int? episodeRangeStart;
   final int? episodeRangeEnd;
   final String infoHash; // 规范化 40 位小写十六进制 InfoHash（支持 Hex/Base32/.torrent URL）
@@ -79,6 +80,7 @@ class TorrentSourceCandidate {
     this.isPriorityFansub = false,
     this.isSoftSubMkv = false,
     this.isBatchPack = false,
+    this.isRawDiscDump = false,
     this.episodeRangeStart,
     this.episodeRangeEnd,
     this.infoHash = '',
@@ -170,34 +172,91 @@ class TorrentSourceCandidate {
         mbps < 1.0;
   }
 
-  /// V4.3.3 直观中文清晰度与分类徽章（蓝光 · 4K / 蓝光 · 1080p 10bit / 普通 · 1080p / 普通 · 1080p 省流）
-  ({bool isBluray, bool isEconomy, String label}) clarityBadge({
+  /// V4.3.4 结合番剧总集数判定是否为原盘目录/镜像（含单集估算体积 > 18 GB）
+  bool isRawDiscDumpFor({int fallbackEpisodeCount = 12}) {
+    if (isRawDiscDump) return true;
+    final epBytes = effectivePerEpisodeBytes(
+      fallbackEpisodeCount: fallbackEpisodeCount,
+    );
+    if (epBytes != null &&
+        epBytes > MagnetSourceResolver.rawDiscSingleEpThresholdBytes) {
+      return true;
+    }
+    return false;
+  }
+
+  /// V4.3.3 直观中文清晰度与分类徽章（原盘目录 / 蓝光 · 4K / 蓝光 · 1080p 10bit / 普通 · 1080p / 普通 · 1080p 省流）
+  ({bool isBluray, bool isEconomy, bool isRawDisc, String label}) clarityBadge({
     int fallbackEpisodeCount = 12,
   }) {
+    if (isRawDiscDumpFor(fallbackEpisodeCount: fallbackEpisodeCount)) {
+      return (
+        isBluray: true,
+        isEconomy: false,
+        isRawDisc: true,
+        label: '原盘目录 · 不适合直播',
+      );
+    }
     final isHighBit = codec.contains('10bit') ||
         codec == 'Hi10P' ||
         codec.contains('AV1');
     if (isBlurayClass) {
       if (resolution == '2160p') {
-        return (isBluray: true, isEconomy: false, label: '蓝光 · 4K');
+        return (
+          isBluray: true,
+          isEconomy: false,
+          isRawDisc: false,
+          label: '蓝光 · 4K',
+        );
       }
       if (isHighBit) {
-        return (isBluray: true, isEconomy: false, label: '蓝光 · 1080p 10bit');
+        return (
+          isBluray: true,
+          isEconomy: false,
+          isRawDisc: false,
+          label: '蓝光 · 1080p 10bit',
+        );
       }
-      return (isBluray: true, isEconomy: false, label: '蓝光 · 1080p');
+      return (
+        isBluray: true,
+        isEconomy: false,
+        isRawDisc: false,
+        label: '蓝光 · 1080p',
+      );
     }
     if (resolution == '720p') {
-      return (isBluray: false, isEconomy: false, label: '普通 · 720p');
+      return (
+        isBluray: false,
+        isEconomy: false,
+        isRawDisc: false,
+        label: '普通 · 720p',
+      );
     }
     if (isEconomyBitrate(fallbackEpisodeCount: fallbackEpisodeCount)) {
-      return (isBluray: false, isEconomy: true, label: '普通 · 1080p 省流');
+      return (
+        isBluray: false,
+        isEconomy: true,
+        isRawDisc: false,
+        label: '普通 · 1080p 省流',
+      );
     }
-    return (isBluray: false, isEconomy: false, label: '普通 · 1080p');
+    return (
+      isBluray: false,
+      isEconomy: false,
+      isRawDisc: false,
+      label: '普通 · 1080p',
+    );
   }
 
-  /// V4.3.3 直观体积徽章文案（单集 307 MB / 合集 · 均 402 MB/集 / 体积未知）
+  /// V4.3.3 / V4.3.4 直观体积徽章文案（单集 307 MB / 合集 · 均 402 MB/集 / 原盘 89.70 GB / 体积未知）
   String formatCompactVolume({int fallbackEpisodeCount = 12}) {
     if (!hasKnownSize) return '体积未知';
+    if (isRawDiscDumpFor(fallbackEpisodeCount: fallbackEpisodeCount)) {
+      return '原盘 $formattedSize';
+    }
+    if (fallbackEpisodeCount <= 1) {
+      return '单集 $formattedSize';
+    }
     if (isBatchPack) {
       final epBytes = effectivePerEpisodeBytes(
         fallbackEpisodeCount: fallbackEpisodeCount,
@@ -236,12 +295,18 @@ class TorrentSourceCandidate {
     if (episodeRangeStart != null && episodeRangeEnd != null) {
       return (episodeRangeEnd! - episodeRangeStart! + 1).clamp(1, 200);
     }
+    if (fallbackEpisodeCount <= 1) return 1;
     return fallbackEpisodeCount.clamp(2, 200);
   }
 
-  /// 清晰体积与预估码率（未知体积绝不输出 0 MB / 0.0 Mbps；合集精确按 totalSizeBytes / episodeCount 均摊）
+  /// 清晰体积与预估码率（未知体积绝不输出 0 MB / 0.0 Mbps；单集剧场版不误算为多集合集）
   String formatSizeAndBitrate({int fallbackEpisodeCount = 12}) {
     if (!hasKnownSize) return '体积未知';
+    if (fallbackEpisodeCount <= 1) {
+      return isRawDiscDumpFor(fallbackEpisodeCount: 1)
+          ? '$formattedSize（蓝光原盘目录）'
+          : '$formattedSize（单集/剧场版）';
+    }
     if (isBatchPack) {
       final epCount = resolveBatchEpisodeCount(
         fallbackEpisodeCount: fallbackEpisodeCount,
@@ -275,6 +340,7 @@ class TorrentSourceCandidate {
     bool? isPriorityFansub,
     bool? isSoftSubMkv,
     bool? isBatchPack,
+    bool? isRawDiscDump,
     int? episodeRangeStart,
     int? episodeRangeEnd,
     String? infoHash,
@@ -300,14 +366,18 @@ class TorrentSourceCandidate {
         isPriorityFansub: isPriorityFansub ?? this.isPriorityFansub,
         isSoftSubMkv: isSoftSubMkv ?? this.isSoftSubMkv,
         isBatchPack: isBatchPack ?? this.isBatchPack,
+        isRawDiscDump: isRawDiscDump ?? this.isRawDiscDump,
         episodeRangeStart: episodeRangeStart ?? this.episodeRangeStart,
         episodeRangeEnd: episodeRangeEnd ?? this.episodeRangeEnd,
         infoHash: infoHash ?? this.infoHash,
         matchedSources: matchedSources ?? this.matchedSources,
       );
 
-  /// 判断当前候选是否包含指定集数（支持单集精确匹配与合集范围覆盖）
-  bool matchesEpisode(int ep) {
+  /// 判断当前候选是否包含指定集数（支持单集精确匹配、合集范围覆盖与单集剧场版兼容）
+  bool matchesEpisode(int ep, {int totalEpisodes = 12}) {
+    if (totalEpisodes <= 1 && ep == 1) {
+      return true;
+    }
     if (isBatchPack) {
       if (episodeRangeStart != null && episodeRangeEnd != null) {
         return ep >= episodeRangeStart! && ep <= episodeRangeEnd!;
@@ -421,6 +491,8 @@ class BtSourceGroupSummary {
   final bool hasStandard;
   final double bestPerEpisodeBytes;
   final bool hasHighBitratePack;
+  final bool isAllRawDiscDump; // V4.3.4: 整组均为原盘目录/镜像，严禁自动锁定并沉底展示
+  final bool coversTargetEpisode; // V4.3.4: 是否覆盖当前目标集数
 
   const BtSourceGroupSummary({
     required this.subGroup,
@@ -440,17 +512,21 @@ class BtSourceGroupSummary {
     this.hasStandard = false,
     this.bestPerEpisodeBytes = 0,
     this.hasHighBitratePack = false,
+    this.isAllRawDiscDump = false,
+    this.coversTargetEpisode = true,
   });
 
   bool get isConfirmedDead => healthTier == 0;
   bool get isVerifiedActive => healthTier >= 2;
   bool get isLowHealth =>
-      isConfirmedDead || (!isVerifiedActive && !hasKnownSize);
+      isConfirmedDead || isAllRawDiscDump || (!isVerifiedActive && !hasKnownSize);
 
-  bool coversEpisode(int ep) =>
-      hasUnrangedBatchPack ||
-      (hasBatchPack && coveredEpisodes.isEmpty) ||
-      coveredEpisodes.contains(ep);
+  bool coversEpisode(int ep, {int totalEpisodes = 12}) {
+    if (totalEpisodes <= 1 && ep == 1) return itemCount > 0;
+    return hasUnrangedBatchPack ||
+        (hasBatchPack && coveredEpisodes.isEmpty) ||
+        coveredEpisodes.contains(ep);
+  }
 }
 
 /// 可配置 RSS / 磁力片源检索与智能排序器（V4.3.2 渐进流式版）：
@@ -471,6 +547,55 @@ class MagnetSourceResolver {
 
   /// V4.3.3 省流阈值（非蓝光 1080p 且单集/均集 < 180 MB）
   static const int economySizeThresholdBytes = 180 * 1024 * 1024;
+
+  /// V4.3.4 单集原盘阈值（> 18 GiB/集 判定为原盘目录/镜像，不适合在线边下边播）
+  static const int rawDiscSingleEpThresholdBytes = 18 * 1024 * 1024 * 1024;
+
+  /// V4.3.4 识别原盘目录/镜像（BDMV / BDISO / DVDISO / .iso / 2BD+CD / 非压制 Blu-ray Box / 单集>18GB）
+  /// 注意：VCB-Studio / ReinForce / 7³ACG 等 BDRip / MKV / MP4 压制版绝不误判为原盘目录
+  static bool isRawDiscDumpTitle(
+    String title, {
+    String subGroup = '',
+    int sizeBytes = 0,
+    int? episodeCount,
+  }) {
+    final hay = '$subGroup $title';
+    // 1. 显式光盘目录/镜像标记（BDMV / BDISO / DVDISO / .iso / 2BD+CD / 原盘）
+    if (RegExp(
+      r'(?:BDMV|BD-?ISO|DVD-?ISO|\.iso(?![A-Za-z0-9])|\d+\s*BD\s*\+\s*\d*\s*CD|原盘|原盤)',
+      caseSensitive: false,
+    ).hasMatch(hay)) {
+      return true;
+    }
+
+    final looksLikeEncodedRip = RegExp(
+      r'(?:BDRip|BD-?Rip|\.mkv|\.mp4|x265|x264|HEVC|AVC|AV1|10bit|Ma10p|Hi10P)',
+      caseSensitive: false,
+    ).hasMatch(hay);
+
+    // 2. 非压制版 Blu-ray Box / BDRemux 整盘目录归档
+    if (!looksLikeEncodedRip &&
+        RegExp(r'(?:Blu[-_\s]?ray\s*Box|BD-?BOX)', caseSensitive: false)
+            .hasMatch(hay)) {
+      return true;
+    }
+    if (RegExp(r'(?:BDRemux|BD-?Remux)', caseSensitive: false).hasMatch(hay) &&
+        (RegExp(r'(?:Disc|Vol\.|BOX|目录|目錄|原盘|原盤)', caseSensitive: false)
+                .hasMatch(hay) ||
+            (sizeBytes > rawDiscSingleEpThresholdBytes &&
+                (episodeCount == null || episodeCount <= 1)))) {
+      return true;
+    }
+
+    // 3. 单集估算体积 > 18 GB 判定为原盘
+    if (sizeBytes > rawDiscSingleEpThresholdBytes) {
+      final eps = (episodeCount != null && episodeCount > 0) ? episodeCount : 1;
+      if (sizeBytes / eps > rawDiscSingleEpThresholdBytes) {
+        return true;
+      }
+    }
+    return false;
+  }
 
   /// 精准识别蓝光 / 4K 盘源标题（严格匹配 BD / BDRip / Blu-ray / BDMV / Remux / 4K / 2160p，绝不误把普通 WEB/TV 归为蓝光）
   static bool isBlurayTitle(String title) {
@@ -1239,6 +1364,7 @@ class MagnetSourceResolver {
           isPriorityFansub: existing.isPriorityFansub || normalizedItem.isPriorityFansub,
           isSoftSubMkv: existing.isSoftSubMkv || normalizedItem.isSoftSubMkv,
           isBatchPack: existing.isBatchPack || normalizedItem.isBatchPack,
+          isRawDiscDump: existing.isRawDiscDump || normalizedItem.isRawDiscDump,
           episodeRangeStart: existing.episodeRangeStart ?? normalizedItem.episodeRangeStart,
           episodeRangeEnd: existing.episodeRangeEnd ?? normalizedItem.episodeRangeEnd,
           infoHash: existing.infoHash.isNotEmpty ? existing.infoHash : normalizedItem.infoHash,
@@ -1386,6 +1512,17 @@ class MagnetSourceResolver {
     final int? rangeStart = batchInfo.start;
     final int? rangeEnd = batchInfo.end;
     final int? ep = isBatchPack ? null : candidateSingleEp;
+    final estimatedEpCountForDisc = isBatchPack
+        ? ((rangeStart != null && rangeEnd != null)
+            ? (rangeEnd - rangeStart + 1).clamp(1, 200)
+            : 12)
+        : 1;
+    final bool isRawDiscDump = isRawDiscDumpTitle(
+      title,
+      subGroup: subGroup,
+      sizeBytes: normalizedSizeBytes,
+      episodeCount: estimatedEpCountForDisc,
+    );
 
     // V3.2 排序权重：
     // 1. 优选字幕组置顶（喵萌奶茶屋 / 喵萌Production / VCB-Studio / LoliHouse / 樱都字幕组）
@@ -1459,6 +1596,9 @@ class MagnetSourceResolver {
     if (resolvedTorrentUrl.isNotEmpty) {
       score += 18; // 带 .torrent 种子直链可秒级导入元数据
     }
+    if (isRawDiscDump) {
+      score -= 600; // V4.3.4 原盘目录严禁排在可流畅播放的 BDRip 之前
+    }
 
     final shortSource = shortIndexSourceName(sourceSlotName);
 
@@ -1482,6 +1622,7 @@ class MagnetSourceResolver {
       isPriorityFansub: isPriorityGroup,
       isSoftSubMkv: isSoftSubMkv,
       isBatchPack: isBatchPack,
+      isRawDiscDump: isRawDiscDump,
       episodeRangeStart: rangeStart,
       episodeRangeEnd: rangeEnd,
       infoHash: canonicalHash,
@@ -1646,10 +1787,11 @@ class MagnetSourceResolver {
     ).hasMatch(title);
   }
 
-  /// 汇总所有字幕组及其覆盖集数，并严格按 [priority] 与「已验证活跃源优先于待验证」规则排序（V4.3.3）
+  /// 汇总所有字幕组及其覆盖集数，并严格按 [priority]、「原盘目录沉底」、「含当前集优先」与「已验证活跃源优先」排序（V4.3.4）
   static List<BtSourceGroupSummary> summarizeSourceGroups(
     List<TorrentSourceCandidate> candidates, {
     BtSourcePriority priority = BtSourcePriority.balanced,
+    int? targetEpisode,
     int fallbackEpisodeCount = 12,
   }) {
     if (candidates.isEmpty) return const [];
@@ -1663,16 +1805,27 @@ class MagnetSourceResolver {
     }
 
     int candidateRepRank(TorrentSourceCandidate c) {
-      int r = c.healthTier * 10000;
-      if (priority == BtSourcePriority.blurayFirst && c.isBlurayClass) {
+      final rawDisc =
+          c.isRawDiscDumpFor(fallbackEpisodeCount: fallbackEpisodeCount);
+      int r = (rawDisc ? -500000 : 0) + c.healthTier * 10000;
+      if (targetEpisode != null &&
+          c.matchesEpisode(
+            targetEpisode,
+            totalEpisodes: fallbackEpisodeCount,
+          )) {
+        r += 40000;
+      }
+      if (!rawDisc && priority == BtSourcePriority.blurayFirst && c.isBlurayClass) {
         r += 25000;
-      } else if (priority == BtSourcePriority.standardFirst &&
+      } else if (!rawDisc &&
+          priority == BtSourcePriority.standardFirst &&
           c.isStandardClass) {
         r += 25000;
       } else if (priority == BtSourcePriority.fastestSeeders) {
         r += (c.seeders ?? 0) * 150;
       }
-      if (c.isHighBitratePack(fallbackEpisodeCount: fallbackEpisodeCount)) {
+      if (!rawDisc &&
+          c.isHighBitratePack(fallbackEpisodeCount: fallbackEpisodeCount)) {
         r += priority == BtSourcePriority.blurayFirst ? 1200 : 120;
       }
       return r + c.priorityScore;
@@ -1686,8 +1839,9 @@ class MagnetSourceResolver {
       bool isPriority = false;
       bool hasDirectTorrent = false;
       bool hasKnownSize = false;
-      bool hasBluray = false;
-      bool hasStandard = false;
+      bool hasPlayableBluray = false;
+      bool hasPlayableStandard = false;
+      bool allRawDisc = true;
       double bestEpBytes = 0;
       int maxHealthTier = 0;
       int? maxSeeders;
@@ -1697,17 +1851,20 @@ class MagnetSourceResolver {
       int bestRepRank = -999999999;
 
       for (final c in list) {
+        final rawDisc =
+            c.isRawDiscDumpFor(fallbackEpisodeCount: fallbackEpisodeCount);
+        if (!rawDisc) allRawDisc = false;
         if (c.isPriorityFansub) isPriority = true;
         if (c.hasDirectTorrentUrl) hasDirectTorrent = true;
         if (c.hasKnownSize) hasKnownSize = true;
-        if (!c.isConfirmedDead) {
-          if (c.isBlurayClass) hasBluray = true;
-          if (c.isStandardClass) hasStandard = true;
+        if (!c.isConfirmedDead && !rawDisc) {
+          if (c.isBlurayClass) hasPlayableBluray = true;
+          if (c.isStandardClass) hasPlayableStandard = true;
         }
         final epBytes = c.effectivePerEpisodeBytes(
           fallbackEpisodeCount: fallbackEpisodeCount,
         );
-        if (epBytes != null && epBytes > bestEpBytes) {
+        if (!rawDisc && epBytes != null && epBytes > bestEpBytes) {
           bestEpBytes = epBytes;
         }
         if (c.healthTier > maxHealthTier) maxHealthTier = c.healthTier;
@@ -1723,7 +1880,7 @@ class MagnetSourceResolver {
           sampleSubTag = c.subtitleTag;
           representative = c;
         }
-        if (c.isBatchPack) {
+        if (c.isBatchPack && fallbackEpisodeCount > 1) {
           hasBatch = true;
           if (c.episodeRangeStart != null && c.episodeRangeEnd != null) {
             final start = c.episodeRangeStart!.clamp(1, 200);
@@ -1734,12 +1891,20 @@ class MagnetSourceResolver {
           } else {
             hasUnrangedBatch = true;
           }
+        } else if (fallbackEpisodeCount <= 1) {
+          covered.add(1);
         } else if (c.episodeNumber != null &&
             c.episodeNumber! >= 1 &&
             c.episodeNumber! <= 200) {
           covered.add(c.episodeNumber!);
         }
       }
+
+      final coversTarget = targetEpisode == null ||
+          fallbackEpisodeCount <= 1 ||
+          hasUnrangedBatch ||
+          (hasBatch && covered.isEmpty) ||
+          covered.contains(targetEpisode);
 
       summaries.add(
         BtSourceGroupSummary(
@@ -1756,10 +1921,12 @@ class MagnetSourceResolver {
           healthTier: maxHealthTier,
           hasDirectTorrentUrl: hasDirectTorrent,
           hasKnownSize: hasKnownSize,
-          hasBluray: hasBluray,
-          hasStandard: hasStandard,
+          hasBluray: hasPlayableBluray,
+          hasStandard: hasPlayableStandard,
           bestPerEpisodeBytes: bestEpBytes,
           hasHighBitratePack: bestEpBytes >= highBitrateThresholdBytes,
+          isAllRawDiscDump: allRawDisc,
+          coversTargetEpisode: coversTarget,
         ),
       );
     });
@@ -1800,14 +1967,23 @@ class MagnetSourceResolver {
     }
 
     summaries.sort((a, b) {
-      // 铁律 0：确认 0 做种/无效死种永远沉底
+      // 铁律 0a：原盘目录/镜像（BDMV/ISO）永远沉底至列表末尾，不抢占可直播 BDRip/普通源位置
+      if (a.isAllRawDiscDump != b.isAllRawDiscDump) {
+        return a.isAllRawDiscDump ? 1 : -1;
+      }
+      // 铁律 0b：确认 0 做种/无效死种永远沉底
       if (a.isConfirmedDead != b.isConfirmedDead) {
         return a.isConfirmedDead ? 1 : -1;
+      }
+      // 铁律 1：指定当前集数时，明确包含当前集的字幕组始终排在缺集字幕组上方
+      if (targetEpisode != null &&
+          a.coversTargetEpisode != b.coversTargetEpisode) {
+        return a.coversTargetEpisode ? -1 : 1;
       }
 
       switch (priority) {
         case BtSourcePriority.blurayFirst:
-          // 1) 蓝光类严格置顶；普通源排在下方作为无蓝光新番的自动兜底
+          // 1) 可流畅播放的蓝光压制版（BDRip）严格置顶；普通源排在下方作为无蓝光新番的自动兜底
           if (a.hasBluray != b.hasBluray) {
             return a.hasBluray ? -1 : 1;
           }
@@ -1886,10 +2062,10 @@ class MagnetSourceResolver {
     return summaries;
   }
 
-  /// V4.3.3 智能自动锁定路线（联动 [priority]）：
-  /// 1) 按当前优先级排序后，优先锁定包含目标集数的「已验证活跃源」
-  /// 2) 其次锁定包含目标集数的非死种组
-  /// 3) 确认 0 做种的死种绝不自动抢先锁死
+  /// V4.3.4 智能自动锁定路线（联动 [priority]，严格禁止自动锁定 BDMV/ISO 原盘目录）：
+  /// 1) 过滤掉所有 `isAllRawDiscDump` 原盘目录组，严禁自动锁定
+  /// 2) 按当前优先级排序后，优先锁定包含目标集数的「已验证活跃源」
+  /// 3) 其次锁定包含目标集数的非死种组；确认 0 做种死种绝不抢先锁死
   static BtSourceGroupSummary? pickRecommendedGroup(
     List<TorrentSourceCandidate> candidates, {
     required int targetEpisode,
@@ -1902,55 +2078,168 @@ class MagnetSourceResolver {
     final groups = summarizeSourceGroups(
       candidates,
       priority: priority,
+      targetEpisode: targetEpisode,
       fallbackEpisodeCount: fallbackEpisodeCount,
     )
-        .where((g) => !excluded.contains(g.subGroup.trim().toLowerCase()))
+        .where(
+          (g) =>
+              !g.isAllRawDiscDump &&
+              !excluded.contains(g.subGroup.trim().toLowerCase()),
+        )
         .toList();
     if (groups.isEmpty) return null;
 
-    List<TorrentSourceCandidate> matchingForGroup(String subGroup) {
+    List<TorrentSourceCandidate> matchingPlayableForGroup(String subGroup) {
       final key = subGroup.trim().toLowerCase();
       return candidates
           .where(
             (c) =>
                 c.subGroup.trim().toLowerCase() == key &&
-                c.matchesEpisode(targetEpisode),
+                !c.isRawDiscDumpFor(
+                  fallbackEpisodeCount: fallbackEpisodeCount,
+                ) &&
+                c.matchesEpisode(
+                  targetEpisode,
+                  totalEpisodes: fallbackEpisodeCount,
+                ),
           )
           .toList();
     }
 
-    // 第一优先级：包含目标集数 且 属于已验证活跃源（正做种或 .torrent 直链）
+    // 第一优先级：包含目标集数 且 属于已验证活跃源（正做种或 .torrent+已知体积）
     for (final g in groups) {
-      final matches = matchingForGroup(g.subGroup);
+      final matches = matchingPlayableForGroup(g.subGroup);
       if (matches.isNotEmpty && matches.any((c) => c.isVerifiedActive)) {
         return g;
       }
     }
 
-    // 第二优先级：包含目标集数 且 非确认死种（信息缺失但有效磁力）
+    // 第二优先级：包含目标集数 且 非确认死种
     for (final g in groups) {
-      final matches = matchingForGroup(g.subGroup);
+      final matches = matchingPlayableForGroup(g.subGroup);
       if (matches.isNotEmpty && matches.any((c) => !c.isConfirmedDead)) {
         return g;
       }
     }
 
-    // 第三优先级：包含目标集数（仅剩 0 做种条目时的最后尝试）
+    // 第三优先级：包含目标集数（仅剩 0 做种可播放条目时的最后尝试）
     for (final g in groups) {
-      if (matchingForGroup(g.subGroup).isNotEmpty) {
+      if (matchingPlayableForGroup(g.subGroup).isNotEmpty) {
         return g;
       }
     }
 
-    // 兜底：无任何组命中该集时优先返回首个非死种组
+    // 兜底：无任何组命中该集时优先返回首个非死种非原盘组
     return groups.where((g) => !g.isConfirmedDead).firstOrNull ?? groups.first;
   }
 
-  /// 在已锁定的固定字幕组内严格匹配目标集数；若该组未收录此集则返回 null（绝不静默跳组）
+  /// V4.3.4 切集/进播自动补位解析器：
+  /// - 优先在当前锁定字幕组内匹配目标集数的非原盘可播条目；
+  /// - 若当前锁定组缺该集（或仅含原盘目录），按当前 [priority] 自动切至第一个明确包含该集且非原盘的可用字幕组并上报切换来源。
+  static ({
+    TorrentSourceCandidate? candidate,
+    String? subGroup,
+    String? autoSwitchedFrom,
+  }) resolveEpisodeSwitchCandidate({
+    required List<TorrentSourceCandidate> allCandidates,
+    required String category,
+    required int targetEpisode,
+    required BtSourcePriority priority,
+    int fallbackEpisodeCount = 12,
+    String? lockedSubGroup,
+    String? preferredSubtitleTag,
+    String? preferredReleaseType,
+    String? preferredResolution,
+    Set<String> excludeSubGroups = const {},
+  }) {
+    final categoryPool = filterByCategory(allCandidates, category);
+
+    // 1. 尝试当前锁定组（跳过原盘目录）
+    if (lockedSubGroup != null && lockedSubGroup.trim().isNotEmpty) {
+      final lockedPick = pickBestFromLockedGroup(
+            categoryPool,
+            lockedSubGroup: lockedSubGroup,
+            episode: targetEpisode,
+            fallbackEpisodeCount: fallbackEpisodeCount,
+            skipRawDiscDumps: true,
+            preferredSubtitleTag: preferredSubtitleTag,
+            preferredReleaseType: preferredReleaseType,
+            preferredResolution: preferredResolution,
+          ) ??
+          pickBestFromLockedGroup(
+            allCandidates,
+            lockedSubGroup: lockedSubGroup,
+            episode: targetEpisode,
+            fallbackEpisodeCount: fallbackEpisodeCount,
+            skipRawDiscDumps: true,
+            preferredSubtitleTag: preferredSubtitleTag,
+            preferredReleaseType: preferredReleaseType,
+            preferredResolution: preferredResolution,
+          );
+      if (lockedPick != null) {
+        return (
+          candidate: lockedPick,
+          subGroup: lockedSubGroup,
+          autoSwitchedFrom: null,
+        );
+      }
+    }
+
+    // 2. 当前锁定组缺集（或未锁定）：按当前优先级自动补位到第一个包含目标集数且非原盘目录的可用组
+    final exclusions = <String>{
+      ...excludeSubGroups.map((s) => s.trim().toLowerCase()),
+      if (lockedSubGroup != null && lockedSubGroup.trim().isNotEmpty)
+        lockedSubGroup.trim().toLowerCase(),
+    };
+
+    for (final pool in [categoryPool, allCandidates]) {
+      if (pool.isEmpty) continue;
+      final groups = summarizeSourceGroups(
+        pool,
+        priority: priority,
+        targetEpisode: targetEpisode,
+        fallbackEpisodeCount: fallbackEpisodeCount,
+      ).where(
+        (g) =>
+            !g.isAllRawDiscDump &&
+            !exclusions.contains(g.subGroup.trim().toLowerCase()),
+      );
+
+      for (final g in groups) {
+        final pick = pickBestFromLockedGroup(
+          pool,
+          lockedSubGroup: g.subGroup,
+          episode: targetEpisode,
+          fallbackEpisodeCount: fallbackEpisodeCount,
+          skipRawDiscDumps: true,
+        );
+        if (pick != null) {
+          return (
+            candidate: pick,
+            subGroup: g.subGroup,
+            autoSwitchedFrom:
+                (lockedSubGroup != null && lockedSubGroup.trim().isNotEmpty)
+                    ? lockedSubGroup
+                    : null,
+          );
+        }
+      }
+    }
+
+    return (
+      candidate: null,
+      subGroup: lockedSubGroup,
+      autoSwitchedFrom: null,
+    );
+  }
+
+  /// 在已锁定的固定字幕组内严格匹配目标集数；若该组未收录此集则返回 null
   static TorrentSourceCandidate? pickBestFromLockedGroup(
     List<TorrentSourceCandidate> candidates, {
     required String lockedSubGroup,
     required int episode,
+    int fallbackEpisodeCount = 12,
+    bool skipRawDiscDumps = false,
     String? preferredSubtitleTag,
     String? preferredReleaseType,
     String? preferredResolution,
@@ -1960,7 +2249,14 @@ class MagnetSourceResolver {
         .where(
           (c) =>
               c.subGroup.trim().toLowerCase() == targetKey &&
-              c.matchesEpisode(episode),
+              (!skipRawDiscDumps ||
+                  !c.isRawDiscDumpFor(
+                    fallbackEpisodeCount: fallbackEpisodeCount,
+                  )) &&
+              c.matchesEpisode(
+                episode,
+                totalEpisodes: fallbackEpisodeCount,
+              ),
         )
         .toList();
     if (matches.isEmpty) return null;

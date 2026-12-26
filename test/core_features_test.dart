@@ -3649,4 +3649,176 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(find.byKey(const Key('player_theme_palette_panel')), findsNothing);
     });
   });
+
+  group('V4.3.4 Raw Disc Dump (BDMV/ISO) Guard, Single-Ep Movie & Missing-EP Auto-Fallback', () {
+    test('marks 89.70GB BDMV/BDISO/2BD+CD as isRawDiscDump, sinks it under BlurayFirst, and auto-locks playable BDRip (ReinForce)', () {
+      final bdmv89g = MagnetSourceResolver.analyzeCandidate(
+        title: '[U2-Rip] 超辉夜姬！ [BDMV][2BD+CD][89.70GB]',
+        link: 'magnet:?xt=urn:btih:3000000000000000000000000000000000000001',
+        torrentUrl: 'https://mikanime.tv/Download/bdmv89.torrent',
+        sizeBytes: (89.70 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Nyaa',
+        seeders: 45,
+      );
+      final reinforceBdrip = MagnetSourceResolver.analyzeCandidate(
+        title: '[ReinForce] 超辉夜姬！ (BDRip 1920x1080 x264 FLAC)[简中]',
+        link: 'magnet:?xt=urn:btih:3000000000000000000000000000000000000002',
+        torrentUrl: 'https://mikanime.tv/Download/reinforce.torrent',
+        sizeBytes: (4.60 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Mikan',
+        seeders: 16,
+      );
+      final webStandard = MagnetSourceResolver.analyzeCandidate(
+        title: '[LoliHouse] 超辉夜姬！ [WebRip 1080p HEVC-10bit][简繁内封]',
+        link: 'magnet:?xt=urn:btih:3000000000000000000000000000000000000003',
+        torrentUrl: 'https://mikanime.tv/Download/loliweb.torrent',
+        sizeBytes: (1.45 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Mikan',
+        seeders: 28,
+      );
+      // 28.90 GB 12集 BDRip 合集（均 2.41 GB/集）必须仍被识别为可播 BDRip，而非原盘目录
+      final vcbBatchRip = MagnetSourceResolver.analyzeCandidate(
+        title: '[VCB-Studio] 链锯人 [Ma10p_1080p][BDRip][x265_flac]',
+        link: 'magnet:?xt=urn:btih:3000000000000000000000000000000000000004',
+        torrentUrl: 'https://mikanime.tv/Download/vcb28g.torrent',
+        sizeBytes: (28.90 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Mikan',
+        seeders: 20,
+      );
+
+      expect(bdmv89g.isRawDiscDump, isTrue);
+      expect(bdmv89g.clarityBadge(fallbackEpisodeCount: 1).isRawDisc, isTrue);
+      expect(
+        bdmv89g.clarityBadge(fallbackEpisodeCount: 1).label,
+        '原盘目录 · 不适合直播',
+      );
+      expect(bdmv89g.formatCompactVolume(fallbackEpisodeCount: 1), '原盘 89.70 GB');
+
+      expect(reinforceBdrip.isRawDiscDump, isFalse);
+      expect(reinforceBdrip.isBlurayClass, isTrue);
+      expect(
+        reinforceBdrip.formatCompactVolume(fallbackEpisodeCount: 1),
+        '单集 4.60 GB',
+      );
+      expect(
+        reinforceBdrip.formatSizeAndBitrate(fallbackEpisodeCount: 1),
+        contains('单集/剧场版'),
+      );
+      expect(vcbBatchRip.isRawDiscDump, isFalse);
+
+      // 蓝光优先排序下：可播 BDRip(ReinForce) 第 1，普通源(LoliHouse) 第 2，BDMV 原盘(U2-Rip) 严格沉底至最后
+      final groups = MagnetSourceResolver.summarizeSourceGroups(
+        [bdmv89g, reinforceBdrip, webStandard],
+        priority: BtSourcePriority.blurayFirst,
+        targetEpisode: 1,
+        fallbackEpisodeCount: 1,
+      );
+      expect(
+        groups.map((g) => g.subGroup).toList(),
+        ['ReinForce', 'LoliHouse', 'U2-Rip'],
+      );
+      expect(groups.last.isAllRawDiscDump, isTrue);
+
+      // 自动推荐严格跳过原盘目录，锁定 ReinForce
+      final autoPick = MagnetSourceResolver.pickRecommendedGroup(
+        [bdmv89g, reinforceBdrip, webStandard],
+        targetEpisode: 1,
+        priority: BtSourcePriority.blurayFirst,
+        fallbackEpisodeCount: 1,
+      );
+      expect(autoPick, isNotNull);
+      expect(autoPick!.subGroup, 'ReinForce');
+
+      // 若全列表仅有 BDMV 原盘，绝不自动锁定
+      final onlyDiscPick = MagnetSourceResolver.pickRecommendedGroup(
+        [bdmv89g],
+        targetEpisode: 1,
+        priority: BtSourcePriority.blurayFirst,
+        fallbackEpisodeCount: 1,
+      );
+      expect(onlyDiscPick, isNull);
+    });
+
+    test('auto-switches away from locked group missing EP.08 to next available group and ranks covering groups on top', () {
+      // 当前锁定组 Nix-Raws 仅有 EP.01（缺 EP.08）
+      final nixEp01 = MagnetSourceResolver.analyzeCandidate(
+        title: '[Nix-Raws] 相反的你和我 - 01 [BDRip 1080p HEVC-10bit][简中]',
+        link: 'magnet:?xt=urn:btih:4000000000000000000000000000000000000001',
+        torrentUrl: 'https://mikanime.tv/Download/nix01.torrent',
+        sizeBytes: 850 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 30,
+      );
+      // 7³ACG 收录了 EP.08（BDRip）
+      final g73Ep08 = MagnetSourceResolver.analyzeCandidate(
+        title: '[7³ACG] 相反的你和我 - 08 [BDRip 1080p HEVC-10bit][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:4000000000000000000000000000000000000002',
+        torrentUrl: 'https://mikanime.tv/Download/73_08.torrent',
+        sizeBytes: 760 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 14,
+      );
+      // 喵萌奶茶屋 也收录了 EP.08（普通 WEB-DL）
+      final nekoEp08 = MagnetSourceResolver.analyzeCandidate(
+        title: '[喵萌奶茶屋] 相反的你和我 - 08 [WebRip 1080p][简日双语]',
+        link: 'magnet:?xt=urn:btih:4000000000000000000000000000000000000003',
+        torrentUrl: 'https://mikanime.tv/Download/neko_08.torrent',
+        sizeBytes: 340 * 1024 * 1024,
+        sourceSlotName: 'Mikan',
+        seeders: 40,
+      );
+      // 原盘目录即使名义上覆盖也不能被自动切过去
+      final rawDiscEp08 = MagnetSourceResolver.analyzeCandidate(
+        title: '[DiscRip] 相反的你和我 - 08 [BDMV][25GB]',
+        link: 'magnet:?xt=urn:btih:4000000000000000000000000000000000000004',
+        torrentUrl: 'https://mikanime.tv/Download/raw08.torrent',
+        sizeBytes: (25.0 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Nyaa',
+        seeders: 50,
+      );
+
+      final all = [nixEp01, g73Ep08, nekoEp08, rawDiscEp08];
+
+      // 1. 列表按目标集数 EP.08 排序：包含 EP.08 的 7³ACG / 喵萌奶茶屋 必须排在缺 EP.08 的 Nix-Raws 上方，原盘沉底
+      final rankedForEp08 = MagnetSourceResolver.summarizeSourceGroups(
+        all,
+        priority: BtSourcePriority.blurayFirst,
+        targetEpisode: 8,
+        fallbackEpisodeCount: 12,
+      );
+      expect(
+        rankedForEp08.map((g) => g.subGroup).toList(),
+        ['7³ACG', '喵萌奶茶屋', 'Nix-Raws', 'DiscRip'],
+      );
+      expect(rankedForEp08[0].coversTargetEpisode, isTrue);
+      expect(rankedForEp08[2].coversTargetEpisode, isFalse);
+      expect(rankedForEp08[3].isAllRawDiscDump, isTrue);
+
+      // 2. 在「蓝光优先」下，锁定 Nix-Raws 切到 EP.08 -> 自动切至 7³ACG，并上报 autoSwitchedFrom = Nix-Raws
+      final switchedBd = MagnetSourceResolver.resolveEpisodeSwitchCandidate(
+        allCandidates: all,
+        category: 'all',
+        targetEpisode: 8,
+        priority: BtSourcePriority.blurayFirst,
+        fallbackEpisodeCount: 12,
+        lockedSubGroup: 'Nix-Raws',
+      );
+      expect(switchedBd.candidate, isNotNull);
+      expect(switchedBd.subGroup, '7³ACG');
+      expect(switchedBd.autoSwitchedFrom, 'Nix-Raws');
+
+      // 3. 在「普通优先」下，锁定 Nix-Raws 切到 EP.08 -> 自动切至 喵萌奶茶屋
+      final switchedStd = MagnetSourceResolver.resolveEpisodeSwitchCandidate(
+        allCandidates: all,
+        category: 'all',
+        targetEpisode: 8,
+        priority: BtSourcePriority.standardFirst,
+        fallbackEpisodeCount: 12,
+        lockedSubGroup: 'Nix-Raws',
+      );
+      expect(switchedStd.candidate, isNotNull);
+      expect(switchedStd.subGroup, '喵萌奶茶屋');
+      expect(switchedStd.autoSwitchedFrom, 'Nix-Raws');
+    });
+  });
 }

@@ -640,9 +640,17 @@ class PlayerPageState extends State<PlayerPage> {
     });
     _errorSub = player.stream.error.listen((err) {
       if (mounted && err.trim().isNotEmpty) {
+        if (_sourceMode == PlayerSourceMode.bt && _activeBtCandidate != null) {
+          _failedBtSubGroups
+              .add(_activeBtCandidate!.subGroup.trim().toLowerCase());
+        }
         setState(() {
+          _isBusy = false;
+          _isRealMedia = false;
+          _hasFirstVideoFrame = false;
+          _btFailureCanFallback = _hasAlternativeBtGroup();
           _pipelineError = 'MPV 播放异常：$err';
-          _pipelineStatus = 'MPV 播放出错（可切换线路重试）';
+          _pipelineStatus = 'MPV 播放出错（可一键自动切下一可用线路）';
         });
       }
     });
@@ -921,8 +929,13 @@ class PlayerPageState extends State<PlayerPage> {
   // ==================== MODE 2: BT TORRSERVER ====================
 
   int _computeBtEpisodeCount() {
+    // V4.3.4 单集剧场版/OVA 严禁被 BDMV 原盘附带特典/CD 误撑成多集合集
+    if (widget.item.work.totalEpisodes <= 1) {
+      return 1;
+    }
     int maxEp = widget.item.work.totalEpisodes.clamp(1, 200);
     for (final c in _btCandidates) {
+      if (c.isRawDiscDumpFor(fallbackEpisodeCount: maxEp)) continue;
       if (!c.isBatchPack && c.episodeNumber != null && c.episodeNumber! > maxEp) {
         maxEp = c.episodeNumber!;
       }
@@ -944,9 +957,65 @@ class PlayerPageState extends State<PlayerPage> {
     return maxEp.clamp(1, 200);
   }
 
+  /// V4.3.4 点击原盘目录/镜像前的轻量确认（提醒改选 BDRip 压制版）
+  Future<bool> _confirmRawDiscPlayback(String groupOrTitle) async {
+    final p = AppThemePalette.of(context);
+    final res = await showDialog<bool>(
+      context: context,
+      useRootNavigator: true,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: p.surfaceElevated,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        title: Row(
+          children: [
+            const Icon(
+              Icons.disc_full_rounded,
+              color: Color(0xFFF59E0B),
+              size: 20,
+            ),
+            const SizedBox(width: 8),
+            Text(
+              '原盘目录 · 不适合边下边播',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: p.textPrimary,
+              ),
+            ),
+          ],
+        ),
+        content: Text(
+          '「$groupOrTitle」属于蓝光原盘目录/镜像（BDMV/ISO），体积庞大且文件结构复杂，边下边播极易缓冲失败。\n\n建议改选体积适中的 BDRip 压制版（.mkv/.mp4）。是否仍要尝试打开？',
+          style: TextStyle(fontSize: 13, height: 1.5, color: p.textSecondary),
+        ),
+        actions: [
+          ElevatedButton(
+            style: ElevatedButton.styleFrom(
+              backgroundColor: p.accent,
+              foregroundColor: p.onAccent,
+              elevation: 0,
+              shape: const StadiumBorder(),
+            ),
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('改选 BDRip 压制版'),
+          ),
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: Text(
+              '仍要尝试',
+              style: TextStyle(color: p.textMuted),
+            ),
+          ),
+        ],
+      ),
+    );
+    return res == true;
+  }
+
   Future<void> _selectFixedBtGroup(String? subGroup) async {
     if (subGroup == null || subGroup.trim().isEmpty) {
       setState(() {
+        _userManuallyLockedBtGroup = false;
         _lockedBtSubGroup = null;
         _lockedBtSubtitleTag = null;
         _lockedBtReleaseType = null;
@@ -957,14 +1026,24 @@ class PlayerPageState extends State<PlayerPage> {
       return;
     }
 
+    final epCount = _computeBtEpisodeCount();
     final key = subGroup.trim().toLowerCase();
     final groupItems = _btCandidates
         .where((c) => c.subGroup.trim().toLowerCase() == key)
         .toList();
+    final isAllRawDisc = groupItems.isNotEmpty &&
+        groupItems.every((c) => c.isRawDiscDumpFor(fallbackEpisodeCount: epCount));
+    if (isAllRawDisc) {
+      final proceed = await _confirmRawDiscPlayback(subGroup);
+      if (!proceed || !mounted) return;
+    }
+
     final pickedForCurrent = MagnetSourceResolver.pickBestFromLockedGroup(
       _btCandidates,
       lockedSubGroup: subGroup,
       episode: _activeEp,
+      fallbackEpisodeCount: epCount,
+      skipRawDiscDumps: !isAllRawDisc,
     );
     final seed = pickedForCurrent ??
         (groupItems.isNotEmpty
@@ -1003,9 +1082,11 @@ class PlayerPageState extends State<PlayerPage> {
       _failedBtSubGroups.clear();
     });
 
-    // 1. 快路径：多集/合集种子直接秒切同 hash 下目标集数 file_id
+    // 1. 快路径：多集/合集种子直接秒切同 hash 下目标集数 file_id（单集剧场版不触发合集秒切）
     final currentStream = _activeTorrStreamInfo;
-    if (currentStream != null && currentStream.videoFiles.length > 1) {
+    if (widget.item.work.totalEpisodes > 1 &&
+        currentStream != null &&
+        currentStream.videoFiles.length > 1) {
       final nextStream = TorrServerManager.buildStreamForEpisodeInActiveTorrent(
         currentStream,
         ep,
@@ -1049,66 +1130,50 @@ class PlayerPageState extends State<PlayerPage> {
       if (!mounted) return;
     }
 
-    // 3. 固定片源锁定路径
-    final lockedGroup = _lockedBtSubGroup;
-    if (lockedGroup != null && lockedGroup.isNotEmpty) {
-      final categoryPool =
-          MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
-      final lockedPick = MagnetSourceResolver.pickBestFromLockedGroup(
-            categoryPool,
-            lockedSubGroup: lockedGroup,
-            episode: ep,
-            preferredSubtitleTag: _lockedBtSubtitleTag,
-            preferredReleaseType: _lockedBtReleaseType,
-            preferredResolution: _lockedBtResolution,
-          ) ??
-          MagnetSourceResolver.pickBestFromLockedGroup(
-            _btCandidates,
-            lockedSubGroup: lockedGroup,
-            episode: ep,
-            preferredSubtitleTag: _lockedBtSubtitleTag,
-            preferredReleaseType: _lockedBtReleaseType,
-            preferredResolution: _lockedBtResolution,
-          );
-      if (lockedPick != null) {
-        if (autoPlay) {
-          await _playBtCandidate(lockedPick, targetEpisodeOverride: ep);
-        } else {
-          setState(() {
-            _pipelineStatus =
-                '固定片源「$lockedGroup」已定位 EP.${ep.toString().padLeft(2, '0')}';
-          });
-        }
-        return;
-      }
-
-      setState(() {
-        _pipelineStatus =
-            '「$lockedGroup」暂未收录 EP.${ep.toString().padLeft(2, '0')}，可切换其他字幕组';
-      });
-      widget.onShowToast(
-        '「$lockedGroup」暂无 EP.${ep.toString().padLeft(2, '0')}',
-      );
-      return;
-    }
-
-    // 4. 未锁定默认优选路径
-    final baseList =
-        MagnetSourceResolver.filterByCategory(_btCandidates, _btCategory);
-    final matched = MagnetSourceResolver.rankAndFilterForEpisode(
-      baseList.isNotEmpty ? baseList : _btCandidates,
-      episode: ep,
-      preferredSubGroup: _activeBtCandidate?.subGroup,
-      onlyMatching: true,
+    // 3. V4.3.4 锁定匹配 + 缺集自动补位切组（跳过原盘目录，按当前优先级自动切换至包含目标集数的可用组）
+    final epCount = _computeBtEpisodeCount();
+    final resolved = MagnetSourceResolver.resolveEpisodeSwitchCandidate(
+      allCandidates: _btCandidates,
+      category: _btCategory,
+      targetEpisode: ep,
+      priority: widget.controller.btSourcePriority,
+      fallbackEpisodeCount: epCount,
+      lockedSubGroup: _lockedBtSubGroup,
+      preferredSubtitleTag: _lockedBtSubtitleTag,
+      preferredReleaseType: _lockedBtReleaseType,
+      preferredResolution: _lockedBtResolution,
     );
 
-    if (matched.isNotEmpty && matched.first.matchesEpisode(ep)) {
+    if (resolved.candidate != null) {
+      final picked = resolved.candidate!;
+      final nextGroup = resolved.subGroup ?? picked.subGroup;
+      if (resolved.autoSwitchedFrom != null) {
+        setState(() {
+          _lockedBtSubGroup = nextGroup;
+          _lockedBtSubtitleTag = picked.subtitleTag;
+          _lockedBtReleaseType = picked.releaseType;
+          _lockedBtResolution = picked.resolution;
+          _pipelineStatus =
+              '${resolved.autoSwitchedFrom} 暂缺 EP.${ep.toString().padLeft(2, '0')}，已自动切换至 $nextGroup';
+        });
+        widget.onShowToast(
+          '${resolved.autoSwitchedFrom} 暂缺 EP.${ep.toString().padLeft(2, '0')}，已自动切换至 $nextGroup',
+        );
+      } else if (_lockedBtSubGroup == null) {
+        setState(() {
+          _lockedBtSubGroup = nextGroup;
+          _lockedBtSubtitleTag = picked.subtitleTag;
+          _lockedBtReleaseType = picked.releaseType;
+          _lockedBtResolution = picked.resolution;
+        });
+      }
+
       if (autoPlay) {
-        await _playBtCandidate(matched.first, targetEpisodeOverride: ep);
-      } else {
+        await _playBtCandidate(picked, targetEpisodeOverride: ep);
+      } else if (resolved.autoSwitchedFrom == null) {
         setState(() {
           _pipelineStatus =
-              '已切换至第 ${ep.toString().padLeft(2, '0')} 集（共匹配 ${matched.length} 条源）';
+              '固定片源「$nextGroup」已定位 EP.${ep.toString().padLeft(2, '0')}';
         });
       }
       return;
@@ -1116,9 +1181,9 @@ class PlayerPageState extends State<PlayerPage> {
 
     setState(() {
       _pipelineStatus =
-          '暂未找到第 ${ep.toString().padLeft(2, '0')} 集，可点「重新检索」或换源';
+          '暂未找到第 ${ep.toString().padLeft(2, '0')} 集可用片源，可点「重新检索」或换源';
     });
-    widget.onShowToast('当前列表暂无 EP.${ep.toString().padLeft(2, '0')}');
+    widget.onShowToast('当前列表暂无 EP.${ep.toString().padLeft(2, '0')} 可播片源');
   }
 
   void _selectBtCategory(String category) {
@@ -1227,6 +1292,7 @@ class PlayerPageState extends State<PlayerPage> {
     final groups = MagnetSourceResolver.summarizeSourceGroups(
       activePool,
       priority: priority,
+      targetEpisode: _activeEp,
       fallbackEpisodeCount: epCount,
     );
     final recommended = MagnetSourceResolver.pickRecommendedGroup(
@@ -1240,7 +1306,8 @@ class PlayerPageState extends State<PlayerPage> {
         groups.any(
           (g) =>
               g.subGroup.trim().toLowerCase() == curLockedKey &&
-              g.coversEpisode(_activeEp),
+              !g.isAllRawDiscDump &&
+              g.coversEpisode(_activeEp, totalEpisodes: epCount),
         );
 
     setState(() {
@@ -2593,9 +2660,10 @@ class PlayerPageState extends State<PlayerPage> {
   Widget _buildVideoViewport({required bool inCinemaMode}) {
     final p = AppThemePalette.of(context);
     final work = widget.item.work;
-    final showBackdropOverlay = !_isRealMedia || !_hasFirstVideoFrame;
-    final showLoadingIndicator =
-        _isBusy || (_isRealMedia && !_hasFirstVideoFrame);
+    final showBackdropOverlay =
+        !_isRealMedia || !_hasFirstVideoFrame || _pipelineError != null;
+    final showLoadingIndicator = _pipelineError == null &&
+        (_isBusy || (_isRealMedia && !_hasFirstVideoFrame));
 
     return Listener(
       behavior: HitTestBehavior.translucent,
@@ -2813,16 +2881,28 @@ class PlayerPageState extends State<PlayerPage> {
                                       ),
                                     ),
                                   ),
-                                  // V4.3 BT 超时/元数据失败一键切换下一可用字幕组
+                                  // V4.3.4 播放/起流失败一键自动顺延下一可用线路（支持 BT 与在线模式）
                                   if (_pipelineError != null &&
-                                      _sourceMode == PlayerSourceMode.bt) ...[
+                                      (_sourceMode == PlayerSourceMode.bt ||
+                                          _sourceMode ==
+                                              PlayerSourceMode.online)) ...[
                                     const SizedBox(height: 14),
                                     Wrap(
                                       spacing: 10,
                                       runSpacing: 8,
                                       alignment: WrapAlignment.center,
                                       children: [
-                                        if (_btFailureCanFallback)
+                                        if ((_sourceMode ==
+                                                    PlayerSourceMode.bt &&
+                                                (_btFailureCanFallback ||
+                                                    _hasAlternativeBtGroup())) ||
+                                            (_sourceMode ==
+                                                    PlayerSourceMode.online &&
+                                                (_onlineRoads.length > 1 ||
+                                                    widget.controller
+                                                            .enabledKazumiRules
+                                                            .length >
+                                                        1)))
                                           ElevatedButton.icon(
                                             style: ElevatedButton.styleFrom(
                                               backgroundColor: p.accent,
@@ -2835,14 +2915,16 @@ class PlayerPageState extends State<PlayerPage> {
                                                 vertical: 10,
                                               ),
                                             ),
-                                            onPressed:
-                                                _switchToNextAvailableBtGroup,
+                                            onPressed: _sourceMode ==
+                                                    PlayerSourceMode.bt
+                                                ? _switchToNextAvailableBtGroup
+                                                : _switchToNextOnlineRoute,
                                             icon: const Icon(
                                               Icons.swap_horiz_rounded,
                                               size: 17,
                                             ),
                                             label: const Text(
-                                              '一键切换下一可用字幕组',
+                                              '自动切下一可用线路',
                                               style: TextStyle(
                                                 fontSize: 12.5,
                                                 fontWeight: FontWeight.w700,
@@ -4382,6 +4464,7 @@ class PlayerPageState extends State<PlayerPage> {
     final sourceGroups = MagnetSourceResolver.summarizeSourceGroups(
       categoryFiltered,
       priority: activePriority,
+      targetEpisode: _activeEp,
       fallbackEpisodeCount: epCount,
     );
     final lockedKey = _lockedBtSubGroup?.trim().toLowerCase();
@@ -4723,11 +4806,15 @@ class PlayerPageState extends State<PlayerPage> {
                     : g.representative;
                 final clarity =
                     rep.clarityBadge(fallbackEpisodeCount: epCount);
-                final isHighBitrate =
+                final isRawDisc = g.isAllRawDiscDump || clarity.isRawDisc;
+                final isHighBitrate = !isRawDisc &&
                     rep.isHighBitratePack(fallbackEpisodeCount: epCount);
+                final missingActiveEp = epCount > 1 &&
+                    !g.coversEpisode(_activeEp, totalEpisodes: epCount);
                 final seed = rep.seederStatus;
                 final isGoodSpeed = seed.level == 'fast' || seed.level == 'ok';
-                final isLowHealth = g.isLowHealth || rep.isLowHealth;
+                final isLowHealth =
+                    g.isLowHealth || rep.isLowHealth || isRawDisc;
                 final hasFailedEp = _failedBtSubGroups.contains(groupKey);
                 final hasTag = g.sampleSubtitleTag.isNotEmpty &&
                     g.sampleSubtitleTag != '外挂/未知';
@@ -4740,7 +4827,8 @@ class PlayerPageState extends State<PlayerPage> {
                     message: hoverTip,
                     waitDuration: const Duration(milliseconds: 350),
                     child: Opacity(
-                      opacity: (isLowHealth || hasFailedEp) && !isSelected
+                      opacity: (isLowHealth || hasFailedEp || missingActiveEp) &&
+                              !isSelected
                           ? 0.56
                           : 1.0,
                       child: MouseRegion(
@@ -4847,21 +4935,37 @@ class PlayerPageState extends State<PlayerPage> {
                                               children: [
                                                 _MiniStatusBadge(
                                                   label: clarity.label,
-                                                  bg: clarity.isBluray
-                                                      ? const Color(0x2CF59E0B)
-                                                      : (clarity.isEconomy
-                                                          ? p.surfaceSubtle
-                                                          : p.accentSoft),
-                                                  fg: clarity.isBluray
+                                                  bg: isRawDisc
+                                                      ? const Color(0x28F97316)
+                                                      : (clarity.isBluray
+                                                          ? const Color(
+                                                              0x2CF59E0B)
+                                                          : (clarity.isEconomy
+                                                              ? p.surfaceSubtle
+                                                              : p.accentSoft)),
+                                                  fg: isRawDisc
                                                       ? (p.isDark
                                                           ? const Color(
-                                                              0xFFFBBF24)
+                                                              0xFFFDBA74)
                                                           : const Color(
-                                                              0xFFB45309))
-                                                      : (clarity.isEconomy
-                                                          ? p.textMuted
-                                                          : p.accentText),
+                                                              0xFFC2410C))
+                                                      : (clarity.isBluray
+                                                          ? (p.isDark
+                                                              ? const Color(
+                                                                  0xFFFBBF24)
+                                                              : const Color(
+                                                                  0xFFB45309))
+                                                          : (clarity.isEconomy
+                                                              ? p.textMuted
+                                                              : p.accentText)),
                                                 ),
+                                                if (missingActiveEp)
+                                                  _MiniStatusBadge(
+                                                    label:
+                                                        '缺 EP.${_activeEp.toString().padLeft(2, '0')}',
+                                                    bg: p.surfaceSubtle,
+                                                    fg: p.textMuted,
+                                                  ),
                                                 if (isHighBitrate)
                                                   _MiniStatusBadge(
                                                     label: '高码大包',
@@ -5291,6 +5395,7 @@ class PlayerPageState extends State<PlayerPage> {
                         ),
                       ),
                       if (_sourceMode == PlayerSourceMode.bt &&
+                          widget.item.work.totalEpisodes > 1 &&
                           _activeTorrStreamInfo != null &&
                           _activeTorrStreamInfo!.videoFiles.length > 1) ...[
                         const SizedBox(width: 8),
