@@ -647,18 +647,20 @@ class _AmbientBlurBackdrop extends StatelessWidget {
       ),
     );
 
-    return ClipRect(
-      child: SizedBox.expand(
-        child: blurSigma <= 0.5
-            ? fullCoverImage
-            : ImageFiltered(
-                imageFilter: ImageFilter.blur(
-                  sigmaX: blurSigma,
-                  sigmaY: blurSigma,
-                  tileMode: TileMode.clamp,
+    return RepaintBoundary(
+      child: ClipRect(
+        child: SizedBox.expand(
+          child: blurSigma <= 0.5
+              ? fullCoverImage
+              : ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: blurSigma,
+                    sigmaY: blurSigma,
+                    tileMode: TileMode.clamp,
+                  ),
+                  child: fullCoverImage,
                 ),
-                child: fullCoverImage,
-              ),
+        ),
       ),
     );
   }

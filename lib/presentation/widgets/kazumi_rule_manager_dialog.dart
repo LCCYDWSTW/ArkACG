@@ -71,54 +71,63 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
     final ctrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFFF4F7FA),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          '粘贴 Kazumi JSON 规则',
-          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
-        ),
-        content: SizedBox(
-          width: 520,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '支持粘贴单条规则对象 {...} 或多条规则数组 [...]（兼容标准 Kazumi 字段：name、baseURL、searchURL、searchList、chapterRoads 等）。',
-                style: TextStyle(fontSize: 11.5, color: RhodesPalette.textMuted),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: ctrl,
-                maxLines: 10,
-                style: RhodesPalette.mono(
-                  fontSize: 11.5,
-                  color: RhodesPalette.textMain,
-                ),
-                decoration: const InputDecoration(
-                  hintText: '{\n  "name": "示例纯净站",\n  "baseURL": "https://...",\n  ...\n}',
-                  border: OutlineInputBorder(),
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: RhodesPalette.accentCyan,
-              foregroundColor: Colors.white,
+      builder: (ctx) {
+        final pal = AppThemePalette.of(ctx);
+        return AlertDialog(
+          backgroundColor: pal.surfaceElevated,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            '粘贴 Kazumi JSON 规则',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: pal.textPrimary,
             ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('解析并导入'),
           ),
-        ],
-      ),
+          content: SizedBox(
+            width: 520,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '支持粘贴单条规则对象 {...} 或多条规则数组 [...]（兼容标准 Kazumi 字段：name、baseURL、searchURL、searchList、chapterRoads 等）。',
+                  style: TextStyle(fontSize: 11.5, color: pal.textMuted),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: ctrl,
+                  maxLines: 10,
+                  style: RhodesPalette.mono(
+                    fontSize: 11.5,
+                    color: pal.textPrimary,
+                  ),
+                  decoration: const InputDecoration(
+                    hintText:
+                        '{\n  "name": "示例纯净站",\n  "baseURL": "https://...",\n  ...\n}',
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: pal.accent,
+                foregroundColor: pal.onAccent,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('解析并导入'),
+            ),
+          ],
+        );
+      },
     );
 
     if (ok == true && ctrl.text.trim().isNotEmpty) {
@@ -137,51 +146,59 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
     final urlCtrl = TextEditingController();
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFFF4F7FA),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          '订阅自定义 Kazumi 规则仓库 URL',
-          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
-        ),
-        content: SizedBox(
-          width: 480,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '输入指向 Kazumi JSON 规则文件或规则数组清单的 HTTP(S) 地址（软件本体不内置任何外站，完全由你自行订阅）。',
-                style: TextStyle(fontSize: 11.5, color: RhodesPalette.textMuted),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: urlCtrl,
-                decoration: const InputDecoration(
-                  labelText: '规则 JSON / 仓库 URL',
-                  hintText: 'https://raw.githubusercontent.com/.../rules.json',
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-            ],
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: RhodesPalette.accentCyan,
-              foregroundColor: Colors.white,
+      builder: (ctx) {
+        final pal = AppThemePalette.of(ctx);
+        return AlertDialog(
+          backgroundColor: pal.surfaceElevated,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+          title: Text(
+            '订阅自定义 Kazumi 规则仓库 URL',
+            style: TextStyle(
+              fontSize: 15.5,
+              fontWeight: FontWeight.w700,
+              color: pal.textPrimary,
             ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('立即拉取'),
           ),
-        ],
-      ),
+          content: SizedBox(
+            width: 480,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '输入指向 Kazumi JSON 规则文件或规则数组清单的 HTTP(S) 地址（软件本体不内置任何外站，完全由你自行订阅）。',
+                  style: TextStyle(fontSize: 11.5, color: pal.textMuted),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: urlCtrl,
+                  decoration: const InputDecoration(
+                    labelText: '规则 JSON / 仓库 URL',
+                    hintText: 'https://raw.githubusercontent.com/.../rules.json',
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: pal.accent,
+                foregroundColor: pal.onAccent,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('立即拉取'),
+            ),
+          ],
+        );
+      },
     );
 
     if (ok == true && urlCtrl.text.trim().isNotEmpty) {
@@ -228,89 +245,100 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
     return showDialog<List<KazumiRepoIndexEntry>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFFF4F7FA),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Row(
-            children: [
-              const Expanded(
-                child: Text(
-                  '勾选要批量导入的规则',
-                  style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                ),
-              ),
-              TextButton(
-                onPressed: () => setLocal(() {
-                  if (checked.length == entries.length) {
-                    checked.clear();
-                  } else {
-                    checked.addAll(List.generate(entries.length, (i) => i));
-                  }
-                }),
-                child: Text(
-                  checked.length == entries.length ? '全不选' : '全选',
-                  style: const TextStyle(fontSize: 12),
-                ),
-              ),
-            ],
-          ),
-          content: SizedBox(
-            width: 480,
-            height: 360,
-            child: ListView.separated(
-              itemCount: entries.length,
-              separatorBuilder: (_, _) =>
-                  const Divider(height: 1, color: RhodesPalette.hairline),
-              itemBuilder: (_, idx) {
-                final e = entries[idx];
-                final isSel = checked.contains(idx);
-                return CheckboxListTile(
-                  dense: true,
-                  value: isSel,
-                  activeColor: RhodesPalette.accentCyan,
-                  title: Text(
-                    e.name,
-                    style: const TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w600,
+        builder: (ctx, setLocal) {
+          final pal = AppThemePalette.of(ctx);
+          return AlertDialog(
+            backgroundColor: pal.surfaceElevated,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '勾选要批量导入的规则',
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      color: pal.textPrimary,
                     ),
                   ),
-                  subtitle: Text(
-                    'v${e.version}${e.author.isNotEmpty ? ' · ${e.author}' : ''}${e.useNativePlayer ? ' · 支持原生MPV' : ''}',
-                    style: RhodesPalette.mono(fontSize: 10.5),
-                  ),
-                  onChanged: (v) => setLocal(() {
-                    if (v == true) {
-                      checked.add(idx);
+                ),
+                TextButton(
+                  onPressed: () => setLocal(() {
+                    if (checked.length == entries.length) {
+                      checked.clear();
                     } else {
-                      checked.remove(idx);
+                      checked.addAll(List.generate(entries.length, (i) => i));
                     }
                   }),
-                );
-              },
+                  child: Text(
+                    checked.length == entries.length ? '全不选' : '全选',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ],
             ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx),
-              child: const Text('取消'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: RhodesPalette.accentCyan,
-                foregroundColor: Colors.white,
-              ),
-              onPressed: checked.isEmpty
-                  ? null
-                  : () => Navigator.pop(
-                        ctx,
-                        checked.map((i) => entries[i]).toList(),
+            content: SizedBox(
+              width: 480,
+              height: 360,
+              child: ListView.separated(
+                itemCount: entries.length,
+                separatorBuilder: (_, _) =>
+                    Divider(height: 1, color: pal.hairline),
+                itemBuilder: (_, idx) {
+                  final e = entries[idx];
+                  final isSel = checked.contains(idx);
+                  return CheckboxListTile(
+                    dense: true,
+                    value: isSel,
+                    activeColor: pal.accent,
+                    title: Text(
+                      e.name,
+                      style: TextStyle(
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                        color: pal.textPrimary,
                       ),
-              child: Text('批量导入所选 (${checked.length})'),
+                    ),
+                    subtitle: Text(
+                      'v${e.version}${e.author.isNotEmpty ? ' · ${e.author}' : ''}${e.useNativePlayer ? ' · 支持原生MPV' : ''}',
+                      style: RhodesPalette.mono(
+                        fontSize: 10.5,
+                        color: pal.textMuted,
+                      ),
+                    ),
+                    onChanged: (v) => setLocal(() {
+                      if (v == true) {
+                        checked.add(idx);
+                      } else {
+                        checked.remove(idx);
+                      }
+                    }),
+                  );
+                },
+              ),
             ),
-          ],
-        ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('取消'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: pal.accent,
+                  foregroundColor: pal.onAccent,
+                ),
+                onPressed: checked.isEmpty
+                    ? null
+                    : () => Navigator.pop(
+                          ctx,
+                          checked.map((i) => entries[i]).toList(),
+                        ),
+                child: Text('批量导入所选 (${checked.length})'),
+              ),
+            ],
+          );
+        },
       ),
     );
   }
@@ -325,73 +353,83 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setLocal) => AlertDialog(
-          backgroundColor: const Color(0xFFF4F7FA),
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-          title: Text(
-            '编辑规则：${rule.name}',
-            style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-          ),
-          content: SizedBox(
-            width: 520,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                TextField(
-                  controller: domainCtrl,
-                  decoration: const InputDecoration(
-                    labelText: '站点域名 / baseURL（换网址秒修，自动同步更新 searchURL）',
-                    border: OutlineInputBorder(),
-                    isDense: true,
-                  ),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    Checkbox(
-                      value: advancedJson,
-                      activeColor: RhodesPalette.accentCyan,
-                      onChanged: (v) =>
-                          setLocal(() => advancedJson = v ?? false),
-                    ),
-                    const Text(
-                      '展开编辑完整 Kazumi JSON（XPath / Referer / UA）',
-                      style: TextStyle(fontSize: 12),
-                    ),
-                  ],
-                ),
-                if (advancedJson)
-                  TextField(
-                    controller: jsonCtrl,
-                    maxLines: 10,
-                    style: RhodesPalette.mono(
-                      fontSize: 11,
-                      color: RhodesPalette.textMain,
-                    ),
-                    decoration: const InputDecoration(
-                      border: OutlineInputBorder(),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(ctx, false),
-              child: const Text('取消'),
-            ),
-            ElevatedButton(
-              style: ElevatedButton.styleFrom(
-                backgroundColor: RhodesPalette.accentCyan,
-                foregroundColor: Colors.white,
+        builder: (ctx, setLocal) {
+          final pal = AppThemePalette.of(ctx);
+          return AlertDialog(
+            backgroundColor: pal.surfaceElevated,
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+            title: Text(
+              '编辑规则：${rule.name}',
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: pal.textPrimary,
               ),
-              onPressed: () => Navigator.pop(ctx, true),
-              child: const Text('保存修改'),
             ),
-          ],
-        ),
+            content: SizedBox(
+              width: 520,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  TextField(
+                    controller: domainCtrl,
+                    decoration: const InputDecoration(
+                      labelText: '站点域名 / baseURL（换网址秒修，自动同步更新 searchURL）',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: advancedJson,
+                        activeColor: pal.accent,
+                        onChanged: (v) =>
+                            setLocal(() => advancedJson = v ?? false),
+                      ),
+                      Text(
+                        '展开编辑完整 Kazumi JSON（XPath / Referer / UA）',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: pal.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                  if (advancedJson)
+                    TextField(
+                      controller: jsonCtrl,
+                      maxLines: 10,
+                      style: RhodesPalette.mono(
+                        fontSize: 11,
+                        color: pal.textPrimary,
+                      ),
+                      decoration: const InputDecoration(
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('取消'),
+              ),
+              ElevatedButton(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: pal.accent,
+                  foregroundColor: pal.onAccent,
+                ),
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('保存修改'),
+              ),
+            ],
+          );
+        },
       ),
     );
 
@@ -443,22 +481,27 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
   Widget build(BuildContext context) {
     final rules = widget.controller.kazumiRules;
 
+    final pal = AppThemePalette.of(context);
     return Dialog(
       backgroundColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 820, maxHeight: 680),
         child: FrostedGlassBox(
-          blur: 26,
           borderRadius: BorderRadius.circular(20),
-          color: const Color(0xF0F4F7FA),
-          borderColor: Colors.white,
+          color: pal.surfaceElevated,
+          borderColor: pal.glassBorder,
           child: Column(
             children: [
-              // Pure white header bar
+              // Themed header bar
               Container(
                 height: 46,
-                color: Colors.white,
+                decoration: BoxDecoration(
+                  color: pal.surface,
+                  borderRadius: const BorderRadius.vertical(
+                    top: Radius.circular(19),
+                  ),
+                ),
                 padding: const EdgeInsets.symmetric(horizontal: 20),
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -470,28 +513,32 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                           style: RhodesPalette.mono(
                             fontSize: 12.5,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.accentCyanDark,
+                            color: pal.accentText,
                           ),
                         ),
                         const SizedBox(width: 10),
-                        const Text(
+                        Text(
                           '在线纯净源规则管理（兼容 Kazumi JSON）',
                           style: TextStyle(
                             fontSize: 14,
                             fontWeight: FontWeight.w700,
-                            color: RhodesPalette.textMain,
+                            color: pal.textPrimary,
                           ),
                         ),
                       ],
                     ),
                     IconButton(
                       onPressed: () => Navigator.pop(context),
-                      icon: const Icon(Icons.close_rounded, size: 18),
+                      icon: Icon(
+                        Icons.close_rounded,
+                        size: 18,
+                        color: pal.textSecondary,
+                      ),
                     ),
                   ],
                 ),
               ),
-              const Divider(height: 1, color: RhodesPalette.hairline),
+              Divider(height: 1, color: pal.hairline),
 
               // Import toolbar
               Padding(
@@ -503,8 +550,8 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                   children: [
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
-                        backgroundColor: RhodesPalette.accentCyan,
-                        foregroundColor: Colors.white,
+                        backgroundColor: pal.accent,
+                        foregroundColor: pal.onAccent,
                         elevation: 0,
                         shape: const StadiumBorder(),
                       ),
@@ -517,8 +564,9 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: RhodesPalette.textMain,
+                        backgroundColor: pal.surfaceMuted,
+                        foregroundColor: pal.textPrimary,
+                        side: BorderSide(color: pal.cardBorder),
                         shape: const StadiumBorder(),
                       ),
                       onPressed: _importingRepo ? null : _showSubscribeRepoDialog,
@@ -530,8 +578,9 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                     ),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
-                        backgroundColor: Colors.white,
-                        foregroundColor: RhodesPalette.textMain,
+                        backgroundColor: pal.surfaceMuted,
+                        foregroundColor: pal.textPrimary,
+                        side: BorderSide(color: pal.cardBorder),
                         shape: const StadiumBorder(),
                       ),
                       onPressed: _showPasteJsonDialog,
@@ -543,7 +592,10 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                     ),
                     Text(
                       '共 ${rules.length} 条（已启用 ${rules.where((r) => r.enabled).length} 条）',
-                      style: RhodesPalette.mono(fontSize: 11),
+                      style: RhodesPalette.mono(
+                        fontSize: 11,
+                        color: pal.textMuted,
+                      ),
                     ),
                   ],
                 ),

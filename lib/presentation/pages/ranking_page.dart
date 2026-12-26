@@ -79,9 +79,15 @@ class RankingSection extends StatefulWidget {
     this.selectedPastQuarter,
     this.isLoadingPastQuarter = false,
     this.onSelectPastQuarter,
-    this.sortMode = 'rank',
+    this.sortMode = 'heat',
     this.isLoadingSortMode = false,
     this.onSelectSortMode,
+    this.rankingSource = 'anilist',
+    this.onSelectRankingSource,
+    this.anilistAllSubMode = 'trending',
+    this.onSelectAniListAllSubMode,
+    this.bangumiEraFilter = 'all',
+    this.onSelectBangumiEraFilter,
     this.galleryStyle = 'stacked',
     this.rankingError,
     this.onRetryRanking,
@@ -102,6 +108,12 @@ class RankingSection extends StatefulWidget {
   final String sortMode; // 'heat' | 'rank'
   final bool isLoadingSortMode;
   final Future<void> Function(String mode)? onSelectSortMode;
+  final String rankingSource; // 'anilist' | 'bangumi'
+  final Future<void> Function(String source)? onSelectRankingSource;
+  final String anilistAllSubMode; // 'trending' | 'popularity'
+  final Future<void> Function(String subMode)? onSelectAniListAllSubMode;
+  final String bangumiEraFilter; // 'all' | 'recent3' | 'recent10'
+  final Future<void> Function(String era)? onSelectBangumiEraFilter;
   final String galleryStyle; // 'stacked' | 'flat'
   final String? rankingError;
   final VoidCallback? onRetryRanking;
@@ -389,6 +401,138 @@ class _RankingSectionState extends State<RankingSection> {
     );
   }
 
+  Widget _buildSourceToggle() {
+    final p = AppThemePalette.of(context);
+    final isAniList = widget.rankingSource == 'anilist';
+    return FrostedGlassBox(
+      borderRadius: BorderRadius.circular(999),
+      color: p.glassPill,
+      borderColor: p.glassBorder,
+      padding: const EdgeInsets.all(3.5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _sortModePill(
+            label: 'AniList 流行',
+            icon: Icons.trending_up_rounded,
+            active: isAniList,
+            onTap: () {
+              if (!isAniList) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectRankingSource?.call('anilist');
+              }
+            },
+          ),
+          const SizedBox(width: 3),
+          _sortModePill(
+            label: 'Bangumi',
+            icon: Icons.auto_awesome_mosaic_rounded,
+            active: !isAniList,
+            onTap: () {
+              if (isAniList) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectRankingSource?.call('bangumi');
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAniListAllSubModeToggle() {
+    final p = AppThemePalette.of(context);
+    final isTrending = widget.anilistAllSubMode == 'trending';
+    return FrostedGlassBox(
+      borderRadius: BorderRadius.circular(999),
+      color: p.glassPill,
+      borderColor: p.glassBorder,
+      padding: const EdgeInsets.all(3.5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _sortModePill(
+            label: '当下热播',
+            icon: Icons.bolt_rounded,
+            active: isTrending,
+            onTap: () {
+              if (!isTrending) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectAniListAllSubMode?.call('trending');
+              }
+            },
+          ),
+          const SizedBox(width: 3),
+          _sortModePill(
+            label: '人气总榜',
+            icon: Icons.leaderboard_rounded,
+            active: !isTrending,
+            onTap: () {
+              if (isTrending) {
+                setState(() => _expandTo50 = false);
+                widget.onSelectAniListAllSubMode?.call('popularity');
+              }
+            },
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBangumiEraToggle() {
+    final p = AppThemePalette.of(context);
+    const eras = [
+      ('recent3', '近 3 年'),
+      ('recent10', '近 10 年'),
+      ('all', '全历史'),
+    ];
+    return FrostedGlassBox(
+      borderRadius: BorderRadius.circular(999),
+      color: p.glassPill,
+      borderColor: p.glassBorder,
+      padding: const EdgeInsets.all(3.5),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: eras.map((e) {
+          final active = widget.bangumiEraFilter == e.$1;
+          return Padding(
+            padding: EdgeInsets.only(right: e.$1 == 'all' ? 0 : 3),
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () {
+                  if (!active) {
+                    setState(() => _expandTo50 = false);
+                    widget.onSelectBangumiEraFilter?.call(e.$1);
+                  }
+                },
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 160),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: active ? p.accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    e.$2,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+                      color: active ? p.onAccent : p.textSecondary,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = AppThemePalette.of(context);
@@ -402,28 +546,31 @@ class _RankingSectionState extends State<RankingSection> {
 
     final viewportHeight = MediaQuery.sizeOf(context).height;
     final galleryHeight = (viewportHeight * 0.52).clamp(400.0, 480.0);
-    final modePrefix = widget.sortMode == 'heat' ? 'heat_' : '';
+    final isAniList = widget.rankingSource == 'anilist';
     final galleryCategoryKey = _selectedCat == 'past'
-        ? '${modePrefix}past_${_activePastQuarter.key}'
-        : '$modePrefix$_selectedCat';
+        ? 'past_${_activePastQuarter.key}'
+        : _selectedCat;
+    final galleryResetToken =
+        '${widget.rankingSource}_${widget.anilistAllSubMode}_${widget.bangumiEraFilter}_${widget.sortMode}';
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(28, 36, 28, 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Section Header + 双榜维度切换（「人气热度」|「口碑评分」）+ 「过去季度」历史季度选择条
+          // Section Header + 数据源切换（「AniList 流行」|「Bangumi」）+ 维度/年代/过去季度快选
           Wrap(
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 14,
+            spacing: 12,
             runSpacing: 10,
             children: [
-              Row(
-                mainAxisSize: MainAxisSize.min,
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 10,
+                runSpacing: 8,
                 children: [
                   FrostedGlassBox(
-                    blur: 20,
                     borderRadius: BorderRadius.circular(999),
                     color: p.glassPill,
                     borderColor: p.glassBorder,
@@ -450,8 +597,16 @@ class _RankingSectionState extends State<RankingSection> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  _buildSortModeToggle(),
+                  _buildSourceToggle(),
+                  if (!(isAniList &&
+                      _selectedCat == 'all' &&
+                      widget.anilistAllSubMode == 'trending'))
+                    _buildSortModeToggle(),
+                  if (isAniList && _selectedCat == 'all')
+                    _buildAniListAllSubModeToggle(),
+                  if (!isAniList &&
+                      (_selectedCat == 'all' || _selectedCat == 'movie'))
+                    _buildBangumiEraToggle(),
                 ],
               ),
               if (_selectedCat == 'past') _buildPastQuarterSelectorBar(),
@@ -490,6 +645,7 @@ class _RankingSectionState extends State<RankingSection> {
 
               final gallery = _RankingCarouselGallery(
                 categoryKey: galleryCategoryKey,
+                resetToken: galleryResetToken,
                 items: top5,
                 isLoading: widget.isLoadingSortMode ||
                     (_selectedCat == 'past' && widget.isLoadingPastQuarter),
@@ -770,6 +926,7 @@ class _RankingSectionState extends State<RankingSection> {
 class _RankingCarouselGallery extends StatefulWidget {
   const _RankingCarouselGallery({
     required this.categoryKey,
+    this.resetToken = '',
     required this.items,
     this.isLoading = false,
     required this.galleryHeight,
@@ -780,6 +937,7 @@ class _RankingCarouselGallery extends StatefulWidget {
   });
 
   final String categoryKey;
+  final String resetToken;
   final List<AnimeShowcaseItem> items;
   final bool isLoading;
   final double galleryHeight;
@@ -822,7 +980,8 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
   @override
   void didUpdateWidget(covariant _RankingCarouselGallery oldWidget) {
     super.didUpdateWidget(oldWidget);
-    final categoryChanged = widget.categoryKey != oldWidget.categoryKey;
+    final categoryChanged = widget.categoryKey != oldWidget.categoryKey ||
+        widget.resetToken != oldWidget.resetToken;
     if (categoryChanged) {
       if (widget.items.length >= 3) {
         final target = shortestCarouselTarget(_position, 0, widget.items.length);
@@ -1208,38 +1367,33 @@ class _GalleryArrowButtonState extends State<_GalleryArrowButton> {
         onExit: (_) => setState(() => _hovered = false),
         child: GestureDetector(
           onTap: widget.onTap,
-          child: ClipOval(
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-              child: AnimatedContainer(
-                duration: const Duration(milliseconds: 160),
-                width: 42,
-                height: 42,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: _hovered
-                      ? p.accent.withValues(alpha: 0.94)
-                      : const Color(0x990F172A),
-                  border: Border.all(
-                    color: _hovered
-                        ? p.accent
-                        : Colors.white.withValues(alpha: 0.28),
-                  ),
-                  boxShadow: const [
-                    BoxShadow(
-                      color: Color(0x2E0F172A),
-                      blurRadius: 14,
-                      offset: Offset(0, 4),
-                    ),
-                  ],
-                ),
-                alignment: Alignment.center,
-                child: Icon(
-                  widget.icon,
-                  size: 26,
-                  color: _hovered ? p.onAccent : Colors.white,
-                ),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            width: 42,
+            height: 42,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: _hovered
+                  ? p.accent.withValues(alpha: 0.94)
+                  : const Color(0xC90F172A),
+              border: Border.all(
+                color: _hovered
+                    ? p.accent
+                    : Colors.white.withValues(alpha: 0.28),
               ),
+              boxShadow: const [
+                BoxShadow(
+                  color: Color(0x2E0F172A),
+                  blurRadius: 14,
+                  offset: Offset(0, 4),
+                ),
+              ],
+            ),
+            alignment: Alignment.center,
+            child: Icon(
+              widget.icon,
+              size: 26,
+              color: _hovered ? p.onAccent : Colors.white,
             ),
           ),
         ),
@@ -1404,24 +1558,26 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. Ambient Blurred Poster Backdrop (100% full-bleed, zero seam)
+                // 1. Ambient Blurred Poster Backdrop (RepaintBoundary 缓存模糊底图，滑动零重算)
                 Positioned.fill(
-                  child: ClipRect(
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(
-                        sigmaX: 28,
-                        sigmaY: 28,
-                        tileMode: TileMode.clamp,
-                      ),
-                      child: Transform.scale(
-                        scale: 1.14,
-                        child: RhodesCachedImage(
-                          url: posterUrl,
-                          cacheManager: widget.cacheManager,
-                          width: double.infinity,
-                          height: double.infinity,
-                          fit: BoxFit.cover,
-                          alignment: Alignment.center,
+                  child: RepaintBoundary(
+                    child: ClipRect(
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: 28,
+                          sigmaY: 28,
+                          tileMode: TileMode.clamp,
+                        ),
+                        child: Transform.scale(
+                          scale: 1.14,
+                          child: RhodesCachedImage(
+                            url: posterUrl,
+                            cacheManager: widget.cacheManager,
+                            width: double.infinity,
+                            height: double.infinity,
+                            fit: BoxFit.cover,
+                            alignment: Alignment.center,
+                          ),
                         ),
                       ),
                     ),

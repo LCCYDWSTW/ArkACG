@@ -529,20 +529,27 @@ class BangumiService {
     return Uri.parse('$base/v0/subjects').replace(queryParameters: queryParams);
   }
 
-  /// V4.1.2 / V4.2 构造季度与人气热度排行 `POST /v0/search/subjects` 请求体：
+  /// V4.1.2 / V4.2 / V4.4 构造季度与人气热度排行 `POST /v0/search/subjects` 请求体：
   /// - `sortMode == 'heat'`（人气热度）：使用 `sort: "heat"` 按 Bangumi 热度/收藏人气降序
   /// - `sortMode == 'rank'`（口碑评分）：使用 `sort: "rank"` 并强制携带 `filter.rank: [">0"]`
+  /// - `eraFilter`：`all`（全历史）| `recent3`（近 3 年）| `recent10`（近 10 年），用于总排行/剧场排行避开老番霸榜
   static Map<String, dynamic> buildSearchRankingPayload({
     required String category,
     required DateTime now,
     AnimeSeasonQuarter? pastQuarter,
     String sortMode = 'rank',
+    String eraFilter = 'all',
     bool relaxedMetaTags = false,
   }) {
     final todayStr =
         '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted(now);
     final isHeat = sortMode == 'heat';
+    final eraStartStr = switch (eraFilter) {
+      'recent3' => '${now.year - 3}-01-01',
+      'recent10' => '${now.year - 10}-01-01',
+      _ => null,
+    };
 
     final filter = <String, dynamic>{
       'type': [2],
@@ -564,11 +571,15 @@ class BangumiService {
       sort = isHeat ? 'heat' : 'rank';
     } else if (category == 'movie') {
       filter['meta_tags'] = ['日本', '剧场版'];
-      filter['air_date'] = ['<=$todayStr'];
+      filter['air_date'] = eraStartStr != null
+          ? ['>=$eraStartStr', '<=$todayStr']
+          : ['<=$todayStr'];
       sort = isHeat ? 'heat' : 'rank';
     } else {
       filter['meta_tags'] = ['日本'];
-      filter['air_date'] = ['<=$todayStr'];
+      filter['air_date'] = eraStartStr != null
+          ? ['>=$eraStartStr', '<=$todayStr']
+          : ['<=$todayStr'];
       sort = isHeat ? 'heat' : 'rank';
     }
 
@@ -662,24 +673,30 @@ class BangumiService {
     return collected.take(targetCount).toList();
   }
 
-  /// 2. 获取真实纯正日番简中榜单（V4.2 支持 `sortMode`: `'rank'` 口碑评分 | `'heat'` 人气热度，满额 50 部）：
-  /// - 口碑评分 (`rank`)：总排行 `GET /v0/subjects?type=2&sort=rank`；剧场排行 `cat=3&sort=rank`；季度榜 `POST /v0/search/subjects` (`rank: [">0"]`)
-  /// - 人气热度 (`heat`)：`POST /v0/search/subjects` (`sort: "heat"`)；剧场排行额外合并高热单话 WEB 动画电影
+  /// 2. 获取真实纯正日番简中榜单（V4.4 支持 `sortMode`: `'rank'` | `'heat'` 与年代快选 `eraFilter`: `'all'` | `'recent3'` | `'recent10'`）
   Future<List<RemoteAnimeEntry>> fetchRanking(
     String category, {
     AnimeSeasonQuarter? pastQuarter,
     String sortMode = 'rank',
+    String eraFilter = 'all',
   }) async {
     await ProxyHttpClient.refreshSystemProxyIfNeeded();
     final now = DateTime.now();
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted(now);
     final normalizedMode = sortMode == 'heat' ? 'heat' : 'rank';
+    final normalizedEra =
+        (category == 'all' || category == 'top' || category == 'movie') &&
+                (eraFilter == 'recent3' || eraFilter == 'recent10')
+            ? eraFilter
+            : 'all';
+    final eraSuffix = normalizedEra == 'all' ? '' : '_$normalizedEra';
     final cacheKey = category == 'past'
         ? 'bgm_v42_rank_${normalizedMode}_past_${effectivePast.key}.json'
-        : 'bgm_v42_rank_${normalizedMode}_$category.json';
+        : 'bgm_v42_rank_${normalizedMode}_$category$eraSuffix.json';
 
-    // A. 口碑评分模式下的「总排行」&「剧场排行」：直连 Bangumi 官方真排行浏览接口 + 最多 3 页分页补齐
+    // A. 口碑评分模式 + 全历史下的「总排行」&「剧场排行」：直连 Bangumi 官方真排行浏览接口 + 最多 3 页分页补齐
     if (normalizedMode == 'rank' &&
+        normalizedEra == 'all' &&
         (category == 'all' || category == 'top' || category == 'movie')) {
       final results = await collectFilteredRankingPages(
         targetCount: 50,
@@ -750,17 +767,25 @@ class BangumiService {
     if (normalizedMode == 'heat' && category == 'movie') {
       final todayStr =
           '${now.year}-${now.month.toString().padLeft(2, '0')}-${now.day.toString().padLeft(2, '0')}';
+      final eraStartStr = switch (normalizedEra) {
+        'recent3' => '${now.year - 3}-01-01',
+        'recent10' => '${now.year - 10}-01-01',
+        _ => null,
+      };
       final theatricalPayload = buildSearchRankingPayload(
         category: 'movie',
         now: now,
         sortMode: 'heat',
+        eraFilter: normalizedEra,
       );
       final webFilmPayload = <String, dynamic>{
         'sort': 'heat',
         'filter': <String, dynamic>{
           'type': [2],
           'meta_tags': ['日本', 'WEB'],
-          'air_date': ['<=$todayStr'],
+          'air_date': eraStartStr != null
+              ? ['>=$eraStartStr', '<=$todayStr']
+              : ['<=$todayStr'],
         },
       };
 
@@ -785,16 +810,19 @@ class BangumiService {
       return merged;
     }
 
-    // C. 人气热度「总排行」或任意模式的「本季度 / 过去季度」
+    // C. 人气热度「总排行」、带年代过滤的「总排行/剧场排行」或任意模式的「本季度 / 过去季度」
     var results = await postSearchPages(
       buildSearchRankingPayload(
         category: category,
         now: now,
         pastQuarter: effectivePast,
         sortMode: normalizedMode,
+        eraFilter: normalizedEra,
         relaxedMetaTags: false,
       ),
-      maxPages: (category == 'all' || category == 'top') ? 4 : 3,
+      maxPages: (category == 'all' || category == 'top' || category == 'movie')
+          ? 4
+          : 3,
     );
     if (results.length < 12 &&
         (category == 'season' || category == 'seasonal' || category == 'past')) {
@@ -921,6 +949,34 @@ class BangumiService {
     );
   }
 
+  /// 供 AniList -> Bangumi 中文映射使用的轻量原名检索（不落盘缓存，超时短）
+  Future<List<RemoteAnimeEntry>> searchSubjectCandidatesForMatch(
+    String keyword, {
+    int limit = 5,
+  }) async {
+    final q = keyword.trim();
+    if (q.isEmpty) return const [];
+    final uri = Uri.parse(
+      '${_trimSlash(baseUrl)}/v0/search/subjects?limit=${limit.clamp(1, 10)}',
+    );
+    final payload = jsonEncode({
+      'keyword': q,
+      'sort': 'match',
+      'filter': {'type': [2]},
+    });
+    final resp = await ProxyHttpClient.postWithRetry(
+      uri,
+      headers: {..._headers, 'Content-Type': 'application/json'},
+      body: payload,
+      timeout: const Duration(seconds: 7),
+    );
+    if (resp.statusCode != 200) return const [];
+    return parseSearchSubjectsJson(
+      utf8.decode(resp.bodyBytes),
+      categoryTag: 'search',
+    );
+  }
+
   Future<List<RemoteAnimeEntry>?> readCachedCalendar() async {
     final raw = await _readApiCache('bgm_v38_calendar.json');
     if (raw == null) return null;
@@ -935,12 +991,19 @@ class BangumiService {
     String category, {
     AnimeSeasonQuarter? pastQuarter,
     String sortMode = 'rank',
+    String eraFilter = 'all',
   }) async {
     final effectivePast = pastQuarter ?? AnimeSeasonQuarter.latestCompleted();
     final normalizedMode = sortMode == 'heat' ? 'heat' : 'rank';
+    final normalizedEra =
+        (category == 'all' || category == 'top' || category == 'movie') &&
+                (eraFilter == 'recent3' || eraFilter == 'recent10')
+            ? eraFilter
+            : 'all';
+    final eraSuffix = normalizedEra == 'all' ? '' : '_$normalizedEra';
     final cacheKey = category == 'past'
         ? 'bgm_v42_rank_${normalizedMode}_past_${effectivePast.key}.json'
-        : 'bgm_v42_rank_${normalizedMode}_$category.json';
+        : 'bgm_v42_rank_${normalizedMode}_$category$eraSuffix.json';
     final raw = await _readApiCache(cacheKey);
     if (raw == null) return null;
     try {

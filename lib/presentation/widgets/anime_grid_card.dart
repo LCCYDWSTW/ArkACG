@@ -204,13 +204,14 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
         work.score.trim() != '暂无';
     final topRight = widget.topRightOverlayBuilder?.call(_hovered);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: AnimatedContainer(
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           curve: Curves.easeOutCubic,
           transform: Matrix4.translationValues(0, _hovered ? -4.0 : 0.0, 0),
@@ -386,6 +387,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
           ),
         ),
       ),
+      ),
     );
   }
 
@@ -398,13 +400,14 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
         : (work.airTime.trim().isNotEmpty ? work.airTime.trim() : '${work.year}');
     final topRight = widget.topRightOverlayBuilder?.call(_hovered);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: widget.onTap,
-        child: Column(
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: widget.onTap,
+          child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             AnimatedContainer(
@@ -514,6 +517,7 @@ class _AnimePosterGridCardState extends State<AnimePosterGridCard> {
             ),
           ],
         ),
+      ),
       ),
     );
   }

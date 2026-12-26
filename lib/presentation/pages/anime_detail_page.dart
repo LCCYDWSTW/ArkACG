@@ -394,19 +394,21 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
 
     return Stack(
       children: [
-        // 底层全幅高斯模糊氛围背景（无竖直裁切接缝）
+        // 底层全幅高斯模糊氛围背景（RepaintBoundary 缓存模糊纹理，滚动零重算）
         if (posterUrl.isNotEmpty)
           Positioned.fill(
-            child: ClipRect(
-              child: ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
-                child: Transform.scale(
-                  scale: 1.16,
-                  child: RhodesCachedImage(
-                    url: posterUrl,
-                    cacheManager: widget.controller.cacheManager,
-                    fit: BoxFit.cover,
-                    alignment: Alignment.center,
+            child: RepaintBoundary(
+              child: ClipRect(
+                child: ImageFiltered(
+                  imageFilter: ImageFilter.blur(sigmaX: 30, sigmaY: 30),
+                  child: Transform.scale(
+                    scale: 1.16,
+                    child: RhodesCachedImage(
+                      url: posterUrl,
+                      cacheManager: widget.controller.cacheManager,
+                      fit: BoxFit.cover,
+                      alignment: Alignment.center,
+                    ),
                   ),
                 ),
               ),

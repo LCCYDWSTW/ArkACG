@@ -383,6 +383,10 @@ class AppSettings {
   final double seamlessFadeHeightRatio; // 0.10 ~ 0.35, default 0.22
   // V3.8 实验性功能 #3：排行页画廊风格 ('stacked' 层叠纵深 | 'flat' 平铺分离)
   final String rankingGalleryStyle;
+  // V4.4 排行榜现代化数据源与年代筛选持久化
+  final String rankingSource; // 'anilist' (默认) | 'bangumi'
+  final String anilistAllSubMode; // 'trending' (当下热播) | 'popularity' (人气总榜)
+  final String bangumiEraFilter; // 'all' | 'recent3' | 'recent10'
   final List<String> favoriteWorkIds;
 
   const AppSettings({
@@ -404,6 +408,9 @@ class AppSettings {
     this.seamlessFadeCardEnabled = false,
     this.seamlessFadeHeightRatio = 0.22,
     this.rankingGalleryStyle = 'stacked',
+    this.rankingSource = 'anilist',
+    this.anilistAllSubMode = 'trending',
+    this.bangumiEraFilter = 'all',
     this.favoriteWorkIds = const [],
   });
 
@@ -426,12 +433,27 @@ class AppSettings {
     bool? seamlessFadeCardEnabled,
     double? seamlessFadeHeightRatio,
     String? rankingGalleryStyle,
+    String? rankingSource,
+    String? anilistAllSubMode,
+    String? bangumiEraFilter,
     List<String>? favoriteWorkIds,
   }) {
     final normalizedStyle =
         (rankingGalleryStyle ?? this.rankingGalleryStyle) == 'flat'
             ? 'flat'
             : 'stacked';
+    final normalizedSource =
+        (rankingSource ?? this.rankingSource) == 'bangumi'
+            ? 'bangumi'
+            : 'anilist';
+    final normalizedSubMode =
+        (anilistAllSubMode ?? this.anilistAllSubMode) == 'popularity'
+            ? 'popularity'
+            : 'trending';
+    final rawEra = bangumiEraFilter ?? this.bangumiEraFilter;
+    final normalizedEra = (rawEra == 'recent3' || rawEra == 'recent10')
+        ? rawEra
+        : 'all';
     return AppSettings(
       cacheLimitGb: (cacheLimitGb ?? this.cacheLimitGb).clamp(2.0, 5.0),
       autoClearCacheOnExit: autoClearCacheOnExit ?? this.autoClearCacheOnExit,
@@ -458,6 +480,9 @@ class AppSettings {
           (seamlessFadeHeightRatio ?? this.seamlessFadeHeightRatio)
               .clamp(0.10, 0.35),
       rankingGalleryStyle: normalizedStyle,
+      rankingSource: normalizedSource,
+      anilistAllSubMode: normalizedSubMode,
+      bangumiEraFilter: normalizedEra,
       favoriteWorkIds: favoriteWorkIds ?? this.favoriteWorkIds,
     );
   }
@@ -481,6 +506,9 @@ class AppSettings {
         'seamlessFadeCardEnabled': seamlessFadeCardEnabled,
         'seamlessFadeHeightRatio': seamlessFadeHeightRatio,
         'rankingGalleryStyle': rankingGalleryStyle,
+        'rankingSource': rankingSource,
+        'anilistAllSubMode': anilistAllSubMode,
+        'bangumiEraFilter': bangumiEraFilter,
         'favoriteWorkIds': favoriteWorkIds,
       };
 
@@ -519,6 +547,19 @@ class AppSettings {
             (json['rankingGalleryStyle'] as String?) == 'flat'
                 ? 'flat'
                 : 'stacked',
+        rankingSource:
+            (json['rankingSource'] as String?) == 'bangumi'
+                ? 'bangumi'
+                : 'anilist',
+        anilistAllSubMode:
+            (json['anilistAllSubMode'] as String?) == 'popularity'
+                ? 'popularity'
+                : 'trending',
+        bangumiEraFilter:
+            (json['bangumiEraFilter'] as String?) == 'recent3' ||
+                    (json['bangumiEraFilter'] as String?) == 'recent10'
+                ? (json['bangumiEraFilter'] as String)
+                : 'all',
         favoriteWorkIds: (json['favoriteWorkIds'] as List?)
                 ?.map((e) => e.toString())
                 .toList() ??

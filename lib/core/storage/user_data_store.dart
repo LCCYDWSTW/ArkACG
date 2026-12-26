@@ -33,16 +33,23 @@ enum CollectionStatus {
 /// 个人资料配置 (`profile.json`)
 class UserProfile {
   const UserProfile({
-    this.nickname = '罗德岛博士',
-    this.signature = '零广告 · 原画直出 · 私人高清动漫终端',
+    this.nickname = defaultNickname,
+    this.signature = defaultSignature,
     this.avatarPath = '',
     this.bannerPath = '',
+    this.bannerAlignY = 0.0,
   });
+
+  static const String defaultNickname = '默认用户';
+  static const String defaultSignature = '高清本地动漫播放器';
 
   final String nickname;
   final String signature;
   final String avatarPath;
   final String bannerPath;
+
+  /// 横幅壁纸纵向构图焦点对齐值：`[-1.0, 1.0]`（`-0.65` 偏上 / `0.0` 居中 / `0.65` 偏下）
+  final double bannerAlignY;
 
   bool get hasCustomAvatar =>
       avatarPath.trim().isNotEmpty && File(avatarPath).existsSync();
@@ -54,12 +61,15 @@ class UserProfile {
     String? signature,
     String? avatarPath,
     String? bannerPath,
+    double? bannerAlignY,
   }) =>
       UserProfile(
         nickname: nickname ?? this.nickname,
         signature: signature ?? this.signature,
         avatarPath: avatarPath ?? this.avatarPath,
         bannerPath: bannerPath ?? this.bannerPath,
+        bannerAlignY:
+            (bannerAlignY ?? this.bannerAlignY).clamp(-1.0, 1.0).toDouble(),
       );
 
   Map<String, dynamic> toJson() => {
@@ -67,18 +77,30 @@ class UserProfile {
         'signature': signature,
         'avatarPath': avatarPath,
         'bannerPath': bannerPath,
+        'bannerAlignY': double.parse(bannerAlignY.clamp(-1.0, 1.0).toStringAsFixed(3)),
       };
 
-  factory UserProfile.fromJson(Map<String, dynamic> json) => UserProfile(
-        nickname: (json['nickname'] as String? ?? '').trim().isNotEmpty
-            ? (json['nickname'] as String).trim()
-            : '罗德岛博士',
-        signature: (json['signature'] as String? ?? '').trim().isNotEmpty
-            ? (json['signature'] as String).trim()
-            : '零广告 · 原画直出 · 私人高清动漫终端',
-        avatarPath: json['avatarPath'] as String? ?? '',
-        bannerPath: json['bannerPath'] as String? ?? '',
-      );
+  factory UserProfile.fromJson(Map<String, dynamic> json) {
+    final rawNick = (json['nickname'] as String? ?? '').trim();
+    final rawSig = (json['signature'] as String? ?? '').trim();
+    final migratedNick = rawNick.isEmpty || rawNick == '罗德岛博士'
+        ? defaultNickname
+        : rawNick;
+    final migratedSig =
+        rawSig.isEmpty || rawSig == '零广告 · 原画直出 · 私人高清动漫终端'
+            ? defaultSignature
+            : rawSig;
+    final alignY = ((json['bannerAlignY'] as num?)?.toDouble() ?? 0.0)
+        .clamp(-1.0, 1.0)
+        .toDouble();
+    return UserProfile(
+      nickname: migratedNick,
+      signature: migratedSig,
+      avatarPath: json['avatarPath'] as String? ?? '',
+      bannerPath: json['bannerPath'] as String? ?? '',
+      bannerAlignY: alignY,
+    );
+  }
 }
 
 /// 收藏条目 (`collections.json`)
@@ -599,11 +621,16 @@ class UserDataStore {
 
   // ==================== 1. Profile ====================
 
-  Future<void> updateProfile({String? nickname, String? signature}) async {
+  Future<void> updateProfile({
+    String? nickname,
+    String? signature,
+    double? bannerAlignY,
+  }) async {
     _profile = _profile.copyWith(
       nickname: nickname?.trim().isNotEmpty == true ? nickname!.trim() : null,
       signature:
           signature?.trim().isNotEmpty == true ? signature!.trim() : null,
+      bannerAlignY: bannerAlignY,
     );
     await _writeJsonAtomic(_profileFile, _profile.toJson());
   }

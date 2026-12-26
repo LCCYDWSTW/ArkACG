@@ -52,6 +52,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
   String _collectionGroupMode = 'time'; // 'time' | 'season'
   bool _isDraggingBackdrops = false;
   List<String> _bundledBackdrops = const [];
+  late final ValueNotifier<double> _bannerAlignYNotifier;
 
   @override
   void initState() {
@@ -59,6 +60,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     final p = widget.controller.userProfile;
     _nickCtrl = TextEditingController(text: p.nickname);
     _sigCtrl = TextEditingController(text: p.signature);
+    _bannerAlignYNotifier = ValueNotifier<double>(p.bannerAlignY);
     unawaited(_loadBundledBackdrops());
   }
 
@@ -73,6 +75,7 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     _sigCtrl.dispose();
     _nickFocus.dispose();
     _sigFocus.dispose();
+    _bannerAlignYNotifier.dispose();
     super.dispose();
   }
 
@@ -261,6 +264,74 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     );
   }
 
+  Future<void> _setBannerAlignY(double y, {bool showToast = false}) async {
+    final clamped = y.clamp(-1.0, 1.0).toDouble();
+    _bannerAlignYNotifier.value = clamped;
+    await widget.controller.updateUserProfile(bannerAlignY: clamped);
+    if (showToast) {
+      final label = clamped <= -0.3
+          ? '偏上'
+          : (clamped >= 0.3 ? '偏下' : '居中');
+      widget.onShowToast('横幅构图已调整为：$label');
+    }
+  }
+
+  Widget _buildBannerAlignSelector(double currentY) {
+    final p = AppThemePalette.of(context);
+    final activeKey = currentY <= -0.3
+        ? 'top'
+        : (currentY >= 0.3 ? 'bottom' : 'center');
+    const presets = [
+      ('top', '偏上', -0.65),
+      ('center', '居中', 0.0),
+      ('bottom', '偏下', 0.65),
+    ];
+    return Tooltip(
+      message: '切换壁纸纵向焦点，也可直接在横幅上上下拖拽微调',
+      child: Container(
+        padding: const EdgeInsets.all(2.5),
+        decoration: BoxDecoration(
+          color: const Color(0x8A0F172A),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.22)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: presets.map((preset) {
+            final selected = activeKey == preset.$1;
+            return MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                onTap: () => _setBannerAlignY(preset.$3, showToast: true),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 140),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 4,
+                  ),
+                  decoration: BoxDecoration(
+                    color: selected ? p.accent : Colors.transparent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    preset.$2,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
+                      color: selected
+                          ? p.onAccent
+                          : Colors.white.withValues(alpha: 0.88),
+                    ),
+                  ),
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+      ),
+    );
+  }
+
   Widget _buildProfileBanner({
     required UserProfile profile,
     required int watchingCount,
@@ -269,330 +340,387 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     required int galleryCount,
   }) {
     final p = AppThemePalette.of(context);
-    return Container(
-      height: 226,
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(color: p.glassBorder, width: 1.2),
-        boxShadow: [
-          BoxShadow(
-            color: p.shadowColor,
-            blurRadius: 28,
-            offset: const Offset(0, 10),
-          ),
-        ],
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(19),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            // 自定义横幅背景 or 罗德岛浅灰青渐变纹理
-            if (profile.hasCustomBanner)
-              Image.file(
-                File(profile.bannerPath),
-                fit: BoxFit.cover,
-                width: double.infinity,
-                height: double.infinity,
-              )
-            else
-              Container(
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topLeft,
-                    end: Alignment.bottomRight,
-                    colors: [
-                      Color(0xFF1C2938),
-                      Color(0xFF23384C),
-                      Color(0xFF186A74),
-                    ],
-                  ),
-                ),
-              ),
+    final viewportHeight = MediaQuery.sizeOf(context).height;
+    final bannerHeight = (viewportHeight * 0.34).clamp(260.0, 340.0);
 
-            // 保护文字可读性的轻暗渐变蒙版
-            Positioned.fill(
-              child: DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [
-                      const Color(0xFF0F172A).withValues(alpha: 0.25),
-                      const Color(0xFF0F172A).withValues(alpha: 0.56),
-                      const Color(0xFF0F172A).withValues(alpha: 0.78),
-                    ],
-                  ),
-                ),
-              ),
+    return RepaintBoundary(
+      child: Container(
+        height: bannerHeight,
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(color: p.glassBorder, width: 1.2),
+          boxShadow: [
+            BoxShadow(
+              color: p.shadowColor,
+              blurRadius: 28,
+              offset: const Offset(0, 10),
             ),
-
-            // 左上角返回首页按钮
-            Positioned(
-              top: 14,
-              left: 16,
-              child: _bannerActionPill(
-                icon: Icons.arrow_back_rounded,
-                label: '返回首页',
-                onTap: widget.onBackHome,
-              ),
-            ),
-
-            // 右上角：更换背景 + 终端控制台设置（保留全部代理/TorrServer/Kazumi/备份入口）
-            Positioned(
-              top: 14,
-              right: 16,
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
+          ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(19),
+          child: ValueListenableBuilder<double>(
+            valueListenable: _bannerAlignYNotifier,
+            builder: (context, alignY, _) {
+              return Stack(
+                fit: StackFit.expand,
                 children: [
-                  _bannerActionPill(
-                    icon: Icons.wallpaper_rounded,
-                    label: '更换背景',
-                    onTap: _pickBanner,
-                  ),
-                  if (profile.hasCustomBanner) ...[
-                    const SizedBox(width: 8),
-                    _bannerActionPill(
-                      icon: Icons.restore_rounded,
-                      label: '默认背景',
-                      onTap: () async {
-                        await widget.controller.clearUserBanner();
-                        widget.onShowToast('已恢复默认横幅背景');
+                  // 自定义横幅背景（支持上下拖拽微调构图焦点）or 默认渐变背景
+                  if (profile.hasCustomBanner)
+                    GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onVerticalDragUpdate: (details) {
+                        // 向下拖图像上移焦点（让上方人物向下露出）
+                        final delta = -details.delta.dy / (bannerHeight * 0.45);
+                        _bannerAlignYNotifier.value =
+                            (_bannerAlignYNotifier.value + delta)
+                                .clamp(-1.0, 1.0);
                       },
-                    ),
-                  ],
-                  const SizedBox(width: 8),
-                  _bannerActionPill(
-                    icon: Icons.tune_rounded,
-                    label: '系统与片源设置',
-                    highlight: true,
-                    onTap: widget.onOpenSystemConsole,
-                  ),
-                ],
-              ),
-            ),
-
-            // 底部主体：圆形大头像 + 行内编辑昵称与签名 + 统计胶囊
-            Positioned(
-              left: 26,
-              right: 26,
-              bottom: 22,
-              child: Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  // 圆形大头像（点击更换头像）
-                  Tooltip(
-                    message: '点击更换本地头像',
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      child: GestureDetector(
-                        onTap: _pickAvatar,
-                        child: Stack(
-                          children: [
-                            Container(
-                              width: 88,
-                              height: 88,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: Colors.white,
-                                  width: 2.5,
-                                ),
-                                boxShadow: const [
-                                  BoxShadow(
-                                    color: Color(0x45000000),
-                                    blurRadius: 16,
-                                    offset: Offset(0, 6),
-                                  ),
-                                ],
-                              ),
-                              child: ClipOval(
-                                child: profile.hasCustomAvatar
-                                    ? Image.file(
-                                        File(profile.avatarPath),
-                                        cacheWidth: 192,
-                                        fit: BoxFit.cover,
-                                      )
-                                    : Image.asset(
-                                        'assets/icons/app_icon.png',
-                                        cacheWidth: 192,
-                                        fit: BoxFit.cover,
-                                      ),
-                              ),
-                            ),
-                            Positioned(
-                              right: 0,
-                              bottom: 0,
-                              child: Container(
-                                width: 26,
-                                height: 26,
-                                decoration: BoxDecoration(
-                                  color: p.accent,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(
-                                    color: Colors.white,
-                                    width: 1.5,
-                                  ),
-                                ),
-                                child: Icon(
-                                  Icons.camera_alt_rounded,
-                                  size: 13,
-                                  color: p.onAccent,
-                                ),
-                              ),
-                            ),
+                      onVerticalDragEnd: (_) {
+                        unawaited(
+                          _setBannerAlignY(_bannerAlignYNotifier.value),
+                        );
+                      },
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.resizeUpDown,
+                        child: Image.file(
+                          File(profile.bannerPath),
+                          fit: BoxFit.cover,
+                          alignment: Alignment(0, alignY),
+                          width: double.infinity,
+                          height: double.infinity,
+                        ),
+                      ),
+                    )
+                  else
+                    Container(
+                      decoration: const BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Color(0xFF1C2938),
+                            Color(0xFF23384C),
+                            Color(0xFF186A74),
                           ],
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(width: 18),
 
-                  // 可行内编辑的昵称 & 个性签名
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      mainAxisSize: MainAxisSize.min,
+                  // 上半清晰透出主体 + 下半轻柔暗罩确保浅/深壁纸上文字与统计数字均高可读
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: DecoratedBox(
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: const [0.0, 0.42, 0.72, 1.0],
+                            colors: [
+                              const Color(0xFF0F172A).withValues(alpha: 0.14),
+                              const Color(0xFF0F172A).withValues(alpha: 0.10),
+                              const Color(0xFF0F172A).withValues(alpha: 0.58),
+                              const Color(0xFF0F172A).withValues(alpha: 0.86),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+
+                  // 左上角返回首页按钮
+                  Positioned(
+                    top: 14,
+                    left: 16,
+                    child: _bannerActionPill(
+                      icon: Icons.arrow_back_rounded,
+                      label: '返回首页',
+                      onTap: widget.onBackHome,
+                    ),
+                  ),
+
+                  // 右上角：构图微调（偏上/居中/偏下）+ 更换背景 + 系统与片源设置
+                  Positioned(
+                    top: 14,
+                    right: 16,
+                    child: Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
                       children: [
-                        if (_editingNickname)
-                          SizedBox(
-                            width: 260,
-                            child: TextField(
-                              controller: _nickCtrl,
-                              focusNode: _nickFocus,
-                              autofocus: true,
-                              style: const TextStyle(
-                                fontSize: 22,
-                                fontWeight: FontWeight.w800,
-                                color: Colors.white,
-                              ),
-                              decoration: InputDecoration(
-                                isDense: true,
-                                contentPadding:
-                                    const EdgeInsets.symmetric(vertical: 4),
-                                enabledBorder: UnderlineInputBorder(
-                                  borderSide: BorderSide(
-                                    color: p.accent,
-                                  ),
-                                ),
-                                focusedBorder: UnderlineInputBorder(
-                                  borderSide: BorderSide(
-                                    color: p.accent,
-                                    width: 2,
-                                  ),
-                                ),
-                              ),
-                              onSubmitted: (_) => _saveNickname(),
-                              onTapOutside: (_) => _saveNickname(),
-                            ),
-                          )
-                        else
-                          Tooltip(
-                            message: '点击行内编辑昵称',
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                onTap: () {
-                                  _nickCtrl.text = profile.nickname;
-                                  setState(() => _editingNickname = true);
-                                },
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Text(
-                                      profile.nickname,
-                                      style: const TextStyle(
-                                        fontSize: 24,
-                                        fontWeight: FontWeight.w800,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 6),
-                                    Icon(
-                                      Icons.edit_rounded,
-                                      size: 14,
-                                      color:
-                                          Colors.white.withValues(alpha: 0.7),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            ),
+                        if (profile.hasCustomBanner)
+                          _buildBannerAlignSelector(alignY),
+                        _bannerActionPill(
+                          icon: Icons.wallpaper_rounded,
+                          label: '更换背景',
+                          onTap: _pickBanner,
+                        ),
+                        if (profile.hasCustomBanner)
+                          _bannerActionPill(
+                            icon: Icons.restore_rounded,
+                            label: '默认背景',
+                            onTap: () async {
+                              _bannerAlignYNotifier.value = 0.0;
+                              await widget.controller.clearUserBanner();
+                              await widget.controller
+                                  .updateUserProfile(bannerAlignY: 0.0);
+                              widget.onShowToast('已恢复默认横幅背景');
+                            },
                           ),
-                        const SizedBox(height: 5),
-                        if (_editingSignature)
-                          SizedBox(
-                            width: 420,
-                            child: TextField(
-                              controller: _sigCtrl,
-                              focusNode: _sigFocus,
-                              autofocus: true,
-                              style: const TextStyle(
-                                fontSize: 13,
-                                color: Colors.white,
-                              ),
-                              decoration: InputDecoration(
-                                isDense: true,
-                                contentPadding:
-                                    const EdgeInsets.symmetric(vertical: 3),
-                                enabledBorder: UnderlineInputBorder(
-                                  borderSide: BorderSide(
-                                    color: p.accent,
-                                  ),
-                                ),
-                                focusedBorder: UnderlineInputBorder(
-                                  borderSide: BorderSide(
-                                    color: p.accent,
-                                    width: 1.5,
-                                  ),
-                                ),
-                              ),
-                              onSubmitted: (_) => _saveSignature(),
-                              onTapOutside: (_) => _saveSignature(),
-                            ),
-                          )
-                        else
-                          Tooltip(
-                            message: '点击行内编辑个性签名',
-                            child: MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                onTap: () {
-                                  _sigCtrl.text = profile.signature;
-                                  setState(() => _editingSignature = true);
-                                },
-                                child: Text(
-                                  profile.signature,
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    color: Colors.white.withValues(alpha: 0.84),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
+                        _bannerActionPill(
+                          icon: Icons.tune_rounded,
+                          label: '系统与片源设置',
+                          highlight: true,
+                          onTap: widget.onOpenSystemConsole,
+                        ),
                       ],
                     ),
                   ),
-                  const SizedBox(width: 16),
 
-                  // 右侧统计数据胶囊
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 6,
-                    children: [
-                      _statBadge('在看', watchingCount),
-                      _statBadge('想看', wishCount),
-                      _statBadge('看过', watchedCount),
-                      _statBadge('图库', galleryCount, unit: '张'),
-                    ],
+                  // 底部主体：圆形大头像 + 行内编辑昵称与签名 + 统计胶囊
+                  Positioned(
+                    left: 26,
+                    right: 26,
+                    bottom: 22,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.end,
+                      children: [
+                        // 圆形大头像（点击更换头像）
+                        Tooltip(
+                          message: '点击更换本地头像',
+                          child: MouseRegion(
+                            cursor: SystemMouseCursors.click,
+                            child: GestureDetector(
+                              onTap: _pickAvatar,
+                              child: Stack(
+                                children: [
+                                  Container(
+                                    width: 88,
+                                    height: 88,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: Colors.white,
+                                        width: 2.5,
+                                      ),
+                                      boxShadow: const [
+                                        BoxShadow(
+                                          color: Color(0x45000000),
+                                          blurRadius: 16,
+                                          offset: Offset(0, 6),
+                                        ),
+                                      ],
+                                    ),
+                                    child: ClipOval(
+                                      child: profile.hasCustomAvatar
+                                          ? Image.file(
+                                              File(profile.avatarPath),
+                                              cacheWidth: 192,
+                                              fit: BoxFit.cover,
+                                            )
+                                          : Image.asset(
+                                              'assets/icons/app_icon.png',
+                                              cacheWidth: 192,
+                                              fit: BoxFit.cover,
+                                            ),
+                                    ),
+                                  ),
+                                  Positioned(
+                                    right: 0,
+                                    bottom: 0,
+                                    child: Container(
+                                      width: 26,
+                                      height: 26,
+                                      decoration: BoxDecoration(
+                                        color: p.accent,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: Colors.white,
+                                          width: 1.5,
+                                        ),
+                                      ),
+                                      child: Icon(
+                                        Icons.camera_alt_rounded,
+                                        size: 13,
+                                        color: p.onAccent,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 18),
+
+                        // 可行内编辑的昵称 & 个性签名
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_editingNickname)
+                                SizedBox(
+                                  width: 260,
+                                  child: TextField(
+                                    controller: _nickCtrl,
+                                    focusNode: _nickFocus,
+                                    autofocus: true,
+                                    style: const TextStyle(
+                                      fontSize: 22,
+                                      fontWeight: FontWeight.w800,
+                                      color: Colors.white,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        vertical: 4,
+                                      ),
+                                      enabledBorder: UnderlineInputBorder(
+                                        borderSide: BorderSide(
+                                          color: p.accent,
+                                        ),
+                                      ),
+                                      focusedBorder: UnderlineInputBorder(
+                                        borderSide: BorderSide(
+                                          color: p.accent,
+                                          width: 2,
+                                        ),
+                                      ),
+                                    ),
+                                    onSubmitted: (_) => _saveNickname(),
+                                    onTapOutside: (_) => _saveNickname(),
+                                  ),
+                                )
+                              else
+                                Tooltip(
+                                  message: '点击行内编辑昵称',
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      onTap: () {
+                                        _nickCtrl.text = profile.nickname;
+                                        setState(() => _editingNickname = true);
+                                      },
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            profile.nickname,
+                                            style: const TextStyle(
+                                              fontSize: 24,
+                                              fontWeight: FontWeight.w800,
+                                              color: Colors.white,
+                                              shadows: [
+                                                Shadow(
+                                                  color: Color(0x88000000),
+                                                  blurRadius: 10,
+                                                  offset: Offset(0, 2),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          const SizedBox(width: 6),
+                                          Icon(
+                                            Icons.edit_rounded,
+                                            size: 14,
+                                            color: Colors.white
+                                                .withValues(alpha: 0.78),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              const SizedBox(height: 5),
+                              if (_editingSignature)
+                                SizedBox(
+                                  width: 420,
+                                  child: TextField(
+                                    controller: _sigCtrl,
+                                    focusNode: _sigFocus,
+                                    autofocus: true,
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      color: Colors.white,
+                                    ),
+                                    decoration: InputDecoration(
+                                      isDense: true,
+                                      contentPadding:
+                                          const EdgeInsets.symmetric(
+                                        vertical: 3,
+                                      ),
+                                      enabledBorder: UnderlineInputBorder(
+                                        borderSide: BorderSide(
+                                          color: p.accent,
+                                        ),
+                                      ),
+                                      focusedBorder: UnderlineInputBorder(
+                                        borderSide: BorderSide(
+                                          color: p.accent,
+                                          width: 1.5,
+                                        ),
+                                      ),
+                                    ),
+                                    onSubmitted: (_) => _saveSignature(),
+                                    onTapOutside: (_) => _saveSignature(),
+                                  ),
+                                )
+                              else
+                                Tooltip(
+                                  message: '点击行内编辑个性签名',
+                                  child: MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      onTap: () {
+                                        _sigCtrl.text = profile.signature;
+                                        setState(
+                                            () => _editingSignature = true);
+                                      },
+                                      child: Text(
+                                        profile.signature,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 13,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.90),
+                                          shadows: const [
+                                            Shadow(
+                                              color: Color(0x80000000),
+                                              blurRadius: 8,
+                                              offset: Offset(0, 1),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 16),
+
+                        // 右侧统计数据胶囊
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 6,
+                          children: [
+                            _statBadge('在看', watchingCount),
+                            _statBadge('想看', wishCount),
+                            _statBadge('看过', watchedCount),
+                            _statBadge('图库', galleryCount, unit: '张'),
+                          ],
+                        ),
+                      ],
+                    ),
                   ),
                 ],
-              ),
-            ),
-          ],
+              );
+            },
+          ),
         ),
       ),
     );

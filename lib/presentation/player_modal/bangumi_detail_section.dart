@@ -69,16 +69,28 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
   }
 
   Future<void> _loadBundleIfNeeded({bool forceReload = false}) async {
-    final subjectId = _resolveBangumiId();
+    int? subjectId = _resolveBangumiId();
+    final token = ++_requestToken;
     if (subjectId == null) {
+      // AniList 条目若尚未完成后台中文匹配，打开详情页时即时按日文原名补齐 Bangumi ID
       setState(() {
-        _bundle = null;
-        _loadedSubjectId = null;
-        _loading = false;
+        _loading = true;
         _loadError = null;
       });
-      widget.onBundleLoaded?.call(null);
-      return;
+      subjectId = await widget.controller.resolveBangumiIdForWork(
+        widget.item.work,
+      );
+      if (!mounted || token != _requestToken) return;
+      if (subjectId == null) {
+        setState(() {
+          _bundle = null;
+          _loadedSubjectId = null;
+          _loading = false;
+          _loadError = null;
+        });
+        widget.onBundleLoaded?.call(null);
+        return;
+      }
     }
     if (!forceReload &&
         _loadedSubjectId == subjectId &&
@@ -89,7 +101,6 @@ class _BangumiDetailSectionState extends State<BangumiDetailSection> {
     if (forceReload) {
       ProxyHttpClient.resetSharedClient();
     }
-    final token = ++_requestToken;
     setState(() {
       _loading = true;
       _loadError = null;

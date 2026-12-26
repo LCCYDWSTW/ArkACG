@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' show Color;
 
@@ -13,6 +14,7 @@ import '../core/network/cached_image_provider.dart';
 import '../core/network/proxy_http_client.dart';
 import '../core/player/gpu_detector.dart';
 import '../core/player/mpv_player_service.dart';
+import '../core/services/anilist_service.dart';
 import '../core/services/bangumi_service.dart';
 import '../core/services/magnet_source_resolver.dart';
 import '../core/storage/user_data_store.dart';
@@ -35,13 +37,16 @@ class AppController extends ChangeNotifier {
     required this._gpuInfo,
     required this.mpvService,
     required this.bangumiService,
+    required this.anilistService,
     required this.torrServer,
     required this._settings,
     required this._dbItems,
     required this._cacheStats,
     required this._slots,
     required this._kazumiRules,
-  });
+  }) : themeConfigNotifier = ValueNotifier<AppThemeConfig>(
+          userDataStore.themeConfig,
+        );
 
   @visibleForTesting
   static AppController createForTest({
@@ -51,6 +56,10 @@ class AppController extends ChangeNotifier {
     AppSettings settings = const AppSettings(),
   }) {
     final bgm = BangumiService(cacheManager: cacheManager);
+    final ani = AniListService(
+      cacheManager: cacheManager,
+      endpoint: settings.anilistEndpoint,
+    );
     final torr = TorrServerManager(cacheManager: cacheManager);
     final mpv = MpvPlayerService(
       cacheManager: cacheManager,
@@ -65,6 +74,7 @@ class AppController extends ChangeNotifier {
       gpuInfo: GpuEnvironmentInfo.unknown,
       mpvService: mpv,
       bangumiService: bgm,
+      anilistService: ani,
       torrServer: torr,
       settings: settings,
       dbItems: const [],
@@ -84,7 +94,11 @@ class AppController extends ChangeNotifier {
   GpuEnvironmentInfo _gpuInfo;
   final MpvPlayerService mpvService;
   final BangumiService bangumiService;
+  final AniListService anilistService;
   final TorrServerManager torrServer;
+  final ValueNotifier<AppThemeConfig> themeConfigNotifier;
+  Timer? _themePersistDebounce;
+  AppThemeConfig? _pendingThemeConfig;
 
   AppSettings _settings;
   List<AnimeShowcaseItem> _dbItems;
@@ -94,24 +108,13 @@ class AppController extends ChangeNotifier {
   String? _attachedLocalSubPath;
 
   bool _isLoadingCatalog = true;
-  String _catalogSourceStatus = '正在同步 Bangumi 简中番剧库...';
+  String _catalogSourceStatus = '正在同步番剧库...';
   List<AnimeShowcaseItem> _heroItems = const [];
-  final Map<String, Map<String, List<AnimeShowcaseItem>>> _rankingByModeAndTab =
-      {
-    'rank': {
-      'season': const [],
-      'past': const [],
-      'all': const [],
-      'movie': const [],
-    },
-    'heat': {
-      'season': const [],
-      'past': const [],
-      'all': const [],
-      'movie': const [],
-    },
-  };
-  String _rankingSortMode = 'rank'; // 'heat' | 'rank'
+  final Map<String, List<AnimeShowcaseItem>> _bangumiRankingBuckets = {};
+  final Map<String, List<AniListMediaEntry>> _anilistMediaBuckets = {};
+  final Map<String, List<AnimeShowcaseItem>> _anilistShowcaseBuckets = {};
+  final Set<String> _anilistEnrichingKeys = <String>{};
+  String _rankingSortMode = 'heat'; // 'heat' | 'rank'
   bool _isLoadingRankingMode = false;
   String? _rankingError;
   List<AnimeShowcaseItem> _calendarItemsJapanese = const [];
@@ -120,7 +123,6 @@ class AppController extends ChangeNotifier {
   AnimeSeasonQuarter _selectedPastQuarter =
       AnimeSeasonQuarter.latestCompleted();
   bool _isLoadingPastQuarter = false;
-  final Map<String, List<AnimeShowcaseItem>> _pastQuarterRankingCache = {};
 
   GpuEnvironmentInfo get gpuInfo => _gpuInfo;
   AppSettings get settings => _settings;
@@ -140,12 +142,60 @@ class AppController extends ChangeNotifier {
   AnimeSeasonQuarter get selectedPastQuarter => _selectedPastQuarter;
   bool get isLoadingPastQuarter => _isLoadingPastQuarter;
   String get rankingSortMode => _rankingSortMode;
+  String get rankingSource => _settings.rankingSource;
+  String get anilistAllSubMode => _settings.anilistAllSubMode;
+  String get bangumiEraFilter => _settings.bangumiEraFilter;
   bool get isLoadingRankingMode => _isLoadingRankingMode;
   String? get rankingError => _rankingError;
+
+  String _bangumiBucketKey(
+    String tab, {
+    String? mode,
+    String? era,
+    AnimeSeasonQuarter? pastQuarter,
+  }) {
+    final m = mode ?? _rankingSortMode;
+    if (tab == 'past') {
+      final pq = pastQuarter ?? _selectedPastQuarter;
+      return 'bgm_${m}_past_${pq.key}';
+    }
+    final e = (tab == 'all' || tab == 'movie')
+        ? (era ?? _settings.bangumiEraFilter)
+        : 'all';
+    return 'bgm_${m}_${e}_$tab';
+  }
+
+  String _anilistBucketKey(
+    String tab, {
+    String? mode,
+    String? allSubMode,
+    AnimeSeasonQuarter? pastQuarter,
+  }) {
+    final m = mode ?? _rankingSortMode;
+    if (tab == 'past') {
+      final pq = pastQuarter ?? _selectedPastQuarter;
+      return 'ani_${m}_past_${pq.key}';
+    }
+    if (tab == 'all') {
+      final sub = allSubMode ?? _settings.anilistAllSubMode;
+      return 'ani_${m}_all_$sub';
+    }
+    return 'ani_${m}_$tab';
+  }
+
   List<AnimeShowcaseItem> rankingForTab(String tab) {
-    final primary = _rankingByModeAndTab[_rankingSortMode]?[tab] ?? const [];
+    if (_settings.rankingSource == 'anilist') {
+      final key = _anilistBucketKey(tab);
+      return _anilistShowcaseBuckets[key] ?? const [];
+    }
+    final key = _bangumiBucketKey(tab);
+    final primary = _bangumiRankingBuckets[key] ?? const [];
     if (primary.isNotEmpty) return primary;
-    return _rankingByModeAndTab['rank']?[tab] ?? const [];
+    if (tab != 'past') {
+      final fallback = _bangumiRankingBuckets[_bangumiBucketKey(tab, mode: 'rank', era: 'all')];
+      if (fallback != null && fallback.isNotEmpty) return fallback;
+    }
+    return const [];
   }
 
   /// V3.8 按任意历史季度获取「更新表」真实番剧（当季新番用清洗后的 /calendar，历史季按 YYYY + 季度动态拉取并缓存）
@@ -174,22 +224,110 @@ class AppController extends ChangeNotifier {
     return mapped;
   }
 
-  /// V4.2 排行页切换「人气热度 (`heat`) / 口碑评分 (`rank`)」双维度并实时拉取四榜
+  /// 后台异步批量为 AniList 排行条目补全 Bangumi 简中标题与 subjectId
+  void _scheduleAniListChineseEnrich(
+    String bucketKey,
+    List<AniListMediaEntry> mediaList,
+  ) {
+    if (mediaList.isEmpty || _anilistEnrichingKeys.contains(bucketKey)) return;
+    _anilistEnrichingKeys.add(bucketKey);
+    unawaited(() async {
+      try {
+        await anilistService.enrichWithBangumiChinese(
+          entries: mediaList,
+          bangumiService: bangumiService,
+          maxItems: 30,
+          concurrency: 3,
+          onBatchUpdated: (_) {
+            final latest = _anilistMediaBuckets[bucketKey];
+            if (latest == null) return;
+            _anilistShowcaseBuckets[bucketKey] = anilistService
+                .applyCnMappings(latest)
+                .map(_entryToShowcase)
+                .toList();
+            notifyListeners();
+          },
+        );
+      } finally {
+        _anilistEnrichingKeys.remove(bucketKey);
+      }
+    }());
+  }
+
+  /// V4.4 切换排行榜数据源（`anilist` 实时流行 | `bangumi`）并持久化记忆
+  Future<void> setRankingSource(String source) async {
+    final normalized = source == 'bangumi' ? 'bangumi' : 'anilist';
+    if (_settings.rankingSource == normalized &&
+        rankingForTab('all').isNotEmpty) {
+      return;
+    }
+    _settings = _settings.copyWith(rankingSource: normalized);
+    notifyListeners();
+    unawaited(db.saveSettings(_settings));
+    await _loadActiveRankingSuite(forceRefresh: false);
+  }
+
+  /// V4.4 AniList 总排行子维度切换（`trending` 当下热播 | `popularity` 人气总榜）
+  Future<void> setAniListAllSubMode(String subMode) async {
+    final normalized = subMode == 'popularity' ? 'popularity' : 'trending';
+    if (_settings.anilistAllSubMode == normalized &&
+        rankingForTab('all').isNotEmpty) {
+      return;
+    }
+    _settings = _settings.copyWith(anilistAllSubMode: normalized);
+    notifyListeners();
+    unawaited(db.saveSettings(_settings));
+    await _loadActiveRankingSuite(forceRefresh: false, onlyTabs: const ['all']);
+  }
+
+  /// V4.4 Bangumi 榜单年代快选（`recent3` 近3年 | `recent10` 近10年 | `all` 全历史）
+  Future<void> setBangumiEraFilter(String era) async {
+    final normalized =
+        (era == 'recent3' || era == 'recent10') ? era : 'all';
+    if (_settings.bangumiEraFilter == normalized &&
+        rankingForTab('all').isNotEmpty) {
+      return;
+    }
+    _settings = _settings.copyWith(bangumiEraFilter: normalized);
+    notifyListeners();
+    unawaited(db.saveSettings(_settings));
+    await _loadActiveRankingSuite(
+      forceRefresh: false,
+      onlyTabs: const ['all', 'movie'],
+    );
+  }
+
+  /// V4.2 / V4.4 排行页切换「人气热度 (`heat`) / 口碑评分 (`rank`)」双维度并实时拉取四榜
   Future<void> setRankingSortMode(String mode) async {
     final normalized = mode == 'heat' ? 'heat' : 'rank';
     if (_rankingSortMode == normalized &&
-        (_rankingByModeAndTab[normalized]?['all']?.isNotEmpty ?? false)) {
+        rankingForTab('all').isNotEmpty &&
+        rankingForTab('movie').isNotEmpty) {
       return;
     }
     _rankingSortMode = normalized;
+    await _loadActiveRankingSuite(forceRefresh: false);
+  }
 
-    final bucket = _rankingByModeAndTab[normalized]!;
-    final hasAllData = (bucket['all']?.isNotEmpty ?? false) &&
-        (bucket['movie']?.isNotEmpty ?? false);
-    if (hasAllData) {
-      _isLoadingRankingMode = false;
-      notifyListeners();
-      return;
+  /// 统一加载当前激活数据源（AniList 或 Bangumi）的四榜数据（带缓存秒读 + 显性报错）
+  Future<void> _loadActiveRankingSuite({
+    bool forceRefresh = false,
+    List<String> onlyTabs = const ['season', 'past', 'all', 'movie'],
+  }) async {
+    final source = _settings.rankingSource;
+    final mode = _rankingSortMode;
+    final subMode = _settings.anilistAllSubMode;
+    final era = _settings.bangumiEraFilter;
+    final pastQ = _selectedPastQuarter;
+
+    if (!forceRefresh) {
+      final allPresent = onlyTabs.every((t) => rankingForTab(t).isNotEmpty);
+      if (allPresent) {
+        _isLoadingRankingMode = false;
+        _rankingError = null;
+        notifyListeners();
+        return;
+      }
     }
 
     _isLoadingRankingMode = true;
@@ -197,62 +335,93 @@ class AppController extends ChangeNotifier {
     notifyListeners();
 
     Object? firstErr;
-    Future<List<RemoteAnimeEntry>> safeFetch(
-      Future<List<RemoteAnimeEntry>> Function() fn,
-      Future<List<RemoteAnimeEntry>?> Function() fallback,
-    ) async {
-      try {
-        final live = await fn();
-        if (live.isNotEmpty) return live;
-      } catch (e) {
-        firstErr ??= e;
-      }
-      return (await fallback()) ?? const [];
+    int nonEmptyCount = 0;
+
+    if (source == 'anilist') {
+      await Future.wait(
+        onlyTabs.map((tab) async {
+          final bKey = _anilistBucketKey(
+            tab,
+            mode: mode,
+            allSubMode: subMode,
+            pastQuarter: pastQ,
+          );
+          if (!forceRefresh &&
+              (_anilistShowcaseBuckets[bKey]?.isNotEmpty ?? false)) {
+            nonEmptyCount++;
+            return;
+          }
+          List<AniListMediaEntry> media = const [];
+          try {
+            media = await anilistService.fetchRanking(
+              tab,
+              sortMode: mode,
+              allSubMode: subMode,
+              pastQuarter: pastQ,
+            );
+          } catch (e) {
+            firstErr ??= e;
+            media = (await anilistService.readCachedRanking(
+                  tab,
+                  sortMode: mode,
+                  allSubMode: subMode,
+                  pastQuarter: pastQ,
+                )) ??
+                const [];
+          }
+          if (media.isNotEmpty) {
+            nonEmptyCount++;
+            _anilistMediaBuckets[bKey] = media;
+            _anilistShowcaseBuckets[bKey] = anilistService
+                .applyCnMappings(media)
+                .map(_entryToShowcase)
+                .toList();
+            _scheduleAniListChineseEnrich(bKey, media);
+          }
+        }),
+      );
+    } else {
+      await Future.wait(
+        onlyTabs.map((tab) async {
+          final bKey = _bangumiBucketKey(
+            tab,
+            mode: mode,
+            era: era,
+            pastQuarter: pastQ,
+          );
+          if (!forceRefresh &&
+              (_bangumiRankingBuckets[bKey]?.isNotEmpty ?? false)) {
+            nonEmptyCount++;
+            return;
+          }
+          List<RemoteAnimeEntry> entries = const [];
+          try {
+            entries = await bangumiService.fetchRanking(
+              tab,
+              pastQuarter: pastQ,
+              sortMode: mode,
+              eraFilter: era,
+            );
+          } catch (e) {
+            firstErr ??= e;
+            entries = (await bangumiService.readCachedRanking(
+                  tab,
+                  pastQuarter: pastQ,
+                  sortMode: mode,
+                  eraFilter: era,
+                )) ??
+                const [];
+          }
+          if (entries.isNotEmpty) {
+            nonEmptyCount++;
+            _bangumiRankingBuckets[bKey] =
+                entries.map(_entryToShowcase).toList();
+          }
+        }),
+      );
     }
 
-    final pastQ = _selectedPastQuarter;
-    final res = await Future.wait([
-      safeFetch(
-        () => bangumiService.fetchRanking('season', sortMode: normalized),
-        () => bangumiService.readCachedRanking('season', sortMode: normalized),
-      ),
-      safeFetch(
-        () => bangumiService.fetchRanking(
-          'past',
-          pastQuarter: pastQ,
-          sortMode: normalized,
-        ),
-        () => bangumiService.readCachedRanking(
-          'past',
-          pastQuarter: pastQ,
-          sortMode: normalized,
-        ),
-      ),
-      safeFetch(
-        () => bangumiService.fetchRanking('all', sortMode: normalized),
-        () => bangumiService.readCachedRanking('all', sortMode: normalized),
-      ),
-      safeFetch(
-        () => bangumiService.fetchRanking('movie', sortMode: normalized),
-        () => bangumiService.readCachedRanking('movie', sortMode: normalized),
-      ),
-    ]);
-
-    if (res[0].isNotEmpty) {
-      bucket['season'] = res[0].map(_entryToShowcase).toList();
-    }
-    if (res[1].isNotEmpty) {
-      final mappedPast = res[1].map(_entryToShowcase).toList();
-      bucket['past'] = mappedPast;
-      _pastQuarterRankingCache['${normalized}_${pastQ.key}'] = mappedPast;
-    }
-    if (res[2].isNotEmpty) {
-      bucket['all'] = res[2].map(_entryToShowcase).toList();
-    }
-    if (res[3].isNotEmpty) {
-      bucket['movie'] = res[3].map(_entryToShowcase).toList();
-    }
-    if (res.every((l) => l.isEmpty) && firstErr != null) {
+    if (nonEmptyCount == 0 && firstErr != null) {
       _rankingError = ProxyHttpClient.formatErrorSummary(firstErr!);
     } else {
       _rankingError = null;
@@ -262,14 +431,62 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// V3.8 / V4.2 排行页「过去季度」切换任意历史年份/季度并按当前维度实时拉取纯正日番榜单
+  /// V3.8 / V4.2 / V4.4 排行页「过去季度」切换任意历史年份/季度并按当前数据源与维度实时拉取
   Future<void> loadPastQuarterRanking(AnimeSeasonQuarter quarter) async {
     _selectedPastQuarter = quarter;
+    final source = _settings.rankingSource;
     final mode = _rankingSortMode;
-    final key = '${mode}_${quarter.key}';
-    if (_pastQuarterRankingCache.containsKey(key)) {
-      _rankingByModeAndTab[mode]!['past'] = _pastQuarterRankingCache[key]!;
+
+    if (source == 'anilist') {
+      final key = _anilistBucketKey('past', mode: mode, pastQuarter: quarter);
+      if (_anilistShowcaseBuckets[key]?.isNotEmpty ?? false) {
+        _isLoadingPastQuarter = false;
+        _rankingError = null;
+        notifyListeners();
+        return;
+      }
+      _isLoadingPastQuarter = true;
+      _rankingError = null;
+      notifyListeners();
+
+      List<AniListMediaEntry> media = const [];
+      Object? pastErr;
+      try {
+        media = await anilistService.fetchRanking(
+          'past',
+          sortMode: mode,
+          pastQuarter: quarter,
+        );
+      } catch (e) {
+        pastErr = e;
+        media = (await anilistService.readCachedRanking(
+              'past',
+              sortMode: mode,
+              pastQuarter: quarter,
+            )) ??
+            const [];
+      }
+      if (_selectedPastQuarter != quarter || _rankingSortMode != mode) return;
+      if (media.isNotEmpty) {
+        _anilistMediaBuckets[key] = media;
+        _anilistShowcaseBuckets[key] = anilistService
+            .applyCnMappings(media)
+            .map(_entryToShowcase)
+            .toList();
+        _rankingError = null;
+        _scheduleAniListChineseEnrich(key, media);
+      } else if (pastErr != null) {
+        _rankingError = ProxyHttpClient.formatErrorSummary(pastErr);
+      }
       _isLoadingPastQuarter = false;
+      notifyListeners();
+      return;
+    }
+
+    final key = _bangumiBucketKey('past', mode: mode, pastQuarter: quarter);
+    if (_bangumiRankingBuckets[key]?.isNotEmpty ?? false) {
+      _isLoadingPastQuarter = false;
+      _rankingError = null;
       notifyListeners();
       return;
     }
@@ -300,14 +517,29 @@ class AppController extends ChangeNotifier {
 
     final mapped = fetched.map(_entryToShowcase).toList();
     if (mapped.isNotEmpty) {
-      _pastQuarterRankingCache[key] = mapped;
+      _bangumiRankingBuckets[key] = mapped;
       _rankingError = null;
     } else if (pastErr != null) {
       _rankingError = ProxyHttpClient.formatErrorSummary(pastErr);
     }
-    _rankingByModeAndTab[mode]!['past'] = mapped;
     _isLoadingPastQuarter = false;
     notifyListeners();
+  }
+
+  /// V4.4 详情页按需为 AniList 条目解析 Bangumi subjectId，无缝接管 CV/Staff/关联与简介
+  Future<int?> resolveBangumiIdForWork(Work work) async {
+    if (work.bangumiId != null && work.bangumiId! > 0) return work.bangumiId;
+    final m = RegExp(r'^bgm_(\d+)$').firstMatch(work.id);
+    if (m != null) return int.tryParse(m.group(1)!);
+
+    final mapping = await anilistService.resolveSingleMapping(
+      anilistId: work.anilistId,
+      originalTitle: work.originalTitle,
+      fallbackTitle: work.title,
+      year: work.year,
+      bangumiService: bangumiService,
+    );
+    return (mapping != null && mapping.bangumiId > 0) ? mapping.bangumiId : null;
   }
 
   List<AnimeShowcaseItem> get continueWatchingItems {
@@ -345,6 +577,10 @@ class AppController extends ChangeNotifier {
       cacheManager: cacheManager,
       baseUrl: settings.bangumiBaseUrl,
     );
+    final anilistService = AniListService(
+      cacheManager: cacheManager,
+      endpoint: settings.anilistEndpoint,
+    );
     final torrServer = TorrServerManager(cacheManager: cacheManager)
       ..setCustomBinaryPath(settings.torrServerCustomPath);
 
@@ -378,6 +614,7 @@ class AppController extends ChangeNotifier {
       gpuInfo: GpuEnvironmentInfo.unknown,
       mpvService: mpvService,
       bangumiService: bangumiService,
+      anilistService: anilistService,
       torrServer: torrServer,
       settings: settings,
       dbItems: dbItems,
@@ -399,17 +636,62 @@ class AppController extends ChangeNotifier {
     return ctrl;
   }
 
-  /// 秒读 Bangumi V3.8 纯正日番本地磁盘缓存
+  /// 秒读本地磁盘缓存（Bangumi 首页/周表 + 当前数据源排行）
   Future<void> _hydrateCatalogFromDiskCache() async {
+    final mode = _rankingSortMode;
+    final era = _settings.bangumiEraFilter;
+    final subMode = _settings.anilistAllSubMode;
+    final pastQ = _selectedPastQuarter;
+
     final cal = (await bangumiService.readCachedCalendar()) ?? const [];
-    final season = (await bangumiService.readCachedRanking('season')) ?? const [];
+    final season = (await bangumiService.readCachedRanking('season', sortMode: mode)) ??
+        (await bangumiService.readCachedRanking('season', sortMode: 'rank')) ??
+        const [];
     final past = (await bangumiService.readCachedRanking(
           'past',
-          pastQuarter: _selectedPastQuarter,
+          pastQuarter: pastQ,
+          sortMode: mode,
         )) ??
         const [];
-    final all = (await bangumiService.readCachedRanking('all')) ?? const [];
-    final movie = (await bangumiService.readCachedRanking('movie')) ?? const [];
+    final all = (await bangumiService.readCachedRanking(
+          'all',
+          sortMode: mode,
+          eraFilter: era,
+        )) ??
+        (await bangumiService.readCachedRanking('all', sortMode: 'rank')) ??
+        const [];
+    final movie = (await bangumiService.readCachedRanking(
+          'movie',
+          sortMode: mode,
+          eraFilter: era,
+        )) ??
+        (await bangumiService.readCachedRanking('movie', sortMode: 'rank')) ??
+        const [];
+
+    // 同时秒读 AniList 排行本地缓存
+    if (_settings.rankingSource == 'anilist') {
+      for (final tab in const ['season', 'past', 'all', 'movie']) {
+        final cached = await anilistService.readCachedRanking(
+          tab,
+          sortMode: mode,
+          allSubMode: subMode,
+          pastQuarter: pastQ,
+        );
+        if (cached != null && cached.isNotEmpty) {
+          final bKey = _anilistBucketKey(
+            tab,
+            mode: mode,
+            allSubMode: subMode,
+            pastQuarter: pastQ,
+          );
+          _anilistMediaBuckets[bKey] = cached;
+          _anilistShowcaseBuckets[bKey] = anilistService
+              .applyCnMappings(cached)
+              .map(_entryToShowcase)
+              .toList();
+        }
+      }
+    }
 
     if (cal.isNotEmpty || season.isNotEmpty || all.isNotEmpty) {
       final verifiedJpIds = <String>{
@@ -428,17 +710,25 @@ class AppController extends ChangeNotifier {
 
       _calendarItemsJapanese = cleanedCalJp.map(_entryToShowcase).toList();
       _calendarItemsAll = cleanedCalAll.map(_entryToShowcase).toList();
-      _rankingByModeAndTab['rank']!['season'] =
-          season.map(_entryToShowcase).toList();
-      _rankingByModeAndTab['rank']!['past'] =
-          past.map(_entryToShowcase).toList();
-      if (past.isNotEmpty) {
-        _pastQuarterRankingCache['rank_${_selectedPastQuarter.key}'] =
-            _rankingByModeAndTab['rank']!['past']!;
+      if (season.isNotEmpty) {
+        _bangumiRankingBuckets[_bangumiBucketKey('season', mode: mode)] =
+            season.map(_entryToShowcase).toList();
       }
-      _rankingByModeAndTab['rank']!['all'] = all.map(_entryToShowcase).toList();
-      _rankingByModeAndTab['rank']!['movie'] =
-          movie.map(_entryToShowcase).toList();
+      if (past.isNotEmpty) {
+        _bangumiRankingBuckets[
+                _bangumiBucketKey('past', mode: mode, pastQuarter: pastQ)] =
+            past.map(_entryToShowcase).toList();
+      }
+      if (all.isNotEmpty) {
+        _bangumiRankingBuckets[
+                _bangumiBucketKey('all', mode: mode, era: era)] =
+            all.map(_entryToShowcase).toList();
+      }
+      if (movie.isNotEmpty) {
+        _bangumiRankingBuckets[
+                _bangumiBucketKey('movie', mode: mode, era: era)] =
+            movie.map(_entryToShowcase).toList();
+      }
       final selectedHeroes = selectQualifiedHeroEntries(
         seasonal: season,
         past: past,
@@ -448,7 +738,7 @@ class AppController extends ChangeNotifier {
       if (selectedHeroes.isNotEmpty) {
         _rebuildHeroList(selectedHeroes);
       }
-      _catalogSourceStatus = '已秒读 Bangumi 日番缓存 · 后台更新中';
+      _catalogSourceStatus = '已读取本地缓存 · 后台更新中';
       _isLoadingCatalog = false;
       notifyListeners();
     }
@@ -529,6 +819,7 @@ class AppController extends ChangeNotifier {
 
     final pastQ = _selectedPastQuarter;
     final activeMode = _rankingSortMode;
+    final era = _settings.bangumiEraFilter;
     final results = await Future.wait([
       safeFetch(bangumiService.fetchCalendar, bangumiService.readCachedCalendar),
       safeFetch(
@@ -548,12 +839,28 @@ class AppController extends ChangeNotifier {
         ),
       ),
       safeFetch(
-        () => bangumiService.fetchRanking('all', sortMode: activeMode),
-        () => bangumiService.readCachedRanking('all', sortMode: activeMode),
+        () => bangumiService.fetchRanking(
+          'all',
+          sortMode: activeMode,
+          eraFilter: era,
+        ),
+        () => bangumiService.readCachedRanking(
+          'all',
+          sortMode: activeMode,
+          eraFilter: era,
+        ),
       ),
       safeFetch(
-        () => bangumiService.fetchRanking('movie', sortMode: activeMode),
-        () => bangumiService.readCachedRanking('movie', sortMode: activeMode),
+        () => bangumiService.fetchRanking(
+          'movie',
+          sortMode: activeMode,
+          eraFilter: era,
+        ),
+        () => bangumiService.readCachedRanking(
+          'movie',
+          sortMode: activeMode,
+          eraFilter: era,
+        ),
       ),
     ]);
 
@@ -577,20 +884,24 @@ class AppController extends ChangeNotifier {
       onlyJapanese: false,
     );
 
-    final modeBucket = _rankingByModeAndTab[activeMode]!;
     if (season.isNotEmpty) {
-      modeBucket['season'] = season.map(_entryToShowcase).toList();
+      _bangumiRankingBuckets[_bangumiBucketKey('season', mode: activeMode)] =
+          season.map(_entryToShowcase).toList();
     }
     if (past.isNotEmpty && _selectedPastQuarter == pastQ) {
-      final mappedPast = past.map(_entryToShowcase).toList();
-      modeBucket['past'] = mappedPast;
-      _pastQuarterRankingCache['${activeMode}_${pastQ.key}'] = mappedPast;
+      _bangumiRankingBuckets[
+              _bangumiBucketKey('past', mode: activeMode, pastQuarter: pastQ)] =
+          past.map(_entryToShowcase).toList();
     }
     if (all.isNotEmpty) {
-      modeBucket['all'] = all.map(_entryToShowcase).toList();
+      _bangumiRankingBuckets[
+              _bangumiBucketKey('all', mode: activeMode, era: era)] =
+          all.map(_entryToShowcase).toList();
     }
     if (movie.isNotEmpty) {
-      modeBucket['movie'] = movie.map(_entryToShowcase).toList();
+      _bangumiRankingBuckets[
+              _bangumiBucketKey('movie', mode: activeMode, era: era)] =
+          movie.map(_entryToShowcase).toList();
     }
     if (calendarRaw.isNotEmpty) {
       _calendarItemsJapanese = calendarJp.map(_entryToShowcase).toList();
@@ -609,7 +920,7 @@ class AppController extends ChangeNotifier {
       _rebuildHeroList(heroCandidates);
       _isLoadingCatalog = false;
       _rankingError = null;
-      _catalogSourceStatus = 'Bangumi 纯正日番实时库';
+      _catalogSourceStatus = 'Bangumi 实时番剧库';
       notifyListeners();
     } else if (_heroItems.isEmpty) {
       final errDetail = firstCatalogErr != null
@@ -618,6 +929,11 @@ class AppController extends ChangeNotifier {
       _rankingError = errDetail;
       _catalogSourceStatus =
           'Bangumi 加载失败：$errDetail（${ProxyHttpClient.describeNetworkMode()}）';
+    }
+
+    // 若当前排行源为 AniList 流行，同步刷新 AniList 四榜并异步匹配中文
+    if (_settings.rankingSource == 'anilist') {
+      await _loadActiveRankingSuite(forceRefresh: true);
     }
 
     _isLoadingCatalog = false;
@@ -1207,6 +1523,7 @@ class AppController extends ChangeNotifier {
     _settings = updated;
     cacheManager.updateLimitGb(updated.cacheLimitGb);
     bangumiService.baseUrl = updated.bangumiBaseUrl;
+    anilistService.endpoint = updated.anilistEndpoint;
     torrServer.setCustomBinaryPath(updated.torrServerCustomPath);
 
     await ProxyHttpClient.applyConfig(
@@ -1240,6 +1557,14 @@ class AppController extends ChangeNotifier {
   }
 
   Future<void> shutdownCleanly() async {
+    _themePersistDebounce?.cancel();
+    _themePersistDebounce = null;
+    if (_pendingThemeConfig != null) {
+      final pending = _pendingThemeConfig!;
+      _pendingThemeConfig = null;
+      await userDataStore.saveThemeConfig(pending);
+    }
+    themeConfigNotifier.dispose();
     await torrServer.stopCleanly();
     if (_settings.autoClearCacheOnExit) {
       await cacheManager.clearAll();
@@ -1257,8 +1582,16 @@ class AppController extends ChangeNotifier {
   List<String> get searchHistory => userDataStore.searchHistory;
   List<File> get userBackdropFiles => userDataStore.listUserBackdropFiles();
 
-  Future<void> updateUserProfile({String? nickname, String? signature}) async {
-    await userDataStore.updateProfile(nickname: nickname, signature: signature);
+  Future<void> updateUserProfile({
+    String? nickname,
+    String? signature,
+    double? bannerAlignY,
+  }) async {
+    await userDataStore.updateProfile(
+      nickname: nickname,
+      signature: signature,
+      bannerAlignY: bannerAlignY,
+    );
     notifyListeners();
   }
 
@@ -1352,23 +1685,43 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  // ==================== V4.3 全站主题与调色盘 ====================
+  // ==================== V4.3 / V4.4 全站主题与调色盘（独立 ValueNotifier + 异步防抖写盘） ====================
 
-  AppThemeConfig get themeConfig => userDataStore.themeConfig;
+  AppThemeConfig get themeConfig => themeConfigNotifier.value;
 
   Future<void> updateThemeConfig({
     AppThemeBaseMode? baseMode,
     Color? accentColor,
+    bool debouncePersist = false,
   }) async {
-    final next = userDataStore.themeConfig.copyWith(
+    final next = themeConfigNotifier.value.copyWith(
       baseMode: baseMode,
       accentColorValue: accentColor?.toARGB32(),
     );
-    await userDataStore.saveThemeConfig(next);
+    if (next == themeConfigNotifier.value) return;
+    themeConfigNotifier.value = next;
     notifyListeners();
+    if (debouncePersist) {
+      _pendingThemeConfig = next;
+      _themePersistDebounce?.cancel();
+      _themePersistDebounce = Timer(const Duration(milliseconds: 220), () {
+        final toWrite = _pendingThemeConfig;
+        _pendingThemeConfig = null;
+        if (toWrite != null) {
+          unawaited(userDataStore.saveThemeConfig(toWrite));
+        }
+      });
+    } else {
+      _themePersistDebounce?.cancel();
+      _pendingThemeConfig = null;
+      await userDataStore.saveThemeConfig(next);
+    }
   }
 
   Future<void> resetThemeConfig() async {
+    _themePersistDebounce?.cancel();
+    _pendingThemeConfig = null;
+    themeConfigNotifier.value = AppThemeConfig.defaultConfig;
     await userDataStore.saveThemeConfig(AppThemeConfig.defaultConfig);
     notifyListeners();
   }

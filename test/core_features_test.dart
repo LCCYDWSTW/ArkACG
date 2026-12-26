@@ -13,6 +13,7 @@ import 'package:anime_client/core/kazumi/kazumi_rule.dart';
 import 'package:anime_client/core/kazumi/webview_sniffer.dart';
 import 'package:anime_client/core/network/cached_image_provider.dart';
 import 'package:anime_client/core/network/proxy_http_client.dart';
+import 'package:anime_client/core/services/anilist_service.dart';
 import 'package:anime_client/core/services/bangumi_service.dart';
 import 'package:anime_client/core/services/magnet_source_resolver.dart';
 import 'package:anime_client/core/services/player_backdrop_picker.dart';
@@ -3629,12 +3630,12 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(panelRect.width, greaterThanOrEqualTo(320));
       expect(panelRect.height, greaterThanOrEqualTo(200));
 
-      // 3. 在调色盘内切换「影院暗夜」基调与强调色「辉夜绯红」，断言零延迟实时生效并写入持久化
-      await tester.tap(find.text('影院暗夜'));
+      // 3. 在调色盘内切换「深色」基调与强调色「绯红」，断言零延迟实时生效并写入持久化
+      await tester.tap(find.text('深色'));
       await tester.pumpAndSettle();
       expect(ctrl.themeConfig.baseMode, AppThemeBaseMode.dark);
 
-      await tester.tap(find.text('辉夜绯红'));
+      await tester.tap(find.text('绯红'));
       await tester.pumpAndSettle();
       expect(ctrl.themeConfig.accentHex, '#F43F5E');
 
@@ -3965,6 +3966,244 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(report, contains('File: #4'));
       expect(report, contains('HTTP 500'));
       expect(report, contains('Failed to open'));
+    });
+  });
+
+  group('V4.4 Minimalist Theme, Profile Focus Align, 60fps Slider & AniList Ranking', () {
+    test('uses minimalist neutral theme labels, preset names, and profile defaults with bannerAlignY persistence', () async {
+      expect(
+        AppThemeBaseMode.values.map((m) => m.label).toList(),
+        ['浅色', '深色', '观影深色'],
+      );
+      expect(
+        kThemePresetColors.map((c) => c.name).toList(),
+        ['青绿', '天蓝', '樱粉', '翠绿', '绯红', '琥珀', '紫罗兰', '石板灰'],
+      );
+
+      // 迁移旧中二默认昵称并保留自定义昵称
+      final migrated = UserProfile.fromJson({
+        'nickname': '罗德岛博士',
+        'signature': '零广告 · 原画直出 · 私人高清动漫终端',
+        'bannerAlignY': -0.65,
+      });
+      expect(migrated.nickname, '默认用户');
+      expect(migrated.signature, '高清本地动漫播放器');
+      expect(migrated.bannerAlignY, closeTo(-0.65, 0.001));
+
+      final tempRoot = await Directory.systemTemp.createTemp('ark_v44_prof_');
+      addTearDown(() => tempRoot.delete(recursive: true));
+      final store = await UserDataStore.open(customRootDir: tempRoot);
+      await store.updateProfile(
+        nickname: '小陈',
+        signature: '周末追番中',
+        bannerAlignY: 0.45,
+      );
+      final reloaded = await UserDataStore.open(customRootDir: tempRoot);
+      expect(reloaded.profile.nickname, '小陈');
+      expect(reloaded.profile.signature, '周末追番中');
+      expect(reloaded.profile.bannerAlignY, closeTo(0.45, 0.001));
+    });
+
+    test('builds AniList GraphQL ranking queries, parses responses, matches Bangumi CN & caches mapping', () async {
+      final now = DateTime(2026, 12, 26);
+
+      // 1. 当下热播总排行 (TRENDING_DESC)
+      final trendingReq = AniListService.buildRankingGraphQLRequest(
+        category: 'all',
+        allSubMode: 'trending',
+        now: now,
+      );
+      final trendingVars = trendingReq['variables'] as Map<String, dynamic>;
+      expect(trendingVars['sort'], ['TRENDING_DESC', 'POPULARITY_DESC']);
+      expect(trendingReq['query'], contains('countryOfOrigin: "JP"'));
+
+      // 2. 剧场版排行 (format: MOVIE)
+      final movieReq = AniListService.buildRankingGraphQLRequest(
+        category: 'movie',
+        sortMode: 'heat',
+        now: now,
+      );
+      final movieVars = movieReq['variables'] as Map<String, dynamic>;
+      expect(movieVars['format'], 'MOVIE');
+      expect(movieVars['sort'], ['POPULARITY_DESC', 'TRENDING_DESC']);
+
+      // 3. 响应解析与中文映射匹配
+      const sampleJson = '''
+      {
+        "data": {
+          "Page": {
+            "media": [
+              {
+                "id": 205909,
+                "idMal": 60001,
+                "title": {
+                  "native": "葬送のフリーレン 第2期",
+                  "romaji": "Sousou no Frieren 2nd Season",
+                  "english": "Frieren: Beyond Journey's End Season 2"
+                },
+                "format": "TV",
+                "episodes": 12,
+                "season": "FALL",
+                "seasonYear": 2026,
+                "startDate": {"year": 2026, "month": 10, "day": 2},
+                "averageScore": 89,
+                "popularity": 128000,
+                "trending": 450,
+                "genres": ["Adventure", "Fantasy", "Drama"],
+                "description": "Journey continues.<br>Second season.",
+                "coverImage": {"extraLarge": "https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx205909.jpg"},
+                "bannerImage": "https://s4.anilist.co/file/anilistcdn/media/anime/banner/205909.jpg"
+              }
+            ]
+          }
+        }
+      }
+      ''';
+
+      final parsed = AniListService.parseGraphQLRankingJson(
+        sampleJson,
+        categoryTag: 'all',
+      );
+      expect(parsed.length, 1);
+      expect(parsed.first.anilistId, 205909);
+      expect(parsed.first.scoreTenScale, '8.9');
+
+      final matched = AniListService.matchBestBangumiCandidate(
+        parsed.first,
+        const [
+          RemoteAnimeEntry(
+            id: 'bgm_999999',
+            bangumiId: 999999,
+            titleCn: '无关番剧',
+            titleOriginal: 'まったく別のアニメ',
+            description: 'other',
+            score: '6.0',
+            year: 2015,
+            airDay: 1,
+            airTime: '2015-01-01',
+            posterUrl: '',
+            totalEpisodes: 12,
+            categories: ['all'],
+          ),
+          RemoteAnimeEntry(
+            id: 'bgm_512345',
+            bangumiId: 512345,
+            titleCn: '葬送的芙莉莲 第二季',
+            titleOriginal: '葬送のフリーレン 第2期',
+            description: '芙莉莲继续踏上前往灵魂眠地之旅。',
+            score: '8.8',
+            year: 2026,
+            airDay: 5,
+            airTime: '2026-10-02',
+            posterUrl: 'https://lain.bgm.tv/pic/cover/l/test.jpg',
+            totalEpisodes: 12,
+            categories: ['all'],
+          ),
+        ],
+      );
+      expect(matched, isNotNull);
+      expect(matched!.bangumiId, 512345);
+
+      // 4. 中文映射磁盘持久化往返
+      final cacheDir = await Directory.systemTemp.createTemp('ark_v44_ani_');
+      addTearDown(() => cacheDir.delete(recursive: true));
+      final cm = await TempCacheManager.init(
+        customRootPath: cacheDir.path,
+        limitGb: 2.0,
+      );
+      final svc1 = AniListService(cacheManager: cm);
+      svc1.putCnMapping(
+        AniListCnMapping(
+          anilistId: 205909,
+          bangumiId: 512345,
+          titleCn: '葬送的芙莉莲 第二季',
+          summary: '芙莉莲继续踏上旅程。',
+          airDate: '2026-10-02',
+          updatedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+      await svc1.saveCnMappingCache();
+
+      final svc2 = AniListService(cacheManager: cm);
+      await svc2.loadCnMappingCache();
+      final mappedList = svc2.applyCnMappings(parsed);
+      expect(mappedList.first.titleCn, '葬送的芙莉莲 第二季');
+      expect(mappedList.first.bangumiId, 512345);
+      expect(mappedList.first.categories, contains('冒险'));
+      expect(mappedList.first.categories, contains('奇幻'));
+    });
+
+    test('supports Bangumi eraFilter (recent3/recent10) and persists ranking source preferences', () {
+      final now = DateTime(2026, 12, 26);
+      final p3 = BangumiService.buildSearchRankingPayload(
+        category: 'all',
+        now: now,
+        sortMode: 'rank',
+        eraFilter: 'recent3',
+      );
+      final f3 = p3['filter'] as Map<String, dynamic>;
+      expect(f3['air_date'], contains('>=2023-01-01'));
+      expect(f3['rank'], ['>0']);
+
+      final s = const AppSettings().copyWith(
+        rankingSource: 'bangumi',
+        anilistAllSubMode: 'popularity',
+        bangumiEraFilter: 'recent10',
+      );
+      final restored = AppSettings.fromJson(
+        Map<String, dynamic>.from(s.toJson()),
+      );
+      expect(restored.rankingSource, 'bangumi');
+      expect(restored.anilistAllSubMode, 'popularity');
+      expect(restored.bangumiEraFilter, 'recent10');
+    });
+
+    testWidgets('ThemePalettePanel hue slider updates local preview during drag and commits accent ONCE on release', (tester) async {
+      final committed = <Color>[];
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(AppThemeConfig.defaultConfig),
+          home: Scaffold(
+            body: Center(
+              child: ThemePalettePanel(
+                config: AppThemeConfig.defaultConfig,
+                onChangeBaseMode: (_) {},
+                onChangeAccentColor: committed.add,
+                onReset: () {},
+                onClose: () {},
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final sliderFinder = find.byType(Slider);
+      expect(sliderFinder, findsOneWidget);
+      final rect = tester.getRect(sliderFinder);
+
+      // 模拟持续横向拖动色相滑块：拖动过程中绝不触发全站回调，仅松手瞬间提交 1 次
+      final gesture = await tester.startGesture(
+        Offset(rect.left + rect.width * 0.2, rect.center.dy),
+      );
+      await tester.pump();
+      await gesture.moveTo(Offset(rect.left + rect.width * 0.5, rect.center.dy));
+      await tester.pump();
+      await gesture.moveTo(Offset(rect.left + rect.width * 0.8, rect.center.dy));
+      await tester.pump();
+      expect(
+        committed,
+        isEmpty,
+        reason: 'Dragging hue slider must NOT trigger global theme commit per frame',
+      );
+
+      await gesture.up();
+      await tester.pumpAndSettle();
+      expect(
+        committed.length,
+        1,
+        reason: 'Releasing hue slider must commit accent color exactly once',
+      );
     });
   });
 }

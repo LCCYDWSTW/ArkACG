@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui';
 
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
@@ -167,6 +166,8 @@ class PlayerPageState extends State<PlayerPage> {
   final ValueNotifier<Duration> _durNotifier =
       ValueNotifier(const Duration(seconds: 1440));
   final ValueNotifier<Duration> _bufNotifier = ValueNotifier(Duration.zero);
+  final ValueNotifier<double> _volumeNotifier = ValueNotifier<double>(100.0);
+  final ValueNotifier<bool> _mutedNotifier = ValueNotifier<bool>(false);
 
   bool _realPlaying = false;
   bool _isMpvBuffering = false;
@@ -462,10 +463,10 @@ class PlayerPageState extends State<PlayerPage> {
 
   void _adjustVolumeBy(double delta) {
     final next = ((_muted ? 0.0 : _volume) + delta).clamp(0.0, 100.0);
-    setState(() {
-      _volume = next;
-      _muted = next <= 0;
-    });
+    _volume = next;
+    _muted = next <= 0;
+    _volumeNotifier.value = _volume;
+    _mutedNotifier.value = _muted;
     widget.controller.mpvService.setVolume(next);
     _showOsd(
       '音量 ${next.round()}%',
@@ -2190,6 +2191,8 @@ class PlayerPageState extends State<PlayerPage> {
     _posNotifier.dispose();
     _durNotifier.dispose();
     _bufNotifier.dispose();
+    _volumeNotifier.dispose();
+    _mutedNotifier.dispose();
     _rightHoldTimer?.cancel();
     _osdTimer?.cancel();
     _screenshotBannerTimer?.cancel();
@@ -2468,10 +2471,9 @@ class PlayerPageState extends State<PlayerPage> {
                 padding: const EdgeInsets.only(top: 56, right: 20),
                 child: Material(
                   color: Colors.transparent,
-                  child: ListenableBuilder(
-                    listenable: widget.controller,
-                    builder: (ctx, _) {
-                      final cfg = widget.controller.themeConfig;
+                  child: ValueListenableBuilder<AppThemeConfig>(
+                    valueListenable: widget.controller.themeConfigNotifier,
+                    builder: (ctx, cfg, _) {
                       return Theme(
                         data: RhodesPalette.buildTheme(
                           cfg,
@@ -2484,8 +2486,10 @@ class PlayerPageState extends State<PlayerPage> {
                             widget.controller.updateThemeConfig(baseMode: mode),
                           ),
                           onChangeAccentColor: (color) => unawaited(
-                            widget.controller
-                                .updateThemeConfig(accentColor: color),
+                            widget.controller.updateThemeConfig(
+                              accentColor: color,
+                              debouncePersist: true,
+                            ),
                           ),
                           onReset: () =>
                               unawaited(widget.controller.resetThemeConfig()),
@@ -3058,10 +3062,12 @@ class PlayerPageState extends State<PlayerPage> {
                     _bumpHudVisibility();
                   },
                   onDoubleTap: () => _toggleCinemaMode(!_cinemaMode),
-                  child: Video(
-                    controller: widget.controller.mpvService.videoController,
-                    controls: NoVideoControls,
-                    fill: Colors.black,
+                  child: RepaintBoundary(
+                    child: Video(
+                      controller: widget.controller.mpvService.videoController,
+                      controls: NoVideoControls,
+                      fill: Colors.black,
+                    ),
                   ),
                 ),
 
@@ -3705,20 +3711,31 @@ class PlayerPageState extends State<PlayerPage> {
                         ),
                       );
                     },
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(14),
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                        child: Container(
-                          padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
-                          decoration: BoxDecoration(
-                            color: const Color(0xBC0E1520),
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(
-                              color: Colors.white.withValues(alpha: 0.14),
-                            ),
+                    child: RepaintBoundary(
+                      child: Container(
+                        padding: const EdgeInsets.fromLTRB(14, 8, 14, 8),
+                        decoration: BoxDecoration(
+                          gradient: const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            colors: [
+                              Color(0xD8101824),
+                              Color(0xEB0A0F18),
+                            ],
                           ),
-                          child: Column(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: Colors.white.withValues(alpha: 0.14),
+                          ),
+                          boxShadow: const [
+                            BoxShadow(
+                              color: Color(0x52000000),
+                              blurRadius: 18,
+                              offset: Offset(0, 6),
+                            ),
+                          ],
+                        ),
+                        child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               // 局部隔离刷新的进度条、缓冲条与时间文本（不触发外层组件树重建）
@@ -3787,50 +3804,68 @@ class PlayerPageState extends State<PlayerPage> {
                                 ),
                                 const SizedBox(width: 12),
 
-                                // 音量
-                                _HudIconBtn(
-                                  icon: _muted || _volume == 0
-                                      ? Icons.volume_off_rounded
-                                      : Icons.volume_up_rounded,
-                                  tooltip: '静音切换',
-                                  onTap: () {
-                                    setState(() => _muted = !_muted);
-                                    widget.controller.mpvService
-                                        .setVolume(_muted ? 0 : _volume);
+                                // 音量（局部 ValueNotifier 隔离刷新，拖动不触发整页 rebuild）
+                                ListenableBuilder(
+                                  listenable: Listenable.merge([
+                                    _volumeNotifier,
+                                    _mutedNotifier,
+                                  ]),
+                                  builder: (context, _) {
+                                    final vol = _volumeNotifier.value;
+                                    final muted = _mutedNotifier.value;
+                                    return Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        _HudIconBtn(
+                                          icon: muted || vol == 0
+                                              ? Icons.volume_off_rounded
+                                              : Icons.volume_up_rounded,
+                                          tooltip: '静音切换',
+                                          onTap: () {
+                                            _muted = !muted;
+                                            _mutedNotifier.value = _muted;
+                                            widget.controller.mpvService
+                                                .setVolume(_muted ? 0 : _volume);
+                                          },
+                                        ),
+                                        SizedBox(
+                                          width: 78,
+                                          child: SliderTheme(
+                                            data: SliderTheme.of(context)
+                                                .copyWith(
+                                              trackHeight: 2.5,
+                                              thumbShape:
+                                                  const RoundSliderThumbShape(
+                                                enabledThumbRadius: 4.5,
+                                              ),
+                                              overlayShape:
+                                                  const RoundSliderOverlayShape(
+                                                overlayRadius: 9,
+                                              ),
+                                              activeTrackColor: p.accent,
+                                              inactiveTrackColor: Colors.white
+                                                  .withValues(alpha: 0.24),
+                                              thumbColor: Colors.white,
+                                            ),
+                                            child: Slider(
+                                              min: 0,
+                                              max: 100,
+                                              value: muted ? 0 : vol,
+                                              onChanged: (v) {
+                                                _bumpHudVisibility();
+                                                _volume = v;
+                                                _muted = v == 0;
+                                                _volumeNotifier.value = v;
+                                                _mutedNotifier.value = _muted;
+                                                widget.controller.mpvService
+                                                    .setVolume(v);
+                                              },
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    );
                                   },
-                                ),
-                                SizedBox(
-                                  width: 78,
-                                  child: SliderTheme(
-                                    data: SliderTheme.of(context).copyWith(
-                                      trackHeight: 2.5,
-                                      thumbShape: const RoundSliderThumbShape(
-                                        enabledThumbRadius: 4.5,
-                                      ),
-                                      overlayShape:
-                                          const RoundSliderOverlayShape(
-                                        overlayRadius: 9,
-                                      ),
-                                      activeTrackColor: p.accent,
-                                      inactiveTrackColor:
-                                          Colors.white.withValues(alpha: 0.24),
-                                      thumbColor: Colors.white,
-                                    ),
-                                    child: Slider(
-                                      min: 0,
-                                      max: 100,
-                                      value: _muted ? 0 : _volume,
-                                      onChanged: (v) {
-                                        _bumpHudVisibility();
-                                        setState(() {
-                                          _volume = v;
-                                          _muted = v == 0;
-                                        });
-                                        widget.controller.mpvService
-                                            .setVolume(v);
-                                      },
-                                    ),
-                                  ),
                                 ),
                                 const Spacer(),
 
@@ -4030,7 +4065,6 @@ class PlayerPageState extends State<PlayerPage> {
                 ),
               ),
             ),
-            ),
           ],
         ),
       ),
@@ -4081,29 +4115,33 @@ class PlayerPageState extends State<PlayerPage> {
     final subDelayText =
         '${subDelay >= 0 ? '+' : ''}${subDelay.toStringAsFixed(1)}s';
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(14),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-        child: Container(
-          width: 318,
-          constraints: const BoxConstraints(maxHeight: 350),
-          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
-          decoration: BoxDecoration(
-            color: const Color(0xEA101824),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: Colors.white.withValues(alpha: 0.16),
-            ),
-            boxShadow: const [
-              BoxShadow(
-                color: Color(0x66000000),
-                blurRadius: 24,
-                offset: Offset(0, 8),
-              ),
+    return RepaintBoundary(
+      child: Container(
+        width: 318,
+        constraints: const BoxConstraints(maxHeight: 350),
+        padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topCenter,
+            end: Alignment.bottomCenter,
+            colors: [
+              Color(0xF0151E2D),
+              Color(0xF50E1520),
             ],
           ),
-          child: SingleChildScrollView(
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.16),
+          ),
+          boxShadow: const [
+            BoxShadow(
+              color: Color(0x66000000),
+              blurRadius: 24,
+              offset: Offset(0, 8),
+            ),
+          ],
+        ),
+        child: SingleChildScrollView(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4347,7 +4385,6 @@ class PlayerPageState extends State<PlayerPage> {
               ],
             ),
           ),
-        ),
       ),
     );
   }

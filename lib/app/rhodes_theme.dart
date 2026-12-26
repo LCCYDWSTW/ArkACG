@@ -2,11 +2,11 @@ import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
-/// V4.3 全站明暗基调枚举
+/// 全站明暗基调枚举
 enum AppThemeBaseMode {
-  light('light', '罗德岛浅昼', '全站清爽冷浅灰毛玻璃'),
-  dark('dark', '影院暗夜', '全站深邃暗蓝灰战术观影风'),
-  hybrid('hybrid', '昼夜剧场', '浏览浅色通透 · 进播放页切暗夜');
+  light('light', '浅色', '全站柔和浅色界面'),
+  dark('dark', '深色', '全站低刺眼深色界面'),
+  hybrid('hybrid', '观影深色', '浏览浅色，播片自动深色');
 
   const AppThemeBaseMode(this.key, this.label, this.subtitle);
   final String key;
@@ -35,16 +35,16 @@ class ThemePresetColor {
   final Color color;
 }
 
-/// V4.3 内置 8 组高质感预设强调色
+/// 内置 8 组预设强调色
 const List<ThemePresetColor> kThemePresetColors = [
-  ThemePresetColor(name: '罗德岛青', hex: '#18C8C4', color: Color(0xFF18C8C4)),
-  ThemePresetColor(name: '芙莉莲冰蓝', hex: '#38BDF8', color: Color(0xFF38BDF8)),
-  ThemePresetColor(name: '星野樱粉', hex: '#F472B6', color: Color(0xFFF472B6)),
-  ThemePresetColor(name: '极光翠绿', hex: '#10B981', color: Color(0xFF10B981)),
-  ThemePresetColor(name: '辉夜绯红', hex: '#F43F5E', color: Color(0xFFF43F5E)),
-  ThemePresetColor(name: '流金琥珀', hex: '#F59E0B', color: Color(0xFFF59E0B)),
-  ThemePresetColor(name: '幻影紫罗兰', hex: '#8B5CF6', color: Color(0xFF8B5CF6)),
-  ThemePresetColor(name: '战术钛灰', hex: '#64748B', color: Color(0xFF64748B)),
+  ThemePresetColor(name: '青绿', hex: '#18C8C4', color: Color(0xFF18C8C4)),
+  ThemePresetColor(name: '天蓝', hex: '#38BDF8', color: Color(0xFF38BDF8)),
+  ThemePresetColor(name: '樱粉', hex: '#F472B6', color: Color(0xFFF472B6)),
+  ThemePresetColor(name: '翠绿', hex: '#10B981', color: Color(0xFF10B981)),
+  ThemePresetColor(name: '绯红', hex: '#F43F5E', color: Color(0xFFF43F5E)),
+  ThemePresetColor(name: '琥珀', hex: '#F59E0B', color: Color(0xFFF59E0B)),
+  ThemePresetColor(name: '紫罗兰', hex: '#8B5CF6', color: Color(0xFF8B5CF6)),
+  ThemePresetColor(name: '石板灰', hex: '#64748B', color: Color(0xFF64748B)),
 ];
 
 /// V4.3.1 持久化主题配置（保存于 `user_data/theme.json`；首次未保存时默认「昼夜剧场」）
@@ -490,12 +490,13 @@ class RhodesPalette {
       buildTheme(AppThemeConfig.defaultConfig);
 }
 
-/// 磨砂毛玻璃容器（V4.3 自动响应当前 AppThemePalette 浅昼 / 暗夜主题）
+/// 轻量质感半透明表面容器（V4.4 默认关闭高开销实时 BackdropFilter，采用微渐变玻璃表面实现 60fps 流畅渲染）
 class FrostedGlassBox extends StatelessWidget {
   const FrostedGlassBox({
     super.key,
     required this.child,
     this.blur = 22,
+    this.enableBlur = false,
     this.borderRadius = const BorderRadius.all(Radius.circular(18)),
     this.color,
     this.borderColor,
@@ -507,6 +508,7 @@ class FrostedGlassBox extends StatelessWidget {
 
   final Widget child;
   final double blur;
+  final bool enableBlur;
   final BorderRadius borderRadius;
   final Color? color;
   final Color? borderColor;
@@ -526,6 +528,28 @@ class FrostedGlassBox extends StatelessWidget {
             horizontal: BorderSide(color: resolvedBorder, width: borderWidth),
           );
 
+    final topAlpha = (resolvedColor.a + (palette.isDark ? 0.04 : 0.05))
+        .clamp(0.0, 0.99);
+    final innerSurface = Container(
+      padding: padding,
+      decoration: BoxDecoration(
+        color: enableBlur ? resolvedColor : null,
+        gradient: enableBlur
+            ? null
+            : LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  resolvedColor.withValues(alpha: topAlpha),
+                  resolvedColor,
+                ],
+              ),
+        borderRadius: borderRadius,
+        border: border,
+      ),
+      child: child,
+    );
+
     return Container(
       decoration: BoxDecoration(
         borderRadius: borderRadius,
@@ -533,31 +557,25 @@ class FrostedGlassBox extends StatelessWidget {
             [
               BoxShadow(
                 color: palette.shadowColor,
-                blurRadius: 34,
-                offset: const Offset(0, 12),
+                blurRadius: 24,
+                offset: const Offset(0, 8),
               ),
             ],
       ),
-      child: ClipRRect(
-        borderRadius: borderRadius,
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: resolvedColor,
+      child: enableBlur && blur > 0
+          ? ClipRRect(
               borderRadius: borderRadius,
-              border: border,
-            ),
-            child: child,
-          ),
-        ),
-      ),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: blur, sigmaY: blur),
+                child: innerSurface,
+              ),
+            )
+          : innerSurface,
     );
   }
 }
 
-/// 全局固定罗德岛建筑线框背景（V4.3 支持浅昼冷灰与暗夜深蓝灰战术双基调 + 强调色氛围光斑）
+/// 全局画布背景（支持浅色 / 深色双基调与柔和氛围光斑，静态装饰层使用 RepaintBoundary 缓存）
 class RhodesGlobalCanvas extends StatelessWidget {
   const RhodesGlobalCanvas({
     super.key,
@@ -596,49 +614,41 @@ class RhodesGlobalCanvas extends StatelessWidget {
       child: Stack(
         fit: StackFit.expand,
         children: [
-          // 动态双氛围光斑（随首页精选番剧与主题强调色柔和过渡）
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 550),
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(-0.56, -0.64),
-                radius: 0.92,
-                colors: [c1, Colors.transparent],
-              ),
-            ),
-          ),
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 550),
-            decoration: BoxDecoration(
-              gradient: RadialGradient(
-                center: const Alignment(0.60, -0.32),
-                radius: 0.96,
-                colors: [c2, Colors.transparent],
-              ),
-            ),
-          ),
-          // 建筑线框、曲线、准星与四芒星装饰
-          IgnorePointer(
-            child: CustomPaint(
-              painter: _RhodesGlobalWireframePainter(
-                baseColor: palette.wireframeColor,
-                isDark: palette.isDark,
-              ),
-            ),
-          ),
-          // 右上角复古终端水印
-          Positioned(
-            top: 84,
-            right: 48,
-            child: IgnorePointer(
-              child: Text(
-                'RHODES ISLAND // ANIME TERMINAL',
-                style: RhodesPalette.mono(
-                  fontSize: 11,
-                  letterSpacing: 3.2,
-                  color: palette.textMuted
-                      .withValues(alpha: palette.isDark ? 0.20 : 0.30),
-                ),
+          // 动态双氛围光斑 + 极简几何线框（统一隔离在 RepaintBoundary 中避免滚动重绘）
+          Positioned.fill(
+            child: RepaintBoundary(
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 550),
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(-0.56, -0.64),
+                        radius: 0.92,
+                        colors: [c1, Colors.transparent],
+                      ),
+                    ),
+                  ),
+                  AnimatedContainer(
+                    duration: const Duration(milliseconds: 550),
+                    decoration: BoxDecoration(
+                      gradient: RadialGradient(
+                        center: const Alignment(0.60, -0.32),
+                        radius: 0.96,
+                        colors: [c2, Colors.transparent],
+                      ),
+                    ),
+                  ),
+                  IgnorePointer(
+                    child: CustomPaint(
+                      painter: _RhodesGlobalWireframePainter(
+                        baseColor: palette.wireframeColor,
+                        isDark: palette.isDark,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),

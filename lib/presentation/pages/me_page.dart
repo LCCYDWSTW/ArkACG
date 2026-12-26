@@ -1,5 +1,3 @@
-import 'dart:ui';
-
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -104,60 +102,70 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
 
     final ok = await showDialog<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: const Color(0xFFF4F7FA),
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
-        title: const Text(
-          'BT 高速公开 Tracker 列表',
-          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-        ),
-        content: SizedBox(
-          width: 460,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Text(
-                '每行一条 udp:// 或 http(s):// Tracker；添加磁力时自动注入加速找节点。P2P 始终强制直连不走代理。',
-                style: TextStyle(fontSize: 11.5, color: RhodesPalette.textMuted),
-              ),
-              const SizedBox(height: 10),
-              TextField(
-                controller: textCtrl,
-                maxLines: 9,
-                style: RhodesPalette.mono(
-                  fontSize: 11,
-                  color: RhodesPalette.textMain,
-                ),
-                decoration: const InputDecoration(
-                  border: OutlineInputBorder(),
-                  isDense: true,
-                ),
-              ),
-            ],
+      builder: (ctx) {
+        final pal = AppThemePalette.of(ctx);
+        return AlertDialog(
+          backgroundColor: pal.surfaceElevated,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(18),
           ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              textCtrl.text = TorrServerManager.defaultPublicTrackers.join('\n');
-            },
-            child: const Text('恢复默认高速列表'),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx, false),
-            child: const Text('取消'),
-          ),
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: RhodesPalette.accentCyan,
-              foregroundColor: Colors.white,
+          title: Text(
+            'BT 高速公开 Tracker 列表',
+            style: TextStyle(
+              fontSize: 15,
+              fontWeight: FontWeight.w700,
+              color: pal.textPrimary,
             ),
-            onPressed: () => Navigator.pop(ctx, true),
-            child: const Text('保存 Tracker'),
           ),
-        ],
-      ),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '每行一条 udp:// 或 http(s):// Tracker；添加磁力时自动注入加速找节点。P2P 始终强制直连不走代理。',
+                  style: TextStyle(fontSize: 11.5, color: pal.textMuted),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: textCtrl,
+                  maxLines: 9,
+                  style: RhodesPalette.mono(
+                    fontSize: 11,
+                    color: pal.textPrimary,
+                  ),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    isDense: true,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () {
+                textCtrl.text =
+                    TorrServerManager.defaultPublicTrackers.join('\n');
+              },
+              child: const Text('恢复默认高速列表'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: pal.accent,
+                foregroundColor: pal.onAccent,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('保存 Tracker'),
+            ),
+          ],
+        );
+      },
     );
 
     if (ok == true) {
@@ -243,16 +251,21 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setLocal) {
+          final pal = AppThemePalette.of(ctx);
           final isDir =
               slotType == 'local_directory' || slotType == 'local_subtitle';
           return AlertDialog(
-            backgroundColor: const Color(0xFFF4F7FA),
+            backgroundColor: pal.surfaceElevated,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(18),
             ),
             title: Text(
               editing == null ? '新增片源 / 字幕插槽' : '编辑插槽域名',
-              style: const TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+              style: TextStyle(
+                fontSize: 15,
+                fontWeight: FontWeight.w700,
+                color: pal.textPrimary,
+              ),
             ),
             content: SizedBox(
               width: 420,
@@ -321,8 +334,8 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
               ),
               ElevatedButton(
                 style: ElevatedButton.styleFrom(
-                  backgroundColor: RhodesPalette.accentCyan,
-                  foregroundColor: Colors.white,
+                  backgroundColor: pal.accent,
+                  foregroundColor: pal.onAccent,
                 ),
                 onPressed: () => Navigator.pop(ctx, true),
                 child: const Text('保存'),
@@ -377,74 +390,71 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
 
     return Stack(
       children: [
-        // Dim translucent backdrop below 58px navbar
+        // Dim translucent backdrop below 58px navbar (zero BackdropFilter GPU cost)
         Positioned.fill(
           top: 58,
           child: GestureDetector(
             onTap: widget.onClose,
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 4, sigmaY: 4),
-              child: Container(color: const Color(0x401C242B)),
-            ),
+            child: Container(color: const Color(0x520F172A)),
           ),
         ),
 
-        // Right-hand 440px Personal Console Glass Drawer
+        // Right-hand 440px Settings & Source Drawer
         Positioned(
           top: 58,
           right: 0,
           bottom: 0,
           width: 440,
-          child: FrostedGlassBox(
-            blur: 26,
-            borderRadius: BorderRadius.zero,
-            color: pal.glassTopBar.withValues(alpha: pal.isDark ? 0.94 : 0.90),
-            borderColor: pal.glassBorder,
-            boxShadow: [
-              BoxShadow(
-                color: pal.shadowColor,
-                blurRadius: 48,
-                offset: const Offset(-12, 0),
-              ),
-            ],
-            child: Column(
-              children: [
-                // 40px Console Top Bar
-                Container(
-                  height: 40,
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  decoration: BoxDecoration(
-                    color: pal.surfaceElevated,
-                    border: Border(
-                      bottom: BorderSide(color: pal.divider),
-                    ),
-                  ),
-                  child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: Image.asset(
-                              'assets/icons/app_icon.png',
-                              width: 20,
-                              height: 20,
-                              fit: BoxFit.cover,
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Text(
-                            'Personal Console.',
-                            style: RhodesPalette.mono(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: pal.textMuted,
-                            ),
-                          ),
-                        ],
+          child: RepaintBoundary(
+            child: FrostedGlassBox(
+              borderRadius: BorderRadius.zero,
+              color: pal.glassTopBar.withValues(alpha: pal.isDark ? 0.96 : 0.95),
+              borderColor: pal.glassBorder,
+              boxShadow: [
+                BoxShadow(
+                  color: pal.shadowColor,
+                  blurRadius: 40,
+                  offset: const Offset(-10, 0),
+                ),
+              ],
+              child: Column(
+                children: [
+                  // 40px Drawer Top Bar
+                  Container(
+                    height: 40,
+                    padding: const EdgeInsets.symmetric(horizontal: 20),
+                    decoration: BoxDecoration(
+                      color: pal.surfaceElevated,
+                      border: Border(
+                        bottom: BorderSide(color: pal.divider),
                       ),
+                    ),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(6),
+                              child: Image.asset(
+                                'assets/icons/app_icon.png',
+                                width: 20,
+                                height: 20,
+                                fit: BoxFit.cover,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              '设置与片源',
+                              style: TextStyle(
+                                fontSize: 12.5,
+                                fontWeight: FontWeight.w700,
+                                color: pal.textPrimary,
+                              ),
+                            ),
+                          ],
+                        ),
                       MouseRegion(
                         cursor: SystemMouseCursors.click,
                         child: GestureDetector(
@@ -829,28 +839,16 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   color: RhodesPalette.accentCyan,
                                 ),
                               ),
-                              Row(
-                                children: [
-                                  Text(
-                                    '上限配额：${ctrl.settings.cacheLimitGb.toStringAsFixed(0)} GB',
-                                    style: const TextStyle(
-                                      fontSize: 11,
-                                      color: RhodesPalette.textMuted,
-                                    ),
-                                  ),
-                                  Expanded(
-                                    child: Slider(
-                                      value: ctrl.settings.cacheLimitGb,
-                                      min: 2.0,
-                                      max: 5.0,
-                                      divisions: 3,
-                                      activeColor: RhodesPalette.accentCyan,
-                                      onChanged: (v) => ctrl.updateSettings(
-                                        ctrl.settings.copyWith(cacheLimitGb: v),
-                                      ),
-                                    ),
-                                  ),
-                                ],
+                              _IsolatedConsoleSlider(
+                                label: '上限配额',
+                                value: ctrl.settings.cacheLimitGb,
+                                min: 2.0,
+                                max: 5.0,
+                                divisions: 3,
+                                formatValue: (v) => '${v.toStringAsFixed(0)} GB',
+                                onCommit: (v) => ctrl.updateSettings(
+                                  ctrl.settings.copyWith(cacheLimitGb: v),
+                                ),
                               ),
                               Row(
                                 mainAxisAlignment:
@@ -1212,106 +1210,58 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                               ),
                               if (ctrl.settings.heroAmbientBlurEnabled) ...[
                                 const SizedBox(height: 8),
-                                Row(
-                                  children: [
-                                    const Text(
-                                      '模糊度',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      '${ctrl.settings.heroAmbientBlurSigma.round()} px',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Slider(
-                                  min: 0,
-                                  max: 60,
-                                  activeColor: RhodesPalette.accentCyan,
+                                _IsolatedConsoleSlider(
+                                  label: '模糊度',
                                   value: ctrl.settings.heroAmbientBlurSigma
                                       .clamp(0.0, 60.0),
-                                  onChanged: (v) =>
-                                      ctrl.updateHeroAmbientSettings(
-                                    blurSigma: v,
-                                    persist: false,
-                                  ),
-                                  onChangeEnd: (v) =>
+                                  min: 0.0,
+                                  max: 60.0,
+                                  formatValue: (v) => '${v.round()} px',
+                                  onCommit: (v) =>
                                       ctrl.updateHeroAmbientSettings(
                                     blurSigma: v,
                                     persist: true,
                                   ),
                                 ),
-                                Row(
-                                  children: [
-                                    const Text(
-                                      '背景通透度',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      '${(ctrl.settings.heroAmbientOpacity * 100).round()}%',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Slider(
-                                  min: 0.0,
-                                  max: 1.0,
-                                  activeColor: RhodesPalette.accentCyan,
+                                _IsolatedConsoleSlider(
+                                  label: '背景通透度',
                                   value: ctrl.settings.heroAmbientOpacity
                                       .clamp(0.0, 1.0),
-                                  onChanged: (v) =>
-                                      ctrl.updateHeroAmbientSettings(
-                                    opacity: v,
-                                    persist: false,
-                                  ),
-                                  onChangeEnd: (v) =>
+                                  min: 0.0,
+                                  max: 1.0,
+                                  formatValue: (v) => '${(v * 100).round()}%',
+                                  onCommit: (v) =>
                                       ctrl.updateHeroAmbientSettings(
                                     opacity: v,
                                     persist: true,
                                   ),
                                 ),
                               ],
-                              const Padding(
-                                padding: EdgeInsets.symmetric(vertical: 8),
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(vertical: 8),
                                 child: Divider(
                                   height: 1,
-                                  color: RhodesPalette.hairline,
+                                  color: pal.hairline,
                                 ),
                               ),
                               Row(
                                 children: [
-                                  const Expanded(
+                                  Expanded(
                                     child: Text(
                                       '开启羽化融合番剧卡片',
                                       style: TextStyle(
                                         fontSize: 12.5,
                                         fontWeight: FontWeight.w700,
+                                        color: pal.textPrimary,
                                       ),
                                     ),
                                   ),
                                   Switch(
                                     value:
                                         ctrl.settings.seamlessFadeCardEnabled,
-                                    activeThumbColor: Colors.white,
-                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    activeThumbColor: pal.onAccent,
+                                    activeTrackColor: pal.accent,
                                     onChanged: (v) =>
                                         ctrl.updateScheduleAndCardLabSettings(
                                       seamlessFadeCardEnabled: v,
@@ -1321,39 +1271,14 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                 ],
                               ),
                               if (ctrl.settings.seamlessFadeCardEnabled) ...[
-                                Row(
-                                  children: [
-                                    const Text(
-                                      '羽化过渡高度',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: RhodesPalette.textSecondary,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      '${(ctrl.settings.seamlessFadeHeightRatio * 100).round()}%',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: RhodesPalette.accentCyanDark,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                Slider(
-                                  min: 0.10,
-                                  max: 0.35,
-                                  activeColor: RhodesPalette.accentCyan,
+                                _IsolatedConsoleSlider(
+                                  label: '羽化过渡高度',
                                   value: ctrl.settings.seamlessFadeHeightRatio
                                       .clamp(0.10, 0.35),
-                                  onChanged: (v) =>
-                                      ctrl.updateScheduleAndCardLabSettings(
-                                    seamlessFadeHeightRatio: v,
-                                    persist: false,
-                                  ),
-                                  onChangeEnd: (v) =>
+                                  min: 0.10,
+                                  max: 0.35,
+                                  formatValue: (v) => '${(v * 100).round()}%',
+                                  onCommit: (v) =>
                                       ctrl.updateScheduleAndCardLabSettings(
                                     seamlessFadeHeightRatio: v,
                                     persist: true,
@@ -1395,8 +1320,114 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
               ],
             ),
           ),
+          ),
         ),
       ],
+    );
+  }
+}
+
+/// 局部 ValueNotifier 隔离滑块：拖动时仅更新滑块与数字标签，松手后一次性提交并持久化
+class _IsolatedConsoleSlider extends StatefulWidget {
+  const _IsolatedConsoleSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.formatValue,
+    required this.onCommit,
+    this.divisions,
+  });
+
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final int? divisions;
+  final String Function(double) formatValue;
+  final ValueChanged<double> onCommit;
+
+  @override
+  State<_IsolatedConsoleSlider> createState() => _IsolatedConsoleSliderState();
+}
+
+class _IsolatedConsoleSliderState extends State<_IsolatedConsoleSlider> {
+  late final ValueNotifier<double> _localVal;
+
+  @override
+  void initState() {
+    super.initState();
+    _localVal = ValueNotifier<double>(widget.value.clamp(widget.min, widget.max));
+  }
+
+  @override
+  void didUpdateWidget(covariant _IsolatedConsoleSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.value - widget.value).abs() > 0.0001) {
+      _localVal.value = widget.value.clamp(widget.min, widget.max);
+    }
+  }
+
+  @override
+  void dispose() {
+    _localVal.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
+    return ValueListenableBuilder<double>(
+      valueListenable: _localVal,
+      builder: (context, cur, _) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  widget.formatValue(cur),
+                  style: RhodesPalette.mono(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: p.accentText,
+                  ),
+                ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3.2,
+                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 6),
+                overlayShape: const RoundSliderOverlayShape(overlayRadius: 12),
+                activeTrackColor: p.accent,
+                inactiveTrackColor: p.cardBorder,
+                thumbColor: p.accent,
+              ),
+              child: Slider(
+                min: widget.min,
+                max: widget.max,
+                divisions: widget.divisions,
+                value: cur.clamp(widget.min, widget.max),
+                onChanged: (v) => _localVal.value = v,
+                onChangeEnd: (v) {
+                  _localVal.value = v;
+                  widget.onCommit(v);
+                },
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

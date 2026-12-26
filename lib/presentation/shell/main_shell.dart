@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:io';
-import 'dart:ui';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -518,6 +517,17 @@ class _MainShellState extends State<MainShell> {
                                               ctrl.isLoadingRankingMode,
                                           onSelectSortMode: (mode) =>
                                               ctrl.setRankingSortMode(mode),
+                                          rankingSource: ctrl.rankingSource,
+                                          onSelectRankingSource: (src) =>
+                                              ctrl.setRankingSource(src),
+                                          anilistAllSubMode:
+                                              ctrl.anilistAllSubMode,
+                                          onSelectAniListAllSubMode: (sub) =>
+                                              ctrl.setAniListAllSubMode(sub),
+                                          bangumiEraFilter:
+                                              ctrl.bangumiEraFilter,
+                                          onSelectBangumiEraFilter: (era) =>
+                                              ctrl.setBangumiEraFilter(era),
                                           galleryStyle: ctrl.settings
                                               .rankingGalleryStyle,
                                           rankingError: ctrl.rankingError,
@@ -1039,8 +1049,12 @@ class _MainShellState extends State<MainShell> {
                       config: ctrl.themeConfig,
                       onChangeBaseMode: (m) =>
                           unawaited(ctrl.updateThemeConfig(baseMode: m)),
-                      onChangeAccentColor: (c) =>
-                          unawaited(ctrl.updateThemeConfig(accentColor: c)),
+                      onChangeAccentColor: (c) => unawaited(
+                        ctrl.updateThemeConfig(
+                          accentColor: c,
+                          debouncePersist: true,
+                        ),
+                      ),
                       onReset: () => unawaited(ctrl.resetThemeConfig()),
                       onClose: () => setState(() => _showPalettePanel = false),
                     ),
@@ -1172,34 +1186,31 @@ class _MainShellState extends State<MainShell> {
       ),
     );
   }
-  /// 顶栏可扩展的「实验性功能 / Labs」模块化悬浮面板（支持滚动与后续持续追加新实验分组）
+  /// 顶栏可扩展的「实验性功能 / Labs」模块化悬浮面板（移除实时 BackdropFilter，滑块采用局部 ValueNotifier 60fps 刷新）
   Widget _buildLabsPopoverPanel(AppController ctrl) {
     final s = ctrl.settings;
     final p = AppThemePalette.of(context);
-    final blurVal = s.heroAmbientBlurSigma.round();
-    final opacityPct = (s.heroAmbientOpacity * 100).round();
 
     return GestureDetector(
       // 阻止点击面板内部触发外层关闭
       onTap: () {},
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(18),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
-            constraints: const BoxConstraints(maxHeight: 460),
-            decoration: BoxDecoration(
-              color: p.surfaceElevated,
-              borderRadius: BorderRadius.circular(18),
-              border: Border.all(color: p.glassBorder, width: 1.2),
-              boxShadow: [
-                BoxShadow(
-                  color: p.shadowColor,
-                  blurRadius: 32,
-                  offset: const Offset(0, 12),
-                ),
-              ],
-            ),
+      child: RepaintBoundary(
+        child: Container(
+          constraints: const BoxConstraints(maxHeight: 460),
+          decoration: BoxDecoration(
+            color: p.surfaceElevated,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.glassBorder, width: 1.2),
+            boxShadow: [
+              BoxShadow(
+                color: p.shadowColor,
+                blurRadius: 32,
+                offset: const Offset(0, 12),
+              ),
+            ],
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(17),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1467,105 +1478,28 @@ class _MainShellState extends State<MainShell> {
                                       const EdgeInsets.symmetric(vertical: 8),
                                   child: Divider(height: 1, color: p.hairline),
                                 ),
-                                Row(
-                                  children: [
-                                    Text(
-                                      '模糊度',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: p.textSecondary,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      '$blurVal px',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: p.accentText,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 3.2,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 6,
-                                    ),
-                                    overlayShape: const RoundSliderOverlayShape(
-                                      overlayRadius: 12,
-                                    ),
-                                    activeTrackColor: p.accent,
-                                    inactiveTrackColor: p.cardBorder,
-                                    thumbColor: p.accent,
-                                  ),
-                                  child: Slider(
-                                    min: 0,
-                                    max: 60,
-                                    value:
-                                        s.heroAmbientBlurSigma.clamp(0.0, 60.0),
-                                    onChanged: (v) =>
-                                        ctrl.updateHeroAmbientSettings(
-                                      blurSigma: v,
-                                      persist: false,
-                                    ),
-                                    onChangeEnd: (v) =>
-                                        ctrl.updateHeroAmbientSettings(
-                                      blurSigma: v,
-                                      persist: true,
-                                    ),
+                                _IsolatedLabSlider(
+                                  label: '模糊度',
+                                  value: s.heroAmbientBlurSigma.clamp(0.0, 60.0),
+                                  min: 0.0,
+                                  max: 60.0,
+                                  formatValue: (v) => '${v.round()} px',
+                                  onCommit: (v) =>
+                                      ctrl.updateHeroAmbientSettings(
+                                    blurSigma: v,
+                                    persist: true,
                                   ),
                                 ),
-                                Row(
-                                  children: [
-                                    Text(
-                                      '背景通透度',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: p.textSecondary,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      '$opacityPct%',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: p.accentText,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 3.2,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 6,
-                                    ),
-                                    overlayShape: const RoundSliderOverlayShape(
-                                      overlayRadius: 12,
-                                    ),
-                                    activeTrackColor: p.accent,
-                                    inactiveTrackColor: p.cardBorder,
-                                    thumbColor: p.accent,
-                                  ),
-                                  child: Slider(
-                                    min: 0.0,
-                                    max: 1.0,
-                                    value: s.heroAmbientOpacity.clamp(0.0, 1.0),
-                                    onChanged: (v) =>
-                                        ctrl.updateHeroAmbientSettings(
-                                      opacity: v,
-                                      persist: false,
-                                    ),
-                                    onChangeEnd: (v) =>
-                                        ctrl.updateHeroAmbientSettings(
-                                      opacity: v,
-                                      persist: true,
-                                    ),
+                                _IsolatedLabSlider(
+                                  label: '背景通透度',
+                                  value: s.heroAmbientOpacity.clamp(0.0, 1.0),
+                                  min: 0.0,
+                                  max: 1.0,
+                                  formatValue: (v) => '${(v * 100).round()}%',
+                                  onCommit: (v) =>
+                                      ctrl.updateHeroAmbientSettings(
+                                    opacity: v,
+                                    persist: true,
                                   ),
                                 ),
                                 Align(
@@ -1662,55 +1596,17 @@ class _MainShellState extends State<MainShell> {
                                       const EdgeInsets.symmetric(vertical: 8),
                                   child: Divider(height: 1, color: p.hairline),
                                 ),
-                                Row(
-                                  children: [
-                                    Text(
-                                      '羽化过渡高度',
-                                      style: TextStyle(
-                                        fontSize: 11.5,
-                                        fontWeight: FontWeight.w600,
-                                        color: p.textSecondary,
-                                      ),
-                                    ),
-                                    const Spacer(),
-                                    Text(
-                                      '${(s.seamlessFadeHeightRatio * 100).round()}%',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w700,
-                                        color: p.accentText,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                                SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 3.2,
-                                    thumbShape: const RoundSliderThumbShape(
-                                      enabledThumbRadius: 6,
-                                    ),
-                                    overlayShape: const RoundSliderOverlayShape(
-                                      overlayRadius: 12,
-                                    ),
-                                    activeTrackColor: p.accent,
-                                    inactiveTrackColor: p.cardBorder,
-                                    thumbColor: p.accent,
-                                  ),
-                                  child: Slider(
-                                    min: 0.10,
-                                    max: 0.35,
-                                    value: s.seamlessFadeHeightRatio
-                                        .clamp(0.10, 0.35),
-                                    onChanged: (v) =>
-                                        ctrl.updateScheduleAndCardLabSettings(
-                                      seamlessFadeHeightRatio: v,
-                                      persist: false,
-                                    ),
-                                    onChangeEnd: (v) =>
-                                        ctrl.updateScheduleAndCardLabSettings(
-                                      seamlessFadeHeightRatio: v,
-                                      persist: true,
-                                    ),
+                                _IsolatedLabSlider(
+                                  label: '羽化过渡高度',
+                                  value: s.seamlessFadeHeightRatio
+                                      .clamp(0.10, 0.35),
+                                  min: 0.10,
+                                  max: 0.35,
+                                  formatValue: (v) => '${(v * 100).round()}%',
+                                  onCommit: (v) =>
+                                      ctrl.updateScheduleAndCardLabSettings(
+                                    seamlessFadeHeightRatio: v,
+                                    persist: true,
                                   ),
                                 ),
                                 Align(
@@ -1987,6 +1883,112 @@ class _WindowBtnState extends State<_WindowBtn> {
           ),
         ),
       ),
+    );
+  }
+}
+
+/// 顶栏 Labs 局部 ValueNotifier 滑块（拖动 60fps 零整树重绘，松手一次性提交落盘）
+class _IsolatedLabSlider extends StatefulWidget {
+  const _IsolatedLabSlider({
+    required this.label,
+    required this.value,
+    required this.min,
+    required this.max,
+    required this.formatValue,
+    required this.onCommit,
+  });
+
+  final String label;
+  final double value;
+  final double min;
+  final double max;
+  final String Function(double) formatValue;
+  final ValueChanged<double> onCommit;
+
+  @override
+  State<_IsolatedLabSlider> createState() => _IsolatedLabSliderState();
+}
+
+class _IsolatedLabSliderState extends State<_IsolatedLabSlider> {
+  late final ValueNotifier<double> _localVal;
+
+  @override
+  void initState() {
+    super.initState();
+    _localVal = ValueNotifier<double>(widget.value.clamp(widget.min, widget.max));
+  }
+
+  @override
+  void didUpdateWidget(covariant _IsolatedLabSlider oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if ((oldWidget.value - widget.value).abs() > 0.0001) {
+      _localVal.value = widget.value.clamp(widget.min, widget.max);
+    }
+  }
+
+  @override
+  void dispose() {
+    _localVal.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
+    return ValueListenableBuilder<double>(
+      valueListenable: _localVal,
+      builder: (context, cur, _) {
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                    color: p.textSecondary,
+                  ),
+                ),
+                const Spacer(),
+                Text(
+                  widget.formatValue(cur),
+                  style: RhodesPalette.mono(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: p.accentText,
+                  ),
+                ),
+              ],
+            ),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3.2,
+                thumbShape: const RoundSliderThumbShape(
+                  enabledThumbRadius: 6,
+                ),
+                overlayShape: const RoundSliderOverlayShape(
+                  overlayRadius: 12,
+                ),
+                activeTrackColor: p.accent,
+                inactiveTrackColor: p.cardBorder,
+                thumbColor: p.accent,
+              ),
+              child: Slider(
+                min: widget.min,
+                max: widget.max,
+                value: cur.clamp(widget.min, widget.max),
+                onChanged: (v) => _localVal.value = v,
+                onChangeEnd: (v) {
+                  _localVal.value = v;
+                  widget.onCommit(v);
+                },
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 }

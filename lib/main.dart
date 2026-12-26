@@ -69,7 +69,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
     try {
       final win = WindowManager.instance.getCurrent();
       if (win != null) {
-        win.title = 'ArkACG · 私人高清动漫终端';
+        win.title = 'ArkACG';
         win.titleBarStyle = TitleBarStyle.hidden;
         win.isWindowControlButtonsVisible = false;
         win.minimumSize = const Size(980, 640).toNative();
@@ -123,10 +123,9 @@ class _BootstrapAppState extends State<_BootstrapApp> {
       );
     }
 
-    return ListenableBuilder(
-      listenable: ctrl,
-      builder: (context, _) {
-        final themeCfg = ctrl.themeConfig;
+    return ValueListenableBuilder<AppThemeConfig>(
+      valueListenable: ctrl.themeConfigNotifier,
+      builder: (context, themeCfg, _) {
         _syncWindowBackground(themeCfg);
         return MaterialApp(
           title: 'ArkACG',
@@ -187,7 +186,7 @@ class _BootstrapAppState extends State<_BootstrapApp> {
                             ),
                             const SizedBox(height: 14),
                             Text(
-                              'ARKACG // INITIALIZING HD TERMINAL',
+                              'ARKACG // LOADING',
                               style: RhodesPalette.mono(
                                 fontSize: 11.5,
                                 fontWeight: FontWeight.w600,
