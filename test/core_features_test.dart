@@ -26,9 +26,11 @@ import 'package:anime_client/domain/slots/provider_slots.dart';
 import 'package:anime_client/plugins/builtin_slots.dart';
 import 'package:anime_client/presentation/pages/anime_detail_page.dart';
 import 'package:anime_client/presentation/pages/ranking_page.dart';
+import 'package:anime_client/presentation/pages/search_page.dart';
 import 'package:anime_client/presentation/player_modal/player_hud_controller.dart';
 import 'package:anime_client/presentation/player_modal/player_modal.dart';
 import 'package:anime_client/presentation/player_modal/player_shortcut_guard.dart';
+import 'package:anime_client/presentation/shell/main_shell.dart';
 import 'package:anime_client/presentation/widgets/theme_palette_panel.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -4562,6 +4564,237 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       // 在 160ms 错峰任务触发前立即退出详情页，验证 Timer 被干净取消无挂起泄漏
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
+    });
+  });
+
+  group('V4.4.3 Full Audit Anti-Regression Verification', () {
+    testWidgets('SearchPage releases focus when KeepAliveMotionPage goes Offstage and re-focuses on re-entry', (tester) async {
+      tester.view.physicalSize = const Size(1440, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late Directory tempDir;
+      late AppDatabase db;
+      late AppController ctrl;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('ark_v443_search_');
+        final cm = await TempCacheManager.init(
+          customRootPath: tempDir.path,
+          limitGb: 2.0,
+        );
+        db = await AppDatabase.open(customPath: p.join(tempDir.path, 's.db'));
+        final store = await UserDataStore.open(
+          customRootDir: Directory(p.join(tempDir.path, 'user')),
+        );
+        ctrl = AppController.createForTest(
+          db: db,
+          userDataStore: store,
+          cacheManager: cm,
+        );
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await ctrl.shutdownCleanly();
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      bool searchActive = true;
+      late StateSetter outerSetState;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(AppThemeConfig.defaultConfig),
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                outerSetState = setState;
+                return KeepAliveMotionPage(
+                  key: const ValueKey('ka_search'),
+                  active: searchActive,
+                  hasVisited: true,
+                  builder: (_) => SearchPage(
+                    controller: ctrl,
+                    isActive: searchActive,
+                    onBack: () {},
+                    onGoCategory: () {},
+                    onOpenPlayer: (_) {},
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 1. 首次进入搜索页自动聚焦输入框
+      final fieldFinder = find.byType(TextField);
+      expect(fieldFinder, findsOneWidget);
+      expect(tester.widget<TextField>(fieldFinder).focusNode?.hasFocus, isTrue);
+
+      // 2. 切走至后台 Offstage -> 立即释放焦点且 ExcludeFocus 启用，防止隐藏输入框劫持按键
+      outerSetState(() => searchActive = false);
+      await tester.pumpAndSettle();
+      final offstageField = find.byType(TextField, skipOffstage: false);
+      expect(
+        tester.widget<TextField>(offstageField).focusNode?.hasFocus,
+        isFalse,
+      );
+      final excludeFocus = tester.widget<ExcludeFocus>(
+        find.descendant(
+          of: find.byKey(const ValueKey('ka_search'), skipOffstage: false),
+          matching: find.byType(ExcludeFocus, skipOffstage: false),
+          skipOffstage: false,
+        ),
+      );
+      expect(excludeFocus.excluding, isTrue);
+
+      // 3. 第二次切回搜索页 -> 自动重新聚焦
+      outerSetState(() => searchActive = true);
+      await tester.pumpAndSettle();
+      expect(tester.widget<TextField>(fieldFinder).focusNode?.hasFocus, isTrue);
+    });
+
+    testWidgets('MainShell keeps RankingSection mounted at scroll y=0 so topbar 排行 jump works reliably', (tester) async {
+      tester.view.physicalSize = const Size(1440, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late Directory tempDir;
+      late AppDatabase db;
+      late AppController ctrl;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('ark_v443_shell_');
+        final cm = await TempCacheManager.init(
+          customRootPath: tempDir.path,
+          limitGb: 2.0,
+        );
+        db = await AppDatabase.open(customPath: p.join(tempDir.path, 'm.db'));
+        final store = await UserDataStore.open(
+          customRootDir: Directory(p.join(tempDir.path, 'user')),
+        );
+        ctrl = AppController.createForTest(
+          db: db,
+          userDataStore: store,
+          cacheManager: cm,
+        );
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await ctrl.shutdownCleanly();
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(AppThemeConfig.defaultConfig),
+          home: MainShell(controller: ctrl),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 60));
+
+      // 1. 位于顶部 y = 0 时，RankingSection 必须保持挂载（不能被 SliverList.list 卸载导致无法跳转）
+      expect(find.byType(RankingSection), findsOneWidget);
+
+      // 2. 点击顶栏「排行」按钮 -> 滚动位置必须向下移动（彻底修复点击无反应回归）
+      final feedView = find.byKey(const ValueKey('page_feed'));
+      final scrollCtrl =
+          tester.widget<CustomScrollView>(feedView).controller!;
+      expect(scrollCtrl.offset, 0.0);
+
+      await tester.tap(find.text('排行').last);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 320));
+      expect(scrollCtrl.offset, greaterThan(200.0));
+    });
+
+    testWidgets('closing overlay IgnorePointer lets clicks pass through immediately during 140ms exit fade', (tester) async {
+      bool overlayOpen = true;
+      int underTapCount = 0;
+      late StateSetter outerSetState;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: StatefulBuilder(
+              builder: (context, setState) {
+                outerSetState = setState;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Center(
+                      child: ElevatedButton(
+                        key: const ValueKey('under_btn'),
+                        onPressed: () => underTapCount++,
+                        child: const Text('UNDER'),
+                      ),
+                    ),
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        ignoring: !overlayOpen,
+                        child: AnimatedSwitcher(
+                          duration: AppMotion.pageEnter,
+                          reverseDuration: AppMotion.pageExit,
+                          child: overlayOpen
+                              ? Container(
+                                  key: const ValueKey('ov_open'),
+                                  color: Colors.black45,
+                                )
+                              : const SizedBox.shrink(
+                                  key: ValueKey('ov_closed'),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // 开始关闭浮层，只推进 40ms（仍在 140ms 退场淡出中途）
+      outerSetState(() => overlayOpen = false);
+      await tester.pump(const Duration(milliseconds: 40));
+
+      // 退场中途点击底层按钮必须立即生效，不被淡出层吞掉
+      await tester.tap(find.byKey(const ValueKey('under_btn')));
+      await tester.pump();
+      expect(underTapCount, 1);
+
+      await tester.pumpAndSettle();
+    });
+
+    test('AppController.shutdownCleanly is idempotent when invoked twice', () async {
+      final tempDir = await Directory.systemTemp.createTemp('ark_v443_shut_');
+      addTearDown(() => tempDir.delete(recursive: true));
+      final cm = await TempCacheManager.init(
+        customRootPath: tempDir.path,
+        limitGb: 2.0,
+      );
+      final db = await AppDatabase.open(customPath: p.join(tempDir.path, 'c.db'));
+      final store = await UserDataStore.open(
+        customRootDir: Directory(p.join(tempDir.path, 'user')),
+      );
+      final ctrl = AppController.createForTest(
+        db: db,
+        userDataStore: store,
+        cacheManager: cm,
+      );
+
+      await ctrl.shutdownCleanly();
+      // 重复调用不得抛出 themeConfigNotifier 二次 dispose 异常
+      await expectLater(ctrl.shutdownCleanly(), completes);
     });
   });
 }

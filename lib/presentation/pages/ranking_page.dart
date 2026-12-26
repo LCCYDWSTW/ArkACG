@@ -1075,23 +1075,24 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
   Widget build(BuildContext context) {
     final items = widget.items;
     if (widget.isLoading || items.isEmpty) {
+      final p = AppThemePalette.of(context);
       return Container(
         height: widget.galleryHeight,
         decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.72),
+          color: p.surface,
           borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: Colors.white.withValues(alpha: 0.9)),
+          border: Border.all(color: p.glassBorder),
         ),
         alignment: Alignment.center,
         child: widget.isLoading
-            ? const CircularProgressIndicator(
-                color: RhodesPalette.accentCyan,
+            ? CircularProgressIndicator(
+                color: p.accent,
               )
-            : const Text(
+            : Text(
                 '正在同步纯正日番榜单...',
                 style: TextStyle(
                   fontSize: 13,
-                  color: RhodesPalette.textMuted,
+                  color: p.textMuted,
                 ),
               ),
       );

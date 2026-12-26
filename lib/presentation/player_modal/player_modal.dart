@@ -874,6 +874,7 @@ class PlayerPageState extends State<PlayerPage> {
     final rule = rules[_selectedRuleIndex];
 
     await _persistCurrentProgress();
+    if (!mounted) return;
     setState(() {
       _activeEp = chapter.index;
       _activeOnlinePlayPageUrl = chapter.playPageUrl;
@@ -1860,6 +1861,7 @@ class PlayerPageState extends State<PlayerPage> {
     await _unloadActiveBtTask();
     final savedProg = await widget.controller.db
         .getWatchProgress(widget.item.work.id, _activeEp);
+    if (!mounted) return;
     final resumeSec = savedProg?.positionSeconds ?? 0;
 
     setState(() {
@@ -1907,7 +1909,7 @@ class PlayerPageState extends State<PlayerPage> {
             f.path,
             applyT2s: _t2sEnabled,
           );
-          setState(() => _selectedSubKey = 'ext:${f.path}');
+          if (mounted) setState(() => _selectedSubKey = 'ext:${f.path}');
           await widget.controller.refreshCacheStats();
         }
         widget.onShowToast('已挂载拖入字幕：${p.basename(f.path)}');
@@ -1947,7 +1949,7 @@ class PlayerPageState extends State<PlayerPage> {
         file.path,
         applyT2s: _t2sEnabled,
       );
-      setState(() => _selectedSubKey = 'ext:${file.path}');
+      if (mounted) setState(() => _selectedSubKey = 'ext:${file.path}');
       await widget.controller.refreshCacheStats();
     }
     widget.onShowToast('已挂载外挂字幕：${p.basename(file.path)}');
@@ -1970,6 +1972,7 @@ class PlayerPageState extends State<PlayerPage> {
     final current = widget.controller.mpvService.subDelaySeconds;
     final next = delta == 0 ? 0.0 : (current + delta);
     await widget.controller.mpvService.setSubDelay(next);
+    if (!mounted) return;
     setState(() {});
     widget.onShowToast(
       '字幕时间轴偏移：${next >= 0 ? '+' : ''}${next.toStringAsFixed(1)}s',
@@ -2019,6 +2022,7 @@ class PlayerPageState extends State<PlayerPage> {
     final nextEp = (_activeEp + delta).clamp(1, maxEp);
     if (nextEp == _activeEp) return;
     await _persistCurrentProgress();
+    if (!mounted) return;
     setState(() => _activeEp = nextEp);
     await _loadSavedSubtitlesAndLocalStreams();
   }
@@ -2093,10 +2097,14 @@ class PlayerPageState extends State<PlayerPage> {
 
   Future<void> _toggleCinemaMode([bool? force]) async {
     final next = force ?? !_cinemaMode;
-    setState(() {
+    if (mounted) {
+      setState(() {
+        _cinemaMode = next;
+        _subtitlePopoverOpen = false;
+      });
+    } else {
       _cinemaMode = next;
-      _subtitlePopoverOpen = false;
-    });
+    }
     // 进出全屏瞬间强制复位控制条悬停态并立刻启动 1.8 秒自动隐藏倒计时
     _hudCtrl.onFullscreenChanged(next);
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
@@ -3077,14 +3085,14 @@ class PlayerPageState extends State<PlayerPage> {
                   ),
                 ),
 
-            // 2. V4.0 自定义随机封面层（用户目录 + 内置目录联合随机，防连抽，首帧就绪后 380ms 平滑淡出）
+            // 2. V4.0 自定义随机封面层（用户目录 + 内置目录联合随机，防连抽，首帧就绪后 240ms 平滑淡出）
             Positioned.fill(
               child: IgnorePointer(
                 ignoring: !showBackdropOverlay,
                 child: AnimatedOpacity(
                   opacity: showBackdropOverlay ? 1.0 : 0.0,
-                  duration: const Duration(milliseconds: 380),
-                  curve: Curves.easeOutCubic,
+                  duration: AppMotion.carouselStep,
+                  curve: AppMotion.exitCurve,
                   child: Stack(
                     fit: StackFit.expand,
                     children: [

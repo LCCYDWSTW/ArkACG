@@ -24,6 +24,7 @@ class ProfileHomePage extends StatefulWidget {
   const ProfileHomePage({
     super.key,
     required this.controller,
+    this.isActive = true,
     required this.onBackHome,
     required this.onOpenPlayer,
     required this.onOpenSystemConsole,
@@ -31,6 +32,7 @@ class ProfileHomePage extends StatefulWidget {
   });
 
   final AppController controller;
+  final bool isActive;
   final VoidCallback onBackHome;
   final void Function(AnimeShowcaseItem item, {String? overrideVideoPath})
       onOpenPlayer;
@@ -64,6 +66,24 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
     _sigCtrl = TextEditingController(text: p.signature);
     _bannerAlignYNotifier = ValueNotifier<double>(p.bannerAlignY);
     unawaited(_loadBundledBackdrops());
+  }
+
+  @override
+  void didUpdateWidget(covariant ProfileHomePage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.isActive && oldWidget.isActive) {
+      _nickFocus.unfocus();
+      _sigFocus.unfocus();
+      _heroHoverNotifier.value = false;
+      if (_editingNickname || _editingSignature) {
+        _editingNickname = false;
+        _editingSignature = false;
+      }
+    }
+    final latestAlignY = widget.controller.userProfile.bannerAlignY;
+    if ((_bannerAlignYNotifier.value - latestAlignY).abs() > 0.001) {
+      _bannerAlignYNotifier.value = latestAlignY;
+    }
   }
 
   Future<void> _loadBundledBackdrops() async {
@@ -228,56 +248,64 @@ class _ProfileHomePageState extends State<ProfileHomePage> {
         ? CollectionEntry.groupBySeason(filteredCollections)
         : CollectionEntry.groupByTime(filteredCollections);
 
-    return SingleChildScrollView(
-      padding: const EdgeInsets.only(bottom: 64),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          // 1. 方案 A：全页沉浸大画幅背景 + 底部身份信息栏
-          _buildProfileBanner(
-            profile: profile,
-            watchingCount:
-                ctrl.userDataStore.countByStatus(CollectionStatus.watching),
-            wishCount: ctrl.userDataStore.countByStatus(CollectionStatus.wish),
-            watchedCount:
-                ctrl.userDataStore.countByStatus(CollectionStatus.watched),
-            galleryCount: totalGalleryCount,
-          ),
-          const SizedBox(height: 18),
-
-          // 2–4. 下方内容区居中收紧（maxWidth: 1440，避免宽屏空区过宽）
-          Center(
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 1440),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 28),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // 2. 最近观看（断点续播）
-                    _buildRecentSection(recent),
-                    const SizedBox(height: 22),
-
-                    // 3. 我的收藏与快速分类（按收藏时间 / 按放送季度）
-                    _buildCollectionsSection(
-                      ctrl: ctrl,
-                      grouped: groupedCollections,
-                      totalFiltered: filteredCollections.length,
-                    ),
-                    const SizedBox(height: 22),
-
-                    // 4. 随机起播加载封面图库管理
-                    _buildBackdropGallerySection(
-                      userBackdrops: userBackdrops,
-                      bundledBackdrops: _bundledBackdrops,
-                    ),
-                  ],
+    return CustomScrollView(
+      scrollCacheExtent: AppMotion.listScrollCacheExtent,
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.only(bottom: 64),
+          sliver: SliverToBoxAdapter(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // 1. 方案 A：全页沉浸大画幅背景 + 底部身份信息栏
+                _buildProfileBanner(
+                  profile: profile,
+                  watchingCount: ctrl.userDataStore
+                      .countByStatus(CollectionStatus.watching),
+                  wishCount:
+                      ctrl.userDataStore.countByStatus(CollectionStatus.wish),
+                  watchedCount: ctrl.userDataStore
+                      .countByStatus(CollectionStatus.watched),
+                  galleryCount: totalGalleryCount,
                 ),
-              ),
+                const SizedBox(height: 18),
+
+                // 2–4. 下方内容区居中收紧（maxWidth: 1440，避免宽屏空区过宽）
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1440),
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 28),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          // 2. 最近观看（断点续播）
+                          _buildRecentSection(recent),
+                          const SizedBox(height: 22),
+
+                          // 3. 我的收藏与快速分类（按收藏时间 / 按放送季度）
+                          _buildCollectionsSection(
+                            ctrl: ctrl,
+                            grouped: groupedCollections,
+                            totalFiltered: filteredCollections.length,
+                          ),
+                          const SizedBox(height: 22),
+
+                          // 4. 随机起播加载封面图库管理
+                          _buildBackdropGallerySection(
+                            userBackdrops: userBackdrops,
+                            bundledBackdrops: _bundledBackdrops,
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
-      ),
+        ),
+      ],
     );
   }
 

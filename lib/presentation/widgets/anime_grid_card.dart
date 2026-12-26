@@ -48,7 +48,8 @@ class GridDensitySelector extends StatelessWidget {
               child: GestureDetector(
                 onTap: () => onChangeColumns(colsVal),
                 child: AnimatedContainer(
-                  duration: const Duration(milliseconds: 160),
+                  duration: AppMotion.micro,
+                  curve: AppMotion.snappyCurve,
                   padding: const EdgeInsets.symmetric(
                     horizontal: 10,
                     vertical: 4.5,
@@ -56,15 +57,6 @@ class GridDensitySelector extends StatelessWidget {
                   decoration: BoxDecoration(
                     color: active ? p.accent : Colors.transparent,
                     borderRadius: BorderRadius.circular(999),
-                    boxShadow: active
-                        ? [
-                            BoxShadow(
-                              color: p.accent.withValues(alpha: 0.28),
-                              blurRadius: 6,
-                              offset: const Offset(0, 2),
-                            ),
-                          ]
-                        : null,
                   ),
                   child: Text(
                     '${opt.$2} $colsVal',

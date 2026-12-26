@@ -613,25 +613,24 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                               Icon(
                                 Icons.extension_outlined,
                                 size: 42,
-                                color: RhodesPalette.accentCyan
-                                    .withValues(alpha: 0.7),
+                                color: pal.accent.withValues(alpha: 0.75),
                               ),
                               const SizedBox(height: 12),
-                              const Text(
+                              Text(
                                 '尚未导入任何在线规则',
                                 style: TextStyle(
                                   fontSize: 15,
                                   fontWeight: FontWeight.w700,
-                                  color: RhodesPalette.textMain,
+                                  color: pal.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 6),
-                              const Text(
+                              Text(
                                 '在线纯净源通过可导入的站点规则文件（JSON）解析干净视频流，无需囤盘即点即看。\n支持上方三种方式快速导入，导入后与 BT 模式一样支持锁定路线点集数直接连播。',
                                 textAlign: TextAlign.center,
                                 style: TextStyle(
                                   fontSize: 12,
-                                  color: RhodesPalette.textMuted,
+                                  color: pal.textMuted,
                                   height: 1.55,
                                 ),
                               ),
@@ -655,13 +654,12 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                               vertical: 10,
                             ),
                             decoration: BoxDecoration(
-                              color: Colors.white.withValues(alpha: 0.88),
+                              color: pal.surfaceElevated,
                               borderRadius: BorderRadius.circular(14),
                               border: Border.all(
                                 color: r.enabled
-                                    ? RhodesPalette.accentCyan
-                                        .withValues(alpha: 0.32)
-                                    : Colors.black.withValues(alpha: 0.06),
+                                    ? pal.accent.withValues(alpha: 0.36)
+                                    : pal.cardBorder,
                               ),
                             ),
                             child: Row(
@@ -679,8 +677,9 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                         Icons.keyboard_arrow_up_rounded,
                                         size: 16,
                                         color: idx > 0
-                                            ? RhodesPalette.textSecondary
-                                            : Colors.black12,
+                                            ? pal.textSecondary
+                                            : pal.textPlaceholder
+                                                .withValues(alpha: 0.35),
                                       ),
                                     ),
                                     InkWell(
@@ -692,8 +691,9 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                         Icons.keyboard_arrow_down_rounded,
                                         size: 16,
                                         color: idx < rules.length - 1
-                                            ? RhodesPalette.textSecondary
-                                            : Colors.black12,
+                                            ? pal.textSecondary
+                                            : pal.textPlaceholder
+                                                .withValues(alpha: 0.35),
                                       ),
                                     ),
                                   ],
@@ -710,10 +710,10 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                         children: [
                                           Text(
                                             r.name,
-                                            style: const TextStyle(
+                                            style: TextStyle(
                                               fontSize: 13.5,
                                               fontWeight: FontWeight.w700,
-                                              color: RhodesPalette.textMain,
+                                              color: pal.textPrimary,
                                             ),
                                           ),
                                           const SizedBox(width: 8),
@@ -723,8 +723,7 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                               vertical: 1.5,
                                             ),
                                             decoration: BoxDecoration(
-                                              color: RhodesPalette.accentCyan
-                                                  .withValues(alpha: 0.14),
+                                              color: pal.accentSoft,
                                               borderRadius:
                                                   BorderRadius.circular(4),
                                             ),
@@ -734,11 +733,10 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                                   : (r.useWebview
                                                       ? 'WebView2 嗅探'
                                                       : '直链解析'),
-                                              style: const TextStyle(
+                                              style: TextStyle(
                                                 fontSize: 9.5,
                                                 fontWeight: FontWeight.w600,
-                                                color:
-                                                    RhodesPalette.accentCyanDark,
+                                                color: pal.accentText,
                                               ),
                                             ),
                                           ),
@@ -751,16 +749,20 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                                 vertical: 1.5,
                                               ),
                                               decoration: BoxDecoration(
-                                                color: const Color(0xFFFEF3C7),
+                                                color: pal.isDark
+                                                    ? const Color(0x38F59E0B)
+                                                    : const Color(0xFFFEF3C7),
                                                 borderRadius:
                                                     BorderRadius.circular(4),
                                               ),
-                                              child: const Text(
+                                              child: Text(
                                                 '新版 API 规则 · 请重新订阅更新',
                                                 style: TextStyle(
                                                   fontSize: 9.5,
                                                   fontWeight: FontWeight.w600,
-                                                  color: Color(0xFFB45309),
+                                                  color: pal.isDark
+                                                      ? const Color(0xFFFCD34D)
+                                                      : const Color(0xFFB45309),
                                                 ),
                                               ),
                                             ),
@@ -772,7 +774,10 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                         r.baseURL,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
-                                        style: RhodesPalette.mono(fontSize: 11),
+                                        style: RhodesPalette.mono(
+                                          fontSize: 11,
+                                          color: pal.textMuted,
+                                        ),
                                       ),
                                       if (liveStep != null) ...[
                                         const SizedBox(height: 3),
@@ -782,7 +787,7 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                           overflow: TextOverflow.ellipsis,
                                           style: RhodesPalette.mono(
                                             fontSize: 10.5,
-                                            color: RhodesPalette.accentCyanDark,
+                                            color: pal.accentText,
                                           ),
                                         ),
                                       ] else if (report != null) ...[
@@ -794,8 +799,12 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                           style: RhodesPalette.mono(
                                             fontSize: 10.5,
                                             color: report.success
-                                                ? const Color(0xFF059669)
-                                                : const Color(0xFFDC2626),
+                                                ? (pal.isDark
+                                                    ? const Color(0xFF34D399)
+                                                    : const Color(0xFF059669))
+                                                : (pal.isDark
+                                                    ? const Color(0xFFFCA5A5)
+                                                    : const Color(0xFFDC2626)),
                                           ),
                                         ),
                                       ],
@@ -810,34 +819,35 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
                                       : () => _testSingleRule(r),
                                   child: Text(
                                     testing ? '实测中...' : '测试连通与嗅探',
-                                    style: const TextStyle(
+                                    style: TextStyle(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: RhodesPalette.accentCyanDark,
+                                      color: pal.accentText,
                                     ),
                                   ),
                                 ),
                                 IconButton(
                                   tooltip: '改域名 / 编辑 JSON',
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.edit_outlined,
                                     size: 16,
-                                    color: RhodesPalette.textSecondary,
+                                    color: pal.textSecondary,
                                   ),
                                   onPressed: () => _showEditDomainDialog(r),
                                 ),
                                 Switch(
                                   value: r.enabled,
-                                  activeThumbColor: RhodesPalette.accentCyan,
+                                  activeThumbColor: pal.onAccent,
+                                  activeTrackColor: pal.accent,
                                   onChanged: (v) => widget.controller
                                       .updateKazumiRule(r.copyWith(enabled: v)),
                                 ),
                                 IconButton(
                                   tooltip: '删除规则',
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.delete_outline_rounded,
                                     size: 17,
-                                    color: RhodesPalette.textMuted,
+                                    color: pal.textMuted,
                                   ),
                                   onPressed: () =>
                                       widget.controller.deleteKazumiRule(r.id),

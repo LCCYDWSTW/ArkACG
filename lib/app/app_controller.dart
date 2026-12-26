@@ -1689,7 +1689,11 @@ class AppController extends ChangeNotifier {
     return restoredCount;
   }
 
+  bool _isShutDown = false;
+
   Future<void> shutdownCleanly() async {
+    if (_isShutDown) return;
+    _isShutDown = true;
     _themePersistDebounce?.cancel();
     _themePersistDebounce = null;
     if (_pendingThemeConfig != null) {

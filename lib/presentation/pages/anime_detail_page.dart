@@ -50,7 +50,7 @@ class AnimeDetailPage extends StatefulWidget {
 class _AnimeDetailPageState extends State<AnimeDetailPage> {
   BangumiSubjectBundle? _bundle;
   int _epChunkIndex = 0;
-  bool _posterHovered = false;
+  final ValueNotifier<bool> _posterHoverNotifier = ValueNotifier<bool>(false);
   bool _showOriginalSummary = false;
 
   /// V4.3 拆分 Bangumi 简介中的中文简介与 `[简介原文]` 日文段落（默认仅展示中文，支持点击展开/收起）
@@ -90,6 +90,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   @override
   void dispose() {
     widget.controller.removeListener(_onControllerChanged);
+    _posterHoverNotifier.dispose();
     super.dispose();
   }
 
@@ -464,17 +465,21 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
 
                   final posterWidget = MouseRegion(
                     cursor: SystemMouseCursors.click,
-                    onEnter: (_) => setState(() => _posterHovered = true),
-                    onExit: (_) => setState(() => _posterHovered = false),
+                    onEnter: (_) => _posterHoverNotifier.value = true,
+                    onExit: (_) => _posterHoverNotifier.value = false,
                     child: GestureDetector(
                       onTap: () => widget.onStartPlay(
                         widget.item,
                         episode: resumeEp,
                       ),
-                      child: AnimatedScale(
-                        scale: _posterHovered ? 1.02 : 1.0,
-                        duration: const Duration(milliseconds: 200),
-                        curve: Curves.easeOutCubic,
+                      child: ValueListenableBuilder<bool>(
+                        valueListenable: _posterHoverNotifier,
+                        builder: (context, hovered, child) => AnimatedScale(
+                          scale: hovered ? 1.02 : 1.0,
+                          duration: AppMotion.micro,
+                          curve: AppMotion.snappyCurve,
+                          child: child,
+                        ),
                         child: Container(
                           width: posterW,
                           height: posterH,

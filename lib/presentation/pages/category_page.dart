@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/proxy_http_client.dart';
 import '../../core/services/bangumi_service.dart';
@@ -221,14 +222,16 @@ class _CategoryPageState extends State<CategoryPage> {
         !StudioAliasMapper.presetStudios.contains(_selectedStudio);
 
     return SizedBox.expand(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: SingleChildScrollView(
-          controller: _scrollCtrl,
-          padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.start,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: CustomScrollView(
+        controller: _scrollCtrl,
+        scrollCacheExtent: AppMotion.listScrollCacheExtent,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // 顶部标题与结果统计 + 重置
           Wrap(
@@ -425,9 +428,9 @@ class _CategoryPageState extends State<CategoryPage> {
                     ],
                   ),
                 ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 11),
-                  child: Divider(height: 1, color: RhodesPalette.hairline),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  child: Divider(height: 1, color: p.hairline),
                 ),
 
                 // 2. 制作公司（单选 + 别名智能映射 + 自定义）
@@ -467,9 +470,9 @@ class _CategoryPageState extends State<CategoryPage> {
                     ],
                   ),
                 ),
-                const Padding(
-                  padding: EdgeInsets.symmetric(vertical: 11),
-                  child: Divider(height: 1, color: RhodesPalette.hairline),
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 11),
+                  child: Divider(height: 1, color: p.hairline),
                 ),
 
                 // 3. 年份 + 4. 排序
@@ -723,7 +726,9 @@ class _CategoryPageState extends State<CategoryPage> {
           ),
         ],
       ),
-        ),
+            ),
+          ),
+        ],
       ),
     );
   }

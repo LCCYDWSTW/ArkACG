@@ -146,9 +146,9 @@ class _HeroSectionState extends State<HeroSection> {
             if (widget.ambientBlurEnabled) ...[
               Positioned.fill(
                 child: AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 400),
-                  switchInCurve: Curves.easeOut,
-                  switchOutCurve: Curves.easeIn,
+                  duration: AppMotion.carouselStep,
+                  switchInCurve: AppMotion.snappyCurve,
+                  switchOutCurve: AppMotion.exitCurve,
                   // 关键：必须使用 StackFit.expand，否则默认 loose 约束会让竖版海报缩成居中竖条！
                   layoutBuilder: (currentChild, previousChildren) => Stack(
                     fit: StackFit.expand,

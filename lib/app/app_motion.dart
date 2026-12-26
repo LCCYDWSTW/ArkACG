@@ -158,6 +158,8 @@ class _KeepAliveMotionPageState extends State<KeepAliveMotionPage>
     super.didUpdateWidget(oldWidget);
     if (widget.active && !oldWidget.active) {
       _enterCtrl.forward(from: 0.0);
+    } else if (!widget.active && oldWidget.active) {
+      _enterCtrl.stop();
     }
   }
 
@@ -174,14 +176,17 @@ class _KeepAliveMotionPageState extends State<KeepAliveMotionPage>
     }
     return Offstage(
       offstage: !widget.active,
-      child: TickerMode(
-        enabled: widget.active,
-        child: RepaintBoundary(
-          child: FadeTransition(
-            opacity: _fade,
-            child: SlideTransition(
-              position: _slide,
-              child: widget.builder(context),
+      child: ExcludeFocus(
+        excluding: !widget.active,
+        child: TickerMode(
+          enabled: widget.active,
+          child: RepaintBoundary(
+            child: FadeTransition(
+              opacity: _fade,
+              child: SlideTransition(
+                position: _slide,
+                child: widget.builder(context),
+              ),
             ),
           ),
         ),

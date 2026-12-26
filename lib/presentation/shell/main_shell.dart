@@ -49,7 +49,8 @@ class _MainShellState extends State<MainShell> {
   /// 当前主视图：'feed'（首页/更新表/排行） | 'category'（分类） | 'search'（搜索结果页） | 'profile'（我的独立主页）
   String _activePage = 'feed';
   String _previousPage = 'feed';
-  String _activeSection = 'home'; // 'home' | 'schedule' | 'ranking'
+  final ValueNotifier<String> _activeSectionNotifier =
+      ValueNotifier<String>('home'); // 'home' | 'schedule' | 'ranking'
   final Set<String> _visitedPages = <String>{'feed'};
   int _heroIndex = 0;
 
@@ -66,7 +67,6 @@ class _MainShellState extends State<MainShell> {
 
   String _pendingSearchQuery = '';
 
-  bool _mascotHovered = false;
   bool _isWindowMaximized = false;
 
   String? _toastMessage;
@@ -100,19 +100,20 @@ class _MainShellState extends State<MainShell> {
     widget.controller.removeListener(_onControllerUpdate);
     _scrollController.removeListener(_syncNavOnScroll);
     _scrollController.dispose();
+    _activeSectionNotifier.dispose();
     _toastTimer?.cancel();
     _keyboardFocus.dispose();
     super.dispose();
   }
 
   void _syncNavOnScroll() {
-    if (!_scrollController.hasClients) return;
+    if (_activePage != 'feed' || !_scrollController.hasClients) return;
 
     double? topOf(GlobalKey key) {
       final ctx = key.currentContext;
       if (ctx == null) return null;
       final box = ctx.findRenderObject() as RenderBox?;
-      if (box == null) return null;
+      if (box == null || !box.attached || !box.hasSize) return null;
       return box.localToGlobal(Offset.zero).dy;
     }
 
@@ -126,20 +127,22 @@ class _MainShellState extends State<MainShell> {
       next = 'schedule';
     }
 
-    if (next != _activeSection) {
-      setState(() => _activeSection = next);
+    if (next != _activeSectionNotifier.value) {
+      _activeSectionNotifier.value = next;
     }
   }
 
   void _scrollToSection(String section) {
     final wasOtherPage = _activePage != 'feed';
-    setState(() {
-      _activePage = 'feed';
-      _showMeDrawer = false;
-      _showLabsPanel = false;
-      _showPalettePanel = false;
-      _activeSection = section;
-    });
+    _activeSectionNotifier.value = section;
+    if (wasOtherPage || _showMeDrawer || _showLabsPanel || _showPalettePanel) {
+      setState(() {
+        _activePage = 'feed';
+        _showMeDrawer = false;
+        _showLabsPanel = false;
+        _showPalettePanel = false;
+      });
+    }
     void doScroll() {
       if (!mounted) return;
       if (section == 'home') {
@@ -404,8 +407,10 @@ class _MainShellState extends State<MainShell> {
                         slivers: [
                           SliverPadding(
                             padding: const EdgeInsets.only(bottom: 64),
-                            sliver: SliverList.list(
-                              children: [
+                            sliver: SliverToBoxAdapter(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
                                 KeyedSubtree(
                                   key: _homeKey,
                                   child: HeroSection(
@@ -506,6 +511,7 @@ class _MainShellState extends State<MainShell> {
                                   ),
                                 ),
                               ],
+                              ),
                             ),
                           ),
                         ],
@@ -532,6 +538,7 @@ class _MainShellState extends State<MainShell> {
                       builder: (_) => SearchPage(
                         key: const ValueKey('page_search'),
                         controller: ctrl,
+                        isActive: _activePage == 'search',
                         initialQuery: _pendingSearchQuery,
                         onBack: () => setState(() {
                           _activePage = _previousPage == 'search'
@@ -551,6 +558,7 @@ class _MainShellState extends State<MainShell> {
                       builder: (_) => ProfileHomePage(
                         key: const ValueKey('page_profile'),
                         controller: ctrl,
+                        isActive: _activePage == 'profile',
                         onBackHome: () => _scrollToSection('home'),
                         onOpenPlayer: (item, {overrideVideoPath}) {
                           if (overrideVideoPath != null) {
@@ -576,122 +584,69 @@ class _MainShellState extends State<MainShell> {
                   left: 0,
                   right: 0,
                   height: 58,
-                  child: FrostedGlassBox(
-                    blur: 20,
-                    borderRadius: BorderRadius.zero,
-                    showHorizontalBorder: false,
-                    color: (ctrl.settings.heroAmbientBlurEnabled &&
-                            _activePage == 'feed' &&
-                            _activeSection == 'home')
-                        ? palette.navGlassOverHero
-                        : palette.navGlass,
-                    borderColor: palette.glassBorder,
-                    boxShadow: [
-                      BoxShadow(
-                        color: palette.shadowColor,
-                        blurRadius: 20,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
-                    child: Padding(
-                      padding: const EdgeInsets.only(left: 18, right: 12),
-                      child: LayoutBuilder(
-                        builder: (context, barBox) {
-                          final searchW =
-                              (barBox.maxWidth * 0.30).clamp(240.0, 480.0);
-                          final profile = ctrl.userProfile;
+                  child: ValueListenableBuilder<String>(
+                    valueListenable: _activeSectionNotifier,
+                    builder: (context, activeSection, _) {
+                      return FrostedGlassBox(
+                        blur: 20,
+                        borderRadius: BorderRadius.zero,
+                        showHorizontalBorder: false,
+                        color: (ctrl.settings.heroAmbientBlurEnabled &&
+                                _activePage == 'feed' &&
+                                activeSection == 'home')
+                            ? palette.navGlassOverHero
+                            : palette.navGlass,
+                        borderColor: palette.glassBorder,
+                        boxShadow: [
+                          BoxShadow(
+                            color: palette.shadowColor,
+                            blurRadius: 20,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                        child: Padding(
+                          padding: const EdgeInsets.only(left: 18, right: 12),
+                          child: LayoutBuilder(
+                            builder: (context, barBox) {
+                              final searchW =
+                                  (barBox.maxWidth * 0.30).clamp(240.0, 480.0);
+                              final profile = ctrl.userProfile;
 
-                          return Row(
-                            children: [
-                              // 1. 最左侧 ArkACG 吉祥物徽标位 (点击回到首页首屏，按住亦可拖动窗口)
-                              DragToMoveArea(
-                                child: Tooltip(
-                                  message: 'ArkACG · 点击返回首屏',
-                                  child: MouseRegion(
-                                    cursor: SystemMouseCursors.click,
-                                    onEnter: (_) =>
-                                        setState(() => _mascotHovered = true),
-                                    onExit: (_) =>
-                                        setState(() => _mascotHovered = false),
-                                    child: GestureDetector(
-                                      onTap: () => _scrollToSection('home'),
-                                      child: AnimatedContainer(
-                                        duration:
-                                            const Duration(milliseconds: 180),
-                                        width: 44,
-                                        height: 36,
-                                        alignment: Alignment.center,
-                                        child: AnimatedScale(
-                                          scale: _mascotHovered ? 1.07 : 1.0,
-                                          duration:
-                                              const Duration(milliseconds: 160),
-                                          child: Container(
-                                            width: 32,
-                                            height: 32,
-                                            decoration: BoxDecoration(
-                                              borderRadius:
-                                                  BorderRadius.circular(10),
-                                              border: Border.all(
-                                                color: _mascotHovered
-                                                    ? palette.accent
-                                                    : palette.glassBorder,
-                                                width: 1.3,
-                                              ),
-                                              boxShadow: const [
-                                                BoxShadow(
-                                                  color: Color(0x141C242B),
-                                                  blurRadius: 8,
-                                                  offset: Offset(0, 2),
-                                                ),
-                                              ],
-                                            ),
-                                            child: ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(8.8),
-                                              child: Image.asset(
-                                                'assets/icons/app_icon.png',
-                                                width: 32,
-                                                height: 32,
-                                                cacheWidth: 72,
-                                                fit: BoxFit.cover,
-                                              ),
-                                            ),
-                                          ),
-                                        ),
-                                      ),
-                                    ),
+                              return Row(
+                                children: [
+                                  // 1. 最左侧 ArkACG 吉祥物徽标位 (局部独立悬停态，零整页重绘)
+                                  _MascotHomeButton(
+                                    onTap: () => _scrollToSection('home'),
                                   ),
-                                ),
-                              ),
-                              const SizedBox(width: 8),
+                                  const SizedBox(width: 8),
 
-                              // 2. 主导航胶囊：首页 | 更新表 | 排行 | 分类
-                              _TopNavPill(
-                                label: '首页',
-                                active: _activePage == 'feed' &&
-                                    _activeSection == 'home',
-                                onTap: () => _scrollToSection('home'),
-                              ),
-                              const SizedBox(width: 5),
-                              _TopNavPill(
-                                label: '更新表',
-                                active: _activePage == 'feed' &&
-                                    _activeSection == 'schedule',
-                                onTap: () => _scrollToSection('schedule'),
-                              ),
-                              const SizedBox(width: 5),
-                              _TopNavPill(
-                                label: '排行',
-                                active: _activePage == 'feed' &&
-                                    _activeSection == 'ranking',
-                                onTap: () => _scrollToSection('ranking'),
-                              ),
-                              const SizedBox(width: 5),
-                              _TopNavPill(
-                                label: '分类',
-                                active: _activePage == 'category',
-                                onTap: () => _openSubPage('category'),
-                              ),
+                                  // 2. 主导航胶囊：首页 | 更新表 | 排行 | 分类
+                                  _TopNavPill(
+                                    label: '首页',
+                                    active: _activePage == 'feed' &&
+                                        activeSection == 'home',
+                                    onTap: () => _scrollToSection('home'),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  _TopNavPill(
+                                    label: '更新表',
+                                    active: _activePage == 'feed' &&
+                                        activeSection == 'schedule',
+                                    onTap: () => _scrollToSection('schedule'),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  _TopNavPill(
+                                    label: '排行',
+                                    active: _activePage == 'feed' &&
+                                        activeSection == 'ranking',
+                                    onTap: () => _scrollToSection('ranking'),
+                                  ),
+                                  const SizedBox(width: 5),
+                                  _TopNavPill(
+                                    label: '分类',
+                                    active: _activePage == 'category',
+                                    onTap: () => _openSubPage('category'),
+                                  ),
 
                               // 3. 左侧弹性拖动区
                               const Expanded(
@@ -1017,7 +972,7 @@ class _MainShellState extends State<MainShell> {
                                   width: 1,
                                   margin:
                                       const EdgeInsets.symmetric(horizontal: 10),
-                                  color: RhodesPalette.textPlaceholder
+                                  color: palette.textPlaceholder
                                       .withValues(alpha: 0.32),
                                 ),
                                 _WindowBtn(
@@ -1047,6 +1002,8 @@ class _MainShellState extends State<MainShell> {
                         },
                       ),
                     ),
+                  );
+                    },
                   ),
                 ),
 
@@ -1059,39 +1016,43 @@ class _MainShellState extends State<MainShell> {
                       ? 188
                       : 92,
                   width: 356,
-                  child: AnimatedSwitcher(
-                    duration: AppMotion.pageEnter,
-                    reverseDuration: AppMotion.pageExit,
-                    switchInCurve: AppMotion.snappyCurve,
-                    switchOutCurve: AppMotion.exitCurve,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.96, end: 1.0)
-                            .animate(anim),
-                        alignment: Alignment.topRight,
-                        child: child,
+                  child: IgnorePointer(
+                    ignoring: !_showPalettePanel,
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.pageEnter,
+                      reverseDuration: AppMotion.pageExit,
+                      switchInCurve: AppMotion.snappyCurve,
+                      switchOutCurve: AppMotion.exitCurve,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.96, end: 1.0)
+                              .animate(anim),
+                          alignment: Alignment.topRight,
+                          child: child,
+                        ),
                       ),
-                    ),
-                    child: _showPalettePanel
-                        ? ThemePalettePanel(
-                            key: const ValueKey('shell_palette_open'),
-                            config: ctrl.themeConfig,
-                            onChangeBaseMode: (m) =>
-                                unawaited(ctrl.updateThemeConfig(baseMode: m)),
-                            onChangeAccentColor: (c) => unawaited(
-                              ctrl.updateThemeConfig(
-                                accentColor: c,
-                                debouncePersist: true,
+                      child: _showPalettePanel
+                          ? ThemePalettePanel(
+                              key: const ValueKey('shell_palette_open'),
+                              config: ctrl.themeConfig,
+                              onChangeBaseMode: (m) => unawaited(
+                                ctrl.updateThemeConfig(baseMode: m),
                               ),
+                              onChangeAccentColor: (c) => unawaited(
+                                ctrl.updateThemeConfig(
+                                  accentColor: c,
+                                  debouncePersist: true,
+                                ),
+                              ),
+                              onReset: () => unawaited(ctrl.resetThemeConfig()),
+                              onClose: () =>
+                                  setState(() => _showPalettePanel = false),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('shell_palette_closed'),
                             ),
-                            onReset: () => unawaited(ctrl.resetThemeConfig()),
-                            onClose: () =>
-                                setState(() => _showPalettePanel = false),
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('shell_palette_closed'),
-                          ),
+                    ),
                   ),
                 ),
 
@@ -1104,154 +1065,166 @@ class _MainShellState extends State<MainShell> {
                       ? 148
                       : 52,
                   width: 344,
-                  child: AnimatedSwitcher(
-                    duration: AppMotion.pageEnter,
-                    reverseDuration: AppMotion.pageExit,
-                    switchInCurve: AppMotion.snappyCurve,
-                    switchOutCurve: AppMotion.exitCurve,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.96, end: 1.0)
-                            .animate(anim),
-                        alignment: Alignment.topRight,
-                        child: child,
+                  child: IgnorePointer(
+                    ignoring: !_showLabsPanel,
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.pageEnter,
+                      reverseDuration: AppMotion.pageExit,
+                      switchInCurve: AppMotion.snappyCurve,
+                      switchOutCurve: AppMotion.exitCurve,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.96, end: 1.0)
+                              .animate(anim),
+                          alignment: Alignment.topRight,
+                          child: child,
+                        ),
                       ),
+                      child: _showLabsPanel
+                          ? KeyedSubtree(
+                              key: const ValueKey('shell_labs_open'),
+                              child: _buildLabsPopoverPanel(ctrl),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('shell_labs_closed'),
+                            ),
                     ),
-                    child: _showLabsPanel
-                        ? KeyedSubtree(
-                            key: const ValueKey('shell_labs_open'),
-                            child: _buildLabsPopoverPanel(ctrl),
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('shell_labs_closed'),
-                          ),
                   ),
                 ),
 
                 // ==================== SYSTEM & SOURCE CONSOLE DRAWER (从「我的」主页唤起) ====================
                 Positioned.fill(
-                  child: AnimatedSwitcher(
-                    duration: AppMotion.pageEnter,
-                    reverseDuration: AppMotion.pageExit,
-                    switchInCurve: AppMotion.snappyCurve,
-                    switchOutCurve: AppMotion.exitCurve,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: child,
-                    ),
-                    child: _showMeDrawer
-                        ? PersonalConsoleDrawer(
-                            key: const ValueKey('shell_drawer_open'),
-                            controller: ctrl,
-                            onClose: () =>
-                                setState(() => _showMeDrawer = false),
-                            onOpenPlayer: (item, {overrideVideoPath}) =>
-                                _openPlayerModal(
-                              item,
-                              overrideVideoPath: overrideVideoPath,
+                  child: IgnorePointer(
+                    ignoring: !_showMeDrawer,
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.pageEnter,
+                      reverseDuration: AppMotion.pageExit,
+                      switchInCurve: AppMotion.snappyCurve,
+                      switchOutCurve: AppMotion.exitCurve,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: child,
+                      ),
+                      child: _showMeDrawer
+                          ? PersonalConsoleDrawer(
+                              key: const ValueKey('shell_drawer_open'),
+                              controller: ctrl,
+                              onClose: () =>
+                                  setState(() => _showMeDrawer = false),
+                              onOpenPlayer: (item, {overrideVideoPath}) =>
+                                  _openPlayerModal(
+                                item,
+                                overrideVideoPath: overrideVideoPath,
+                              ),
+                              onShowToast: _showToast,
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('shell_drawer_closed'),
                             ),
-                            onShowToast: _showToast,
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('shell_drawer_closed'),
-                          ),
+                    ),
                   ),
                 ),
 
                 // ==================== V4.2 / V4.4.2 独立「动画标题详情页」（纯 GPU 190ms 进 / 140ms 退） ====================
                 Positioned.fill(
-                  child: AnimatedSwitcher(
-                    duration: AppMotion.pageEnter,
-                    reverseDuration: AppMotion.pageExit,
-                    switchInCurve: AppMotion.snappyCurve,
-                    switchOutCurve: AppMotion.exitCurve,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.985, end: 1.0)
-                            .animate(anim),
-                        child: child,
+                  child: IgnorePointer(
+                    ignoring: !(_activeDetailAnime != null && _modalAnime == null),
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.pageEnter,
+                      reverseDuration: AppMotion.pageExit,
+                      switchInCurve: AppMotion.snappyCurve,
+                      switchOutCurve: AppMotion.exitCurve,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.985, end: 1.0)
+                              .animate(anim),
+                          child: child,
+                        ),
                       ),
-                    ),
-                    child: (_activeDetailAnime != null && _modalAnime == null)
-                        ? AnimeDetailPage(
-                            key: ValueKey(
-                              'detail_${_activeDetailAnime!.work.id}',
-                            ),
-                            controller: ctrl,
-                            item: _activeDetailAnime!,
-                            onBack: _closeAnimeDetail,
-                            onStartPlay: (item, {episode}) => _openPlayerModal(
-                              item,
-                              initialEpisode: episode,
-                            ),
-                            onOpenRelatedDetail: (relItem) =>
-                                _openAnimeDetail(relItem),
-                            onShowToast: _showToast,
-                            onMinimizeWindow: _minimizeWindow,
-                            onToggleMaximizeWindow: _toggleMaximizeWindow,
-                            onCloseApp: _closeAppCleanly,
-                            isWindowMaximized: _isWindowMaximized,
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('shell_detail_closed'),
-                          ),
-                  ),
-                ),
-
-                // ==================== FULL-WINDOW PLAYER PAGE (纯 GPU 190ms 进 / 140ms 退) ====================
-                Positioned.fill(
-                  child: AnimatedSwitcher(
-                    duration: AppMotion.pageEnter,
-                    reverseDuration: AppMotion.pageExit,
-                    switchInCurve: AppMotion.snappyCurve,
-                    switchOutCurve: AppMotion.exitCurve,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.985, end: 1.0)
-                            .animate(anim),
-                        child: child,
-                      ),
-                    ),
-                    child: _modalAnime != null
-                        ? Theme(
-                            key: ValueKey('player_${_modalAnime!.work.id}'),
-                            data: RhodesPalette.buildTheme(
-                              ctrl.themeConfig,
-                              isPlayerPage: true,
-                            ),
-                            child: PlayerPage(
-                              key: _playerPageKey,
+                      child: (_activeDetailAnime != null && _modalAnime == null)
+                          ? AnimeDetailPage(
+                              key: ValueKey(
+                                'detail_${_activeDetailAnime!.work.id}',
+                              ),
                               controller: ctrl,
-                              item: _modalAnime!,
-                              initialEpisode: _modalInitialEpisode,
-                              initialVideoPath: _modalOverrideVideoPath,
-                              onBack: _closePlayerModal,
-                              onOpenDetail: () =>
-                                  _openAnimeDetail(_modalAnime!),
-                              onSwitchAnime: (relItem) =>
+                              item: _activeDetailAnime!,
+                              onBack: _closeAnimeDetail,
+                              onStartPlay: (item, {episode}) => _openPlayerModal(
+                                item,
+                                initialEpisode: episode,
+                              ),
+                              onOpenRelatedDetail: (relItem) =>
                                   _openAnimeDetail(relItem),
-                              onOpenRuleManager: () {
-                                showDialog<void>(
-                                  context: context,
-                                  builder: (_) => KazumiRuleManagerDialog(
-                                    controller: ctrl,
-                                    onShowToast: _showToast,
-                                  ),
-                                );
-                              },
                               onShowToast: _showToast,
                               onMinimizeWindow: _minimizeWindow,
                               onToggleMaximizeWindow: _toggleMaximizeWindow,
                               onCloseApp: _closeAppCleanly,
                               isWindowMaximized: _isWindowMaximized,
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('shell_detail_closed'),
                             ),
-                          )
-                        : const SizedBox.shrink(
-                            key: ValueKey('shell_player_closed'),
-                          ),
+                    ),
+                  ),
+                ),
+
+                // ==================== FULL-WINDOW PLAYER PAGE (纯 GPU 190ms 进 / 140ms 退) ====================
+                Positioned.fill(
+                  child: IgnorePointer(
+                    ignoring: _modalAnime == null,
+                    child: AnimatedSwitcher(
+                      duration: AppMotion.pageEnter,
+                      reverseDuration: AppMotion.pageExit,
+                      switchInCurve: AppMotion.snappyCurve,
+                      switchOutCurve: AppMotion.exitCurve,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: ScaleTransition(
+                          scale: Tween<double>(begin: 0.985, end: 1.0)
+                              .animate(anim),
+                          child: child,
+                        ),
+                      ),
+                      child: _modalAnime != null
+                          ? Theme(
+                              key: ValueKey('player_${_modalAnime!.work.id}'),
+                              data: RhodesPalette.buildTheme(
+                                ctrl.themeConfig,
+                                isPlayerPage: true,
+                              ),
+                              child: PlayerPage(
+                                key: _playerPageKey,
+                                controller: ctrl,
+                                item: _modalAnime!,
+                                initialEpisode: _modalInitialEpisode,
+                                initialVideoPath: _modalOverrideVideoPath,
+                                onBack: _closePlayerModal,
+                                onOpenDetail: () =>
+                                    _openAnimeDetail(_modalAnime!),
+                                onSwitchAnime: (relItem) =>
+                                    _openAnimeDetail(relItem),
+                                onOpenRuleManager: () {
+                                  showDialog<void>(
+                                    context: context,
+                                    builder: (_) => KazumiRuleManagerDialog(
+                                      controller: ctrl,
+                                      onShowToast: _showToast,
+                                    ),
+                                  );
+                                },
+                                onShowToast: _showToast,
+                                onMinimizeWindow: _minimizeWindow,
+                                onToggleMaximizeWindow: _toggleMaximizeWindow,
+                                onCloseApp: _closeAppCleanly,
+                                isWindowMaximized: _isWindowMaximized,
+                              ),
+                            )
+                          : const SizedBox.shrink(
+                              key: ValueKey('shell_player_closed'),
+                            ),
+                    ),
                   ),
                 ),
 
@@ -1269,8 +1242,13 @@ class _MainShellState extends State<MainShell> {
                             vertical: 9,
                           ),
                           decoration: BoxDecoration(
-                            color: RhodesPalette.textMain,
+                            color: palette.isDark
+                                ? palette.surfaceElevated
+                                : const Color(0xFF1C242B),
                             borderRadius: BorderRadius.circular(999),
+                            border: palette.isDark
+                                ? Border.all(color: palette.glassBorder)
+                                : null,
                             boxShadow: const [
                               BoxShadow(
                                 color: Color(0x38000000),
@@ -1281,8 +1259,10 @@ class _MainShellState extends State<MainShell> {
                           ),
                           child: Text(
                             _toastMessage!,
-                            style: const TextStyle(
-                              color: Colors.white,
+                            style: TextStyle(
+                              color: palette.isDark
+                                  ? palette.textPrimary
+                                  : Colors.white,
                               fontSize: 12,
                               fontWeight: FontWeight.w500,
                             ),
@@ -1958,6 +1938,76 @@ class _WindowBtn extends StatefulWidget {
 
   @override
   State<_WindowBtn> createState() => _WindowBtnState();
+}
+
+class _MascotHomeButton extends StatefulWidget {
+  const _MascotHomeButton({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  State<_MascotHomeButton> createState() => _MascotHomeButtonState();
+}
+
+class _MascotHomeButtonState extends State<_MascotHomeButton> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = AppThemePalette.of(context);
+    return DragToMoveArea(
+      child: Tooltip(
+        message: 'ArkACG · 点击返回首屏',
+        child: MouseRegion(
+          cursor: SystemMouseCursors.click,
+          onEnter: (_) => setState(() => _hovered = true),
+          onExit: (_) => setState(() => _hovered = false),
+          child: GestureDetector(
+            onTap: widget.onTap,
+            child: SizedBox(
+              width: 44,
+              height: 36,
+              child: Center(
+                child: AnimatedScale(
+                  scale: _hovered ? 1.07 : 1.0,
+                  duration: AppMotion.micro,
+                  curve: AppMotion.snappyCurve,
+                  child: Container(
+                    width: 32,
+                    height: 32,
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: _hovered ? palette.accent : palette.glassBorder,
+                        width: 1.3,
+                      ),
+                      boxShadow: const [
+                        BoxShadow(
+                          color: Color(0x141C242B),
+                          blurRadius: 8,
+                          offset: Offset(0, 2),
+                        ),
+                      ],
+                    ),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8.8),
+                      child: Image.asset(
+                        'assets/icons/app_icon.png',
+                        width: 32,
+                        height: 32,
+                        cacheWidth: 72,
+                        fit: BoxFit.cover,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _WindowBtnState extends State<_WindowBtn> {

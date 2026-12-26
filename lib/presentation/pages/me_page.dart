@@ -513,11 +513,11 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                               ),
                               const SizedBox(height: 10),
                               if (history.isEmpty)
-                                const Text(
+                                Text(
                                   '暂无追番记录，点击任意番剧或拖入本地视频即可自动保存进度。',
                                   style: TextStyle(
                                     fontSize: 11.5,
-                                    color: RhodesPalette.textMuted,
+                                    color: pal.textMuted,
                                   ),
                                 )
                               else
@@ -532,8 +532,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                       margin: const EdgeInsets.only(bottom: 7),
                                       padding: const EdgeInsets.all(8),
                                       decoration: BoxDecoration(
-                                        color:
-                                            Colors.black.withValues(alpha: 0.03),
+                                        color: pal.surfaceSubtle,
                                         borderRadius: BorderRadius.circular(12),
                                       ),
                                       child: Row(
@@ -593,11 +592,8 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                                     value: a.progressRatio,
                                                     minHeight: 5,
                                                     backgroundColor:
-                                                        RhodesPalette.sliderTrack
-                                                            .withValues(
-                                                                alpha: 0.65),
-                                                    color: RhodesPalette
-                                                        .accentCyan,
+                                                        pal.cardBorder,
+                                                    color: pal.accent,
                                                   ),
                                                 ),
                                               ],
@@ -743,17 +739,14 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     Expanded(
                                       child: ElevatedButton(
                                         style: ElevatedButton.styleFrom(
-                                          backgroundColor: RhodesPalette
-                                              .accentCyan
-                                              .withValues(alpha: 0.14),
-                                          foregroundColor:
-                                              RhodesPalette.accentCyanDark,
+                                          backgroundColor: pal.accentSoft,
+                                          foregroundColor: pal.accentText,
                                           elevation: 0,
                                           shape: RoundedRectangleBorder(
                                             borderRadius:
                                                 BorderRadius.circular(12),
                                             side: BorderSide(
-                                              color: RhodesPalette.accentCyan
+                                              color: pal.accent
                                                   .withValues(alpha: 0.35),
                                             ),
                                           ),
@@ -772,13 +765,10 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     Expanded(
                                       child: OutlinedButton(
                                         style: OutlinedButton.styleFrom(
-                                          backgroundColor: Colors.black
-                                              .withValues(alpha: 0.03),
-                                          foregroundColor:
-                                              RhodesPalette.textSecondary,
+                                          backgroundColor: pal.surfaceSubtle,
+                                          foregroundColor: pal.textSecondary,
                                           side: BorderSide(
-                                            color: Colors.black
-                                                .withValues(alpha: 0.06),
+                                            color: pal.cardBorder,
                                           ),
                                           shape: RoundedRectangleBorder(
                                             borderRadius:
@@ -824,7 +814,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     style: RhodesPalette.mono(
                                       fontSize: 11.5,
                                       fontWeight: FontWeight.w600,
-                                      color: RhodesPalette.accentCyan,
+                                      color: pal.accentText,
                                     ),
                                   ),
                                 ],
@@ -835,9 +825,8 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                 child: LinearProgressIndicator(
                                   value: ctrl.cacheStats.ratio,
                                   minHeight: 7,
-                                  backgroundColor: RhodesPalette.sliderTrack
-                                      .withValues(alpha: 0.65),
-                                  color: RhodesPalette.accentCyan,
+                                  backgroundColor: pal.cardBorder,
+                                  color: pal.accent,
                                 ),
                               ),
                               _IsolatedConsoleSlider(
@@ -855,11 +844,11 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                 mainAxisAlignment:
                                     MainAxisAlignment.spaceBetween,
                                 children: [
-                                  const Text(
+                                  Text(
                                     '退出自动回收 · 127.0.0.1 环回',
                                     style: TextStyle(
                                       fontSize: 11,
-                                      color: RhodesPalette.textMuted,
+                                      color: pal.textMuted,
                                     ),
                                   ),
                                   _TinyChip(
@@ -1056,7 +1045,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     '127.0.0.1',
                                     style: RhodesPalette.mono(
                                       fontSize: 10,
-                                      color: RhodesPalette.accentCyan,
+                                      color: pal.accentText,
                                     ),
                                   ),
                                 ],
@@ -1068,7 +1057,10 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                     : (tsBin != null
                                         ? '已就绪 · ${p.basename(tsBin)}'
                                         : '未检测到本地可执行文件'),
-                                style: RhodesPalette.mono(fontSize: 10.5),
+                                style: RhodesPalette.mono(
+                                  fontSize: 10.5,
+                                  color: pal.textMuted,
+                                ),
                               ),
                               if (_isDownloadingTorrServer) ...[
                                 const SizedBox(height: 6),
@@ -1076,7 +1068,7 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   value: _downloadProgress > 0
                                       ? _downloadProgress
                                       : null,
-                                  color: RhodesPalette.accentCyan,
+                                  color: pal.accent,
                                 ),
                               ],
                               const SizedBox(height: 8),
@@ -1139,25 +1131,25 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                           slot.name,
                                           maxLines: 1,
                                           overflow: TextOverflow.ellipsis,
-                                          style: const TextStyle(
+                                          style: TextStyle(
                                             fontSize: 12,
-                                            color: RhodesPalette.textSecondary,
+                                            color: pal.textSecondary,
                                           ),
                                         ),
                                       ),
                                       IconButton(
                                         visualDensity: VisualDensity.compact,
-                                        icon: const Icon(
+                                        icon: Icon(
                                           Icons.edit_outlined,
                                           size: 14,
-                                          color: RhodesPalette.textMuted,
+                                          color: pal.textMuted,
                                         ),
                                         onPressed: () =>
                                             _showSlotEditor(editing: slot),
                                       ),
                                       Checkbox(
                                         value: slot.enabled,
-                                        activeColor: RhodesPalette.accentCyan,
+                                        activeColor: pal.accent,
                                         visualDensity: VisualDensity.compact,
                                         onChanged: (v) {
                                           if (v != null) {
@@ -1192,8 +1184,8 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   Switch(
                                     value:
                                         ctrl.settings.heroAmbientBlurEnabled,
-                                    activeThumbColor: Colors.white,
-                                    activeTrackColor: RhodesPalette.accentCyan,
+                                    activeThumbColor: pal.onAccent,
+                                    activeTrackColor: pal.accent,
                                     onChanged: (v) =>
                                         ctrl.updateHeroAmbientSettings(
                                       enabled: v,
@@ -1202,11 +1194,11 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                                   ),
                                 ],
                               ),
-                              const Text(
+                              Text(
                                 '首页 Hero 区基于当前推荐番剧封面动态生成全幅高斯模糊氛围背景。',
                                 style: TextStyle(
                                   fontSize: 11,
-                                  color: RhodesPalette.textMuted,
+                                  color: pal.textMuted,
                                 ),
                               ),
                               if (ctrl.settings.heroAmbientBlurEnabled) ...[

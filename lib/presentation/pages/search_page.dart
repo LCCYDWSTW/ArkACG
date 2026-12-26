@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import '../../app/app_controller.dart';
+import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/proxy_http_client.dart';
 import '../../domain/models/anime_models.dart';
@@ -16,6 +17,7 @@ class SearchPage extends StatefulWidget {
   const SearchPage({
     super.key,
     required this.controller,
+    this.isActive = true,
     this.initialQuery = '',
     required this.onBack,
     required this.onGoCategory,
@@ -23,6 +25,7 @@ class SearchPage extends StatefulWidget {
   });
 
   final AppController controller;
+  final bool isActive;
   final String initialQuery;
   final VoidCallback onBack;
   final VoidCallback onGoCategory;
@@ -83,9 +86,11 @@ class _SearchPageState extends State<SearchPage> {
     super.initState();
     _queryCtrl = TextEditingController(text: widget.initialQuery);
     _scrollCtrl.addListener(_onScrollNearBottom);
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _searchFocus.requestFocus();
-    });
+    if (widget.isActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.isActive) _searchFocus.requestFocus();
+      });
+    }
     if (widget.initialQuery.trim().isNotEmpty) {
       unawaited(_executeSearch(widget.initialQuery.trim(), reset: true));
     }
@@ -94,6 +99,13 @@ class _SearchPageState extends State<SearchPage> {
   @override
   void didUpdateWidget(covariant SearchPage oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (!widget.isActive && oldWidget.isActive) {
+      _searchFocus.unfocus();
+    } else if (widget.isActive && !oldWidget.isActive) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.isActive) _searchFocus.requestFocus();
+      });
+    }
     if (widget.initialQuery != oldWidget.initialQuery &&
         widget.initialQuery.trim().isNotEmpty) {
       _queryCtrl.text = widget.initialQuery.trim();
@@ -201,14 +213,16 @@ class _SearchPageState extends State<SearchPage> {
     final history = ctrl.searchHistory;
 
     return SizedBox.expand(
-      child: Align(
-        alignment: Alignment.topCenter,
-        child: SingleChildScrollView(
-          controller: _scrollCtrl,
-          padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.start,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: CustomScrollView(
+        controller: _scrollCtrl,
+        scrollCacheExtent: AppMotion.listScrollCacheExtent,
+        slivers: [
+          SliverPadding(
+            padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+            sliver: SliverToBoxAdapter(
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // 顶部大搜索框 + 返回按钮
           Row(
@@ -719,7 +733,9 @@ class _SearchPageState extends State<SearchPage> {
           ],
         ],
       ),
-        ),
+            ),
+          ),
+        ],
       ),
     );
   }
