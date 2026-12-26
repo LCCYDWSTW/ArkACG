@@ -110,6 +110,8 @@ class PlayerPageState extends State<PlayerPage> {
   // Pipeline status & error (never silent)
   String _pipelineStatus = '准备就绪';
   String? _pipelineError;
+  String? _lastDiagnosticLog;
+  int _btPlayGeneration = 0;
   bool _isBusy = false;
 
   // ==================== Mode 1: Online Pure Kazumi Rules ====================
@@ -276,20 +278,28 @@ class PlayerPageState extends State<PlayerPage> {
     }
   }
 
-  /// V4.3 立即卸载当前活跃 BT 任务（drop + rem），杜绝后台残留抢占带宽与连接槽位
-  Future<void> _unloadActiveBtTask({bool clearLockedGroup = false}) async {
+  /// V4.3.5 立即卸载当前活跃 BT 任务（支持 keepHash 与代际防误删，绝不在 MPV 取流前误删当前 Hash）
+  Future<void> _unloadActiveBtTask({
+    bool clearLockedGroup = false,
+    String? keepHash,
+  }) async {
     final hash = _activeTorrHash;
-    _activeTorrHash = null;
-    _activeTorrStreamInfo = null;
-    _activeBtCandidate = null;
-    _liveStats = null;
+    final shouldDrop = hash != null &&
+        hash.isNotEmpty &&
+        (keepHash == null || keepHash.isEmpty || hash != keepHash);
+    if (shouldDrop) {
+      _activeTorrHash = null;
+      _activeTorrStreamInfo = null;
+      _activeBtCandidate = null;
+      _liveStats = null;
+    }
     if (clearLockedGroup) {
       _lockedBtSubGroup = null;
       _lockedBtSubtitleTag = null;
       _lockedBtReleaseType = null;
       _lockedBtResolution = null;
     }
-    if (hash != null && hash.isNotEmpty) {
+    if (shouldDrop) {
       await widget.controller.torrServer.dropTorrent(hash);
     }
   }
@@ -652,6 +662,7 @@ class PlayerPageState extends State<PlayerPage> {
         final wasRawDisc = _sourceMode == PlayerSourceMode.bt &&
             _activeBtCandidate != null &&
             _activeBtCandidate!.isRawDiscDumpFor(fallbackEpisodeCount: epCount);
+        final failedStream = _activeTorrStreamInfo;
         if (_sourceMode == PlayerSourceMode.bt && _activeBtCandidate != null) {
           _failedBtSubGroups
               .add(_activeBtCandidate!.subGroup.trim().toLowerCase());
@@ -665,8 +676,13 @@ class PlayerPageState extends State<PlayerPage> {
             err,
             isRawDisc: wasRawDisc,
           );
-          _pipelineStatus = 'MPV 播放出错（可一键切线 / 切在线 / 复制磁力）';
+          _lastDiagnosticLog =
+              'MPV 原始错误: $err\nHash: ${failedStream?.hash ?? "(无)"}\nFile: #${failedStream?.fileIndex ?? 0} · ${failedStream?.fileName ?? "(无)"}\nStream URL: ${failedStream?.streamUrl ?? "(无)"}';
+          _pipelineStatus = 'MPV 播放出错（可一键切线 / 切在线 / 复制诊断）';
         });
+        if (_sourceMode == PlayerSourceMode.bt && failedStream != null) {
+          unawaited(_enrichMpvErrorWithStreamProbe(failedStream, err));
+        }
       }
     });
     // V4.1.2 局部刷新隔离：进度/总时长/缓冲仅更新 ValueNotifier，严禁每秒重建外层 MouseRegion 与视频叠层
@@ -1688,11 +1704,56 @@ class PlayerPageState extends State<PlayerPage> {
     }
   }
 
+  /// V4.3.5 MPV 报错瞬间立即对本地流执行一次 3s 轻量探活，把真实 HTTP/Peers/进程根因透出到 UI 与诊断日志
+  Future<void> _enrichMpvErrorWithStreamProbe(
+    TorrServerStreamInfo failedStream,
+    String mpvRawError,
+  ) async {
+    final ts = widget.controller.torrServer;
+    final probe = await ts.probeStreamHealth(
+      streamUrl: failedStream.streamUrl,
+      hash: failedStream.hash,
+      fileIndex: failedStream.fileIndex,
+      fileName: failedStream.fileName,
+      timeout: const Duration(seconds: 4),
+    );
+    if (!mounted) return;
+    final report = probe.formatDiagnosticReport(
+      torrServerRunning: ts.isRunning,
+      boundPort: ts.boundPort,
+      pid: ts.runningPid,
+      cacheSizeBytes: TorrServerManager.buildDesktopOptimalSettings(
+        cacheLimitGb: widget.controller.settings.cacheLimitGb,
+      )['CacheSize'] as int?,
+      mpvRawError: mpvRawError,
+    );
+    setState(() {
+      _lastDiagnosticLog = report;
+      if (!probe.ok && probe.reasonSummary.isNotEmpty) {
+        _pipelineError = probe.reasonSummary;
+      } else if (probe.ok) {
+        _pipelineError =
+            '本地流可读（HTTP ${probe.httpStatusCode} · ${probe.activePeers}节点），但 MPV 解码打开失败：$mpvRawError';
+      }
+    });
+  }
+
+  Future<void> _copyDiagnosticLogToClipboard() async {
+    final log = _lastDiagnosticLog?.trim();
+    if (log == null || log.isEmpty) {
+      widget.onShowToast('暂无可复制的诊断日志');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: log));
+    widget.onShowToast('已复制完整诊断日志（含 TorrServer / Hash / file_id / Peers / MPV 报错）');
+  }
+
   Future<void> _playBtCandidate(
     TorrentSourceCandidate c, {
     int? targetEpisodeOverride,
   }) async {
     if (_isBusy) return;
+    final playGen = ++_btPlayGeneration;
     final epToPlay = targetEpisodeOverride ??
         (!c.isBatchPack && c.episodeNumber != null
             ? c.episodeNumber!
@@ -1703,19 +1764,30 @@ class PlayerPageState extends State<PlayerPage> {
       _btChunkIndex = (epToPlay - 1) ~/ 30;
       _isBusy = true;
       _pipelineError = null;
+      _lastDiagnosticLog = null;
       _btFailureCanFallback = false;
       _pipelineStatus =
           '连接节点 · 正在为 EP.${epToPlay.toString().padLeft(2, '0')} 启动本地 127.0.0.1 流引擎...';
     });
     try {
-      await _unloadActiveBtTask();
+      // 若本次要播的目标与当前已加载种子 Hash 相同，禁止误 drop 同一 Hash！
+      final incomingHash = c.infoHash.trim().toLowerCase();
+      await _unloadActiveBtTask(
+        keepHash: incomingHash.isNotEmpty ? incomingHash : null,
+      );
+      if (!mounted || playGen != _btPlayGeneration) return;
+
       final streamInfo = await widget.controller.resolveTorrServerStream(
         candidate: c,
         targetEpisode: epToPlay,
         onStatus: (s) {
-          if (mounted) setState(() => _pipelineStatus = s);
+          if (mounted && playGen == _btPlayGeneration) {
+            setState(() => _pipelineStatus = s);
+          }
         },
       );
+      if (!mounted || playGen != _btPlayGeneration) return;
+
       final savedProg = await widget.controller.db
           .getWatchProgress(widget.item.work.id, epToPlay);
       final resumeSec = savedProg?.positionSeconds ?? 0;
@@ -1747,7 +1819,7 @@ class PlayerPageState extends State<PlayerPage> {
       _showResumeBannerIfNeeded(resumeSec);
       unawaited(_persistCurrentProgress(forceSaveRoute: true));
 
-      if (mounted) {
+      if (mounted && playGen == _btPlayGeneration) {
         setState(() {
           _isBusy = false;
           _pipelineStatus =
@@ -1755,14 +1827,20 @@ class PlayerPageState extends State<PlayerPage> {
         });
       }
     } catch (e) {
+      if (playGen != _btPlayGeneration) return;
       _failedBtSubGroups.add(c.subGroup.trim().toLowerCase());
       final cleanReason = e is TorrServerStreamException
           ? e.message
           : 'BT 起流失败：$e';
+      final diagLog = e is TorrServerStreamException &&
+              e.diagnosticLog.trim().isNotEmpty
+          ? e.diagnosticLog
+          : 'BT 起流异常: $e\nSubGroup: ${c.subGroup}\nHash: ${c.infoHash}\nLink: ${c.link}\nTorrentUrl: ${c.torrentUrl}';
       if (mounted) {
         setState(() {
           _isBusy = false;
           _pipelineError = cleanReason;
+          _lastDiagnosticLog = diagLog;
           _btFailureCanFallback = _hasAlternativeBtGroup();
           _pipelineStatus = 'BT 起流失败（${c.subGroup}）';
         });
@@ -3284,6 +3362,42 @@ class PlayerPageState extends State<PlayerPage> {
                                               '复制磁力去下载',
                                               style: TextStyle(
                                                 fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
+                                        if (_lastDiagnosticLog != null &&
+                                            _lastDiagnosticLog!
+                                                .trim()
+                                                .isNotEmpty)
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              backgroundColor: Colors.black
+                                                  .withValues(alpha: 0.45),
+                                              foregroundColor: Colors.white
+                                                  .withValues(alpha: 0.88),
+                                              side: BorderSide(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.26),
+                                              ),
+                                              shape: const StadiumBorder(),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 13,
+                                                vertical: 10,
+                                              ),
+                                            ),
+                                            onPressed: () => unawaited(
+                                              _copyDiagnosticLogToClipboard(),
+                                            ),
+                                            icon: const Icon(
+                                              Icons.bug_report_outlined,
+                                              size: 15,
+                                            ),
+                                            label: const Text(
+                                              '复制诊断日志',
+                                              style: TextStyle(
+                                                fontSize: 11.5,
                                                 fontWeight: FontWeight.w600,
                                               ),
                                             ),

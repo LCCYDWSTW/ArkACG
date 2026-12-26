@@ -2680,9 +2680,9 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
         cacheLimitGb: 4.0,
       );
       expect(desktopCfg['UseDisk'], isFalse);
-      expect((desktopCfg['CacheSize'] as int), greaterThanOrEqualTo(96 * 1024 * 1024));
-      expect(desktopCfg['ReaderReadAHead'], 95);
-      expect(desktopCfg['PreloadCache'], 40);
+      expect(desktopCfg['CacheSize'], 64 * 1024 * 1024);
+      expect(desktopCfg['ReaderReadAHead'], 90);
+      expect(desktopCfg['PreloadCache'], 15);
       expect((desktopCfg['ConnectionsLimit'] as int), greaterThanOrEqualTo(100));
       expect(desktopCfg['ForceEncrypt'], isFalse);
     });
@@ -3864,6 +3864,107 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(picked!.id, 2);
       expect(picked.fileName, '00000.m2ts');
       expect(picked.length, 28 * 1024 * 1024 * 1024);
+    });
+  });
+
+  group('V4.3.5 TorrServer Byte CacheSize, .torrent Fallback, Stream Diagnostics & BDRip Refinements', () {
+    test('TorrServer settings strictly use byte-unit CacheSize (64 MiB = 67108864) with low PreloadCache=15', () {
+      final cfg4g = TorrServerManager.buildDesktopOptimalSettings(cacheLimitGb: 4.0);
+      expect(cfg4g['CacheSize'], 67108864);
+      expect((cfg4g['CacheSize'] as int), greaterThan(1024 * 1024)); // 绝不是 64 或 128 字节
+      expect(cfg4g['PreloadCache'], 15);
+      expect(cfg4g['ReaderReadAHead'], 90);
+      expect(cfg4g['UseDisk'], isFalse);
+      expect((cfg4g['DefaultTrackers'] as String), contains('tracker.opentrackr.org'));
+
+      final cfg2g = TorrServerManager.buildDesktopOptimalSettings(cacheLimitGb: 2.0);
+      expect(cfg2g['CacheSize'], 48 * 1024 * 1024);
+    });
+
+    test('validates bencode .torrent magic bytes & falls back to enriched magnet without passing external URLs to TorrServer', () {
+      expect(
+        TorrServerManager.isValidBencodeTorrentBytes(
+          utf8.encode('d8:announce35:http://open.acgtracker.com/announcee'),
+        ),
+        isTrue,
+      );
+      expect(
+        TorrServerManager.isValidBencodeTorrentBytes(
+          utf8.encode('<!DOCTYPE html><html>403 Forbidden</html>'),
+        ),
+        isFalse,
+      );
+
+      final fromMikanUrl = TorrServerManager.resolveMagnetFallback(
+        magnetOrTorrentLink:
+            'https://mikanime.tv/Download/20261218/6ac6a31982d5525bb071530acaf5b1fdd9b75dc5.torrent',
+        title: '相反的你和我',
+      );
+      expect(fromMikanUrl, isNotNull);
+      expect(
+        fromMikanUrl!,
+        startsWith('magnet:?xt=urn:btih:6ac6a31982d5525bb071530acaf5b1fdd9b75dc5'),
+      );
+      expect(fromMikanUrl, contains('tracker.opentrackr.org'));
+
+      final fromAcgRipNoHash = TorrServerManager.resolveMagnetFallback(
+        magnetOrTorrentLink: 'https://acg.rip/t/363134.torrent',
+      );
+      expect(fromAcgRipNoHash, isNull);
+    });
+
+    test('does not misclassify 14.70GB LinRip BDRip as raw disc dump & ranks seeded BDRip above unseeded ACG.RIP', () {
+      final linRip14g = MagnetSourceResolver.analyzeCandidate(
+        title: '[LinRip] 超辉夜姬！ [BDRip 1080p HEVC FLAC][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:5000000000000000000000000000000000000001',
+        torrentUrl: 'https://acg.rip/t/363134.torrent',
+        sizeBytes: (14.70 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'ACG.RIP',
+      );
+      final seededBdrip = MagnetSourceResolver.analyzeCandidate(
+        title: '[7³ACG] 超辉夜姬！ [BDRip 1080p HEVC-10bit][简繁字幕]',
+        link: 'magnet:?xt=urn:btih:5000000000000000000000000000000000000002',
+        torrentUrl: 'https://mikanime.tv/Download/20261220/seeded.torrent',
+        sizeBytes: (6.20 * 1024 * 1024 * 1024).round(),
+        sourceSlotName: 'Mikan',
+        seeders: 18,
+      );
+
+      expect(linRip14g.isRawDiscDump, isFalse);
+      expect(linRip14g.isRawDiscDumpFor(fallbackEpisodeCount: 1), isFalse);
+      expect(linRip14g.isBlurayClass, isTrue);
+
+      final ranked = MagnetSourceResolver.summarizeSourceGroups(
+        [linRip14g, seededBdrip],
+        priority: BtSourcePriority.blurayFirst,
+        targetEpisode: 1,
+        fallbackEpisodeCount: 1,
+      );
+      expect(ranked.map((g) => g.subGroup).toList(), ['7³ACG', 'LinRip']);
+
+      const probe = TorrServerStreamProbeResult(
+        ok: false,
+        streamUrl: 'http://127.0.0.1:18090/stream/test.mkv?link=abc&index=4&play',
+        hash: 'abcdef123456',
+        fileIndex: 4,
+        fileName: 'test.mkv',
+        httpStatusCode: 500,
+        activePeers: 0,
+        totalPeers: 2,
+        reasonSummary: '流地址返回 HTTP 500（文件索引 #4 失效）',
+      );
+      final report = probe.formatDiagnosticReport(
+        torrServerRunning: true,
+        boundPort: 18090,
+        pid: 1234,
+        cacheSizeBytes: 67108864,
+        mpvRawError: 'Failed to open http://127.0.0.1:18090/stream/test.mkv',
+      );
+      expect(report, contains('67108864 bytes'));
+      expect(report, contains('Hash: abcdef123456'));
+      expect(report, contains('File: #4'));
+      expect(report, contains('HTTP 500'));
+      expect(report, contains('Failed to open'));
     });
   });
 }

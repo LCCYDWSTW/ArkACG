@@ -85,15 +85,97 @@ class TorrServerStreamException implements Exception {
     required this.stage,
     required this.message,
     this.peersFound = 0,
+    this.diagnosticLog = '',
   });
 
   /// 'connect' | 'metadata' | 'file_select' | 'stream'
   final String stage;
   final String message;
   final int peersFound;
+  final String diagnosticLog;
 
   @override
   String toString() => message;
+}
+
+/// V4.3.5 本地 TorrServer 流探活与诊断结果
+class TorrServerStreamProbeResult {
+  const TorrServerStreamProbeResult({
+    required this.ok,
+    required this.streamUrl,
+    required this.hash,
+    required this.fileIndex,
+    required this.fileName,
+    this.httpStatusCode,
+    this.bytesReceived = 0,
+    this.elapsedMs = 0,
+    this.activePeers = 0,
+    this.totalPeers = 0,
+    this.downloadSpeedBytesPerSec = 0,
+    this.statString = '',
+    this.reasonSummary = '',
+    this.rawError = '',
+  });
+
+  final bool ok;
+  final String streamUrl;
+  final String hash;
+  final int fileIndex;
+  final String fileName;
+  final int? httpStatusCode;
+  final int bytesReceived;
+  final int elapsedMs;
+  final int activePeers;
+  final int totalPeers;
+  final double downloadSpeedBytesPerSec;
+  final String statString;
+  final String reasonSummary;
+  final String rawError;
+
+  String get formattedSpeed {
+    if (downloadSpeedBytesPerSec >= 1024 * 1024) {
+      return '${(downloadSpeedBytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    if (downloadSpeedBytesPerSec >= 1024) {
+      return '${(downloadSpeedBytesPerSec / 1024).toStringAsFixed(0)} KB/s';
+    }
+    return '0 KB/s';
+  }
+
+  String formatDiagnosticReport({
+    required bool torrServerRunning,
+    int? boundPort,
+    int? pid,
+    int? cacheSizeBytes,
+    String? mpvRawError,
+  }) {
+    final buf = StringBuffer()
+      ..writeln('=== ArkACG BT 本地流诊断日志 ===')
+      ..writeln('时间: ${DateTime.now().toIso8601String()}')
+      ..writeln(
+        'TorrServer: ${torrServerRunning ? "运行中 (127.0.0.1:${boundPort ?? '?'} PID ${pid ?? '?'})" : "未运行"}',
+      )
+      ..writeln(
+        'CacheSize: ${cacheSizeBytes ?? TorrServerManager.defaultRamCacheBytes} bytes (${((cacheSizeBytes ?? TorrServerManager.defaultRamCacheBytes) / (1024 * 1024)).round()} MB)',
+      )
+      ..writeln('Hash: ${hash.isEmpty ? "(空)" : hash}')
+      ..writeln('File: #$fileIndex · $fileName')
+      ..writeln('Peers: 活跃 $activePeers / 总计 $totalPeers · 速率 $formattedSpeed · 状态 $statString')
+      ..writeln(
+        'Stream Probe: HTTP ${httpStatusCode ?? "无响应"} · 读取 $bytesReceived bytes · 耗时 ${elapsedMs}ms',
+      )
+      ..writeln('Stream URL: $streamUrl');
+    if (reasonSummary.isNotEmpty) {
+      buf.writeln('诊断结论: $reasonSummary');
+    }
+    if (rawError.isNotEmpty) {
+      buf.writeln('探活异常: $rawError');
+    }
+    if (mpvRawError != null && mpvRawError.trim().isNotEmpty) {
+      buf.writeln('MPV 原始错误: ${mpvRawError.trim()}');
+    }
+    return buf.toString().trim();
+  }
 }
 
 /// 受控本机 TorrServer 边下边播引擎管理器（V4.3 全面提速与稳定性重构）：
@@ -125,20 +207,33 @@ class TorrServerManager {
     'udp://opentracker.i2p.rocks:6969/announce',
   ];
 
-  /// 桌面端大内存高性能 TorrServer /settings 参数构造器（用于启动后下发与单测校验）
+  /// V4.3.5 桌面端默认内存缓存字节数（严格使用字节数：64 MiB = 67108864 字节）
+  static const int defaultRamCacheBytes = 64 * 1024 * 1024;
+
+  /// V4.3.5 桌面端大内存高性能 TorrServer /settings 参数构造器（严格字节单位 + 低起播阻塞阈值）：
+  /// - CacheSize: 64 MiB (67108864 bytes) — 严格字节数
+  /// - PreloadCache: 15 (约 9.6 MB 起播预读，避免冷种死憋几十 MB 导致 MPV 30s 超时)
+  /// - ReaderReadAHead: 90
+  /// - DefaultTrackers: 注入高速公共 Tracker 池，避免上传后并发 add 竞态
   static Map<String, dynamic> buildDesktopOptimalSettings({
     double cacheLimitGb = 4.0,
+    List<String>? trackers,
   }) {
     final ramCacheBytes =
-        (cacheLimitGb >= 3.0 ? 128 : 96) * 1024 * 1024;
+        (cacheLimitGb >= 3.0 ? 64 : 48) * 1024 * 1024;
+    final trackerList = (trackers != null && trackers.isNotEmpty)
+        ? trackers
+        : defaultPublicTrackers;
     return {
       'CacheSize': ramCacheBytes,
-      'ReaderReadAHead': 95,
-      'PreloadCache': 40,
+      'ReaderReadAHead': 90,
+      'PreloadCache': 15,
       'UseDisk': false,
       'RemoveCacheOnDrop': true,
+      'ResponsiveMode': true,
       'ForceEncrypt': false,
       'RetrackersMode': 1,
+      'DefaultTrackers': trackerList.join('\n'),
       'TorrentDisconnectTimeout': 15,
       'EnableDebug': false,
       'EnableDLNA': false,
@@ -154,6 +249,37 @@ class TorrServerManager {
       'UploadRateLimit': 512,
       'ConnectionsLimit': 100,
     };
+  }
+
+  /// V4.3.5 校验 .torrent 原始字节是否为合法 Bencode 字典（必须以 ASCII 'd' = 0x64 开头，拒绝 HTML 报错页）
+  static bool isValidBencodeTorrentBytes(List<int> bytes) {
+    return bytes.length >= 16 && bytes.first == 0x64;
+  }
+
+  /// V4.3.5 决定 .torrent 下载失败/超时后应回退的磁力链（严禁把外站 .torrent URL 直接交给无代理 TorrServer）
+  static String? resolveMagnetFallback({
+    required String magnetOrTorrentLink,
+    String? infoHash,
+    String? title,
+    List<String>? trackers,
+  }) {
+    final trimmed = magnetOrTorrentLink.trim();
+    if (trimmed.toLowerCase().startsWith('magnet:?')) {
+      return enrichMagnetWithTrackers(trimmed, trackers: trackers);
+    }
+    final hash = (infoHash != null && infoHash.trim().isNotEmpty)
+        ? infoHash.trim().toLowerCase()
+        : MagnetSourceResolver.extractCanonicalInfoHash(trimmed);
+    if (hash.isNotEmpty) {
+      final dn = (title != null && title.trim().isNotEmpty)
+          ? '&dn=${Uri.encodeQueryComponent(title.trim())}'
+          : '';
+      return enrichMagnetWithTrackers(
+        'magnet:?xt=urn:btih:$hash$dn',
+        trackers: trackers,
+      );
+    }
+    return null;
   }
 
   /// 解析用户自定义 Tracker 文本（留空则回退内置高速公开列表）
@@ -336,15 +462,21 @@ class TorrServerManager {
     final clampedBytes =
         (cacheLimitGb.clamp(2.0, 5.0) * 1024 * 1024 * 1024).round();
     final optimalSets = buildDesktopOptimalSettings(cacheLimitGb: cacheLimitGb);
+    // V4.3.5 TorrServer MatriX.152 磁盘配置格式严格要求包裹在 "BitTorr" 根节点下；
+    // 预写 settings.json 即在启动时 100% 生效，无需调用被安全策略隔离的 HTTP /settings 端点！
     final settingsJson = <String, dynamic>{
-      ...optimalSets,
-      'TorrentsSavePath': bufDir.path,
-      'MaxDiskCacheBytes': clampedBytes,
+      'BitTorr': <String, dynamic>{
+        ...optimalSets,
+        'TorrentsSavePath': bufDir.path,
+        'StoreSettingsInJson': true,
+      },
     };
     await File(p.join(cfgDir.path, 'settings.json'))
         .writeAsString(jsonEncode(settingsJson), flush: true);
 
     onStatus?.call('连接节点：正在启动 127.0.0.1:$port 本机流式引擎（P2P 直连）...');
+    // V4.3.5 移除 --rdb（Read-only DB 会导致 POST /settings 与 action:rem 全部被 TorrServer 静默拒绝！）
+    // 独立隔离到临时缓存目录 cfgDir，兼顾可写配置与退出自动清理
     final args = <String>[
       '--ip',
       '127.0.0.1',
@@ -352,7 +484,6 @@ class TorrServerManager {
       port.toString(),
       '--path',
       cfgDir.path,
-      '--rdb',
       '--maxsize',
       clampedBytes.toString(),
     ];
@@ -400,40 +531,18 @@ class TorrServerManager {
       );
     }
 
-    // V4.3: --rdb 内存模式下，启动就绪后主动通过 POST /settings 下发桌面端大内存高性能调优参数
-    await _applyRuntimeSettings(port, optimalSets);
     return port;
   }
 
-  /// 通过 127.0.0.1 绝对直连客户端向运行中的 TorrServer 下发桌面端性能调优配置
-  Future<void> _applyRuntimeSettings(
-    int port,
-    Map<String, dynamic> settings,
-  ) async {
-    final uri = Uri.parse('http://127.0.0.1:$port/settings');
-    TempCacheManager.assertSafeLoopbackEndpoint(uri);
-    final localClient = ProxyHttpClient.createLoopbackDirectClient(
-      connectionTimeout: const Duration(seconds: 4),
-    );
-    try {
-      await localClient
-          .post(
-            uri,
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode({'action': 'set', 'sets': settings}),
-          )
-          .timeout(const Duration(seconds: 4));
-    } catch (_) {
-    } finally {
-      localClient.close();
-    }
-  }
-
   /// 将磁力链或 .torrent URL 转为本机受控流媒体直链 (`http://127.0.0.1:<port>/stream/...`)
-  /// V4.3 严谨三阶段流水线：「连接节点 → 解析文件列表 → 过滤 <50MB 杂项锁定正片 → 缓冲首帧」
+  /// V4.3.5 严谨四阶段流水线：
+  /// 1) 客户端代下 .torrent（4s 超时 + Bencode 校验）上传 `/torrent/upload`，失败自动无感回退 `magnet:`（绝不把外站 URL 丢给无代理 TorrServer）
+  /// 2) 轮询 `file_stats` 等待目录就绪，按真实 1-based `file_id` 精准锁定正片
+  /// 3) 执行轻量 Range 0-65535 流探活并输出显性诊断原因，绝不静默吞错
   Future<TorrServerStreamInfo> resolvePlayableStream({
     required String magnetOrTorrentLink,
     String? torrentDirectUrl,
+    String? infoHash,
     required double cacheLimitGb,
     String? title,
     int? targetEpisode,
@@ -449,19 +558,15 @@ class TorrServerManager {
         ? extraTrackers
         : defaultPublicTrackers;
 
-    // 严格分离：本机 127.0.0.1 API 永远走绝对 DIRECT 客户端；仅下载外网 .torrent 文件时走代理感知客户端
+    // 严格分离：本机 127.0.0.1 API 永远走绝对 DIRECT 客户端；外网 .torrent 代下走 ProxyHttpClient
     final localClient = ProxyHttpClient.createLoopbackDirectClient(
-      connectionTimeout: const Duration(seconds: 8),
-    );
-    final remoteClient = ProxyHttpClient.createClient(
-      connectionTimeout: const Duration(seconds: 10),
-      allowBadCertificates: true,
+      connectionTimeout: const Duration(seconds: 6),
     );
     try {
       String hash = '';
+      List<Map<String, dynamic>> uploadFileStats = const [];
 
-      // 优先策略：若存在 .torrent 种子直链，先下载种子字节并直传至本机 /torrent/upload，
-      // 0.3 秒即可获得完整 file_stats，免去漫长 DHT 元数据冷启动等待！
+      // 优先策略：客户端通过 ProxyHttpClient 代下 .torrent（4s 硬超时 + Bencode 校验），再用 multipart 上传给本机 /torrent/upload
       final trimmed = magnetOrTorrentLink.trim();
       final preferredTorrentUrl = (torrentDirectUrl != null &&
               (torrentDirectUrl.startsWith('http://') ||
@@ -472,38 +577,34 @@ class TorrServerManager {
               : '');
 
       if (preferredTorrentUrl.isNotEmpty) {
-        onStatus?.call('连接节点：正在直传 .torrent 元数据至 127.0.0.1:$port...');
-        hash = await _tryUploadTorrentUrl(
-          remoteClient: remoteClient,
+        onStatus?.call('连接节点：客户端代下 .torrent 并直传 127.0.0.1:$port...');
+        final uploaded = await _tryUploadTorrentUrl(
           localClient: localClient,
           port: port,
           torrentUrl: preferredTorrentUrl,
           title: title,
         );
-        // 成功导入后立刻追加活跃公共 Tracker 加速节点发现
-        if (hash.isNotEmpty) {
-          unawaited(
-            _boostTorrentWithTrackers(
-              localClient,
-              port,
-              hash,
-              trackers,
-              title: title,
-            ),
-          );
-        }
+        hash = uploaded.hash;
+        uploadFileStats = uploaded.fileStats;
       }
 
-      // 若为 magnet: 链接，或 .torrent 直传失败，则注入活跃公共 Tracker 后 POST /torrents (action: add)
+      // 若无 .torrent 或客户端代下失败/超时（>4s），自动无感回退使用 magnet:（注入公共 Tracker 池）提交给 TorrServer
       if (hash.isEmpty) {
-        final fallbackMagnet = trimmed.toLowerCase().startsWith('magnet:?')
-            ? trimmed
-            : (MagnetSourceResolver.extractCanonicalInfoHash(trimmed).isNotEmpty
-                ? 'magnet:?xt=urn:btih:${MagnetSourceResolver.extractCanonicalInfoHash(trimmed)}'
-                : trimmed);
-        final enriched =
-            enrichMagnetWithTrackers(fallbackMagnet, trackers: trackers);
-        onStatus?.call('连接节点：已注入 ${trackers.length} 条活跃 Tracker，正在寻找做种节点...');
+        final magnetFallback = resolveMagnetFallback(
+          magnetOrTorrentLink: trimmed,
+          infoHash: infoHash,
+          title: title,
+          trackers: trackers,
+        );
+        if (magnetFallback == null) {
+          throw TorrServerStreamException(
+            stage: 'connect',
+            message: '客户端代下 .torrent 失败或超时（4s），且该源缺少磁力 Hash 无法回退，请切换其他字幕组',
+            diagnosticLog:
+                'torrentUrl=$preferredTorrentUrl\nlink=$trimmed\n网络模式=${ProxyHttpClient.describeNetworkMode()}',
+          );
+        }
+        onStatus?.call('连接节点：已回退磁力链并注入 ${trackers.length} 条活跃 Tracker，寻找节点中...');
         final addUri = Uri.parse('http://127.0.0.1:$port/torrents');
         TempCacheManager.assertSafeLoopbackEndpoint(addUri);
         final resp = await localClient
@@ -512,21 +613,26 @@ class TorrServerManager {
               headers: const {'Content-Type': 'application/json'},
               body: jsonEncode({
                 'action': 'add',
-                'link': enriched,
+                'link': magnetFallback,
                 'title': title ?? 'Anime Stream',
                 'save_to_db': false,
               }),
             )
-            .timeout(const Duration(seconds: 15));
+            .timeout(const Duration(seconds: 12));
 
         if (resp.statusCode != 200) {
           throw TorrServerStreamException(
             stage: 'connect',
             message: 'TorrServer 添加任务失败 (HTTP ${resp.statusCode})',
+            diagnosticLog: 'POST /torrents HTTP ${resp.statusCode}\n${resp.body}',
           );
         }
         final data = jsonDecode(resp.body) as Map<String, dynamic>;
         hash = (data['hash'] as String? ?? '').trim();
+        final rawStats = (data['file_stats'] as List?) ?? const [];
+        if (rawStats.isNotEmpty) {
+          uploadFileStats = rawStats.whereType<Map<String, dynamic>>().toList();
+        }
       }
 
       if (hash.isEmpty) {
@@ -536,26 +642,30 @@ class TorrServerManager {
         );
       }
 
-      // 第二阶段：严谨等待 file_stats 目录就绪（最多 20 秒），绝不把空目录流提前塞给 MPV！
-      onStatus?.call('解析文件列表：已连入任务，正在拉取种子目录...');
-      final pollResult = await _pollFileStats(
-        localClient,
-        port,
-        hash,
-        onStatus: onStatus,
-      );
-      final fileStats = pollResult.files;
-
+      // 第二阶段：优先使用上传响应自带的 file_stats；为空时再轮询等待目录就绪（最多 20 秒）
+      List<Map<String, dynamic>> fileStats = uploadFileStats;
       if (fileStats.isEmpty) {
-        // 立即清理无效/死种任务，避免后台继续空跑占用连接槽位
-        await dropTorrent(hash);
-        throw TorrServerStreamException(
-          stage: 'metadata',
-          peersFound: pollResult.lastPeers,
-          message: pollResult.lastPeers <= 0
-              ? '20 秒内未连上任何可用做种节点（0 节点），该源可能已断种'
-              : '已发现 ${pollResult.lastPeers} 个节点但 20 秒内未能解析出文件列表，请换组重试',
+        onStatus?.call('解析文件列表：已连入任务，正在拉取种子目录...');
+        final pollResult = await _pollFileStats(
+          localClient,
+          port,
+          hash,
+          onStatus: onStatus,
         );
+        fileStats = pollResult.files;
+
+        if (fileStats.isEmpty) {
+          await dropTorrent(hash);
+          throw TorrServerStreamException(
+            stage: 'metadata',
+            peersFound: pollResult.lastPeers,
+            message: pollResult.lastPeers <= 0
+                ? '种子无活跃节点（0 Peers，20 秒内无法拉取元数据）'
+                : '已发现 ${pollResult.lastPeers} 个节点但 20 秒内未能解析出文件列表，请换组重试',
+            diagnosticLog:
+                'Hash=$hash\nPeers=${pollResult.lastPeers}\nPort=$port\nfile_stats=empty',
+          );
+        }
       }
 
       final videoFiles = extractVideoFiles(fileStats);
@@ -566,13 +676,14 @@ class TorrServerManager {
 
       if (picked == null) {
         await dropTorrent(hash);
-        throw const TorrServerStreamException(
+        throw TorrServerStreamException(
           stage: 'file_select',
-          message: '种子目录中未找到可播放的 MKV/MP4 正片视频文件',
+          message: '种子目录中未找到可播放的 MKV/MP4/M2TS 正片视频文件',
+          diagnosticLog: 'Hash=$hash\nfile_stats_count=${fileStats.length}',
         );
       }
 
-      final chosenIndex = picked.id;
+      final chosenIndex = picked.id; // 严格使用 file_stats 返回的真实 1-based id
       final chosenName = picked.fileName;
       final chosenLen = picked.length;
 
@@ -583,8 +694,37 @@ class TorrServerManager {
       );
       TempCacheManager.assertSafeLoopbackEndpoint(streamUri);
 
+      // 第三阶段：V4.3.5 回环 Range 0-65535 探活校验（冷启动宽限 15s），确保本地流 100% 可读并输出精确诊断
+      onStatus?.call('探活取流：正在缓冲本地流首块数据（#$chosenIndex · $chosenName）...');
+      final probe = await probeStreamHealth(
+        streamUrl: streamUri.toString(),
+        hash: hash,
+        fileIndex: chosenIndex,
+        fileName: chosenName,
+        timeout: const Duration(seconds: 15),
+      );
+      if (!probe.ok) {
+        final diag = probe.formatDiagnosticReport(
+          torrServerRunning: isRunning,
+          boundPort: _boundPort,
+          pid: runningPid,
+          cacheSizeBytes:
+              buildDesktopOptimalSettings(cacheLimitGb: cacheLimitGb)['CacheSize']
+                  as int?,
+        );
+        await dropTorrent(hash);
+        throw TorrServerStreamException(
+          stage: 'stream',
+          peersFound: probe.totalPeers,
+          message: probe.reasonSummary.isNotEmpty
+              ? probe.reasonSummary
+              : '本地流探活失败，请切换其他字幕组',
+          diagnosticLog: diag,
+        );
+      }
+
       onStatus?.call(
-        '缓冲首帧：已锁定正片「$chosenName」，正在交由 MPV (RTX 4060) 出画...',
+        '缓冲首帧：本地流就绪（HTTP ${probe.httpStatusCode} · ${probe.activePeers}节点），交由 MPV 出画...',
       );
 
       return TorrServerStreamInfo(
@@ -598,7 +738,148 @@ class TorrServerManager {
       );
     } finally {
       localClient.close();
-      remoteClient.close();
+    }
+  }
+
+  /// V4.3.5 轻量回环探活：读取 `/torrents` 状态与 `/stream` Range 0-65535 响应头，输出精确根因诊断
+  Future<TorrServerStreamProbeResult> probeStreamHealth({
+    required String streamUrl,
+    required String hash,
+    required int fileIndex,
+    required String fileName,
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    if (!isRunning || _boundPort == null) {
+      return TorrServerStreamProbeResult(
+        ok: false,
+        streamUrl: streamUrl,
+        hash: hash,
+        fileIndex: fileIndex,
+        fileName: fileName,
+        reasonSummary: 'TorrServer 未响应 / 进程异常',
+        rawError: 'TorrServer process not running',
+      );
+    }
+
+    final uri = Uri.parse(streamUrl);
+    TempCacheManager.assertSafeLoopbackEndpoint(uri);
+    final sw = Stopwatch()..start();
+    final rawHttp = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 4)
+      ..findProxy = (_) => 'DIRECT';
+    try {
+      final req = await rawHttp.getUrl(uri).timeout(timeout);
+      req.headers.set('Range', 'bytes=0-65535');
+      final resp = await req.close().timeout(timeout);
+      int received = 0;
+      if (resp.statusCode == 200 || resp.statusCode == 206) {
+        final subCompleter = Completer<void>();
+        late StreamSubscription<List<int>> sub;
+        sub = resp.listen(
+          (chunk) {
+            received += chunk.length;
+            if (received >= 16384 && !subCompleter.isCompleted) {
+              sub.cancel();
+              subCompleter.complete();
+            }
+          },
+          onDone: () {
+            if (!subCompleter.isCompleted) subCompleter.complete();
+          },
+          onError: (Object err) {
+            if (!subCompleter.isCompleted) subCompleter.completeError(err);
+          },
+          cancelOnError: true,
+        );
+        final remain = timeout - sw.elapsed;
+        await subCompleter.future.timeout(
+          remain > const Duration(milliseconds: 500)
+              ? remain
+              : const Duration(milliseconds: 500),
+          onTimeout: () async {
+            await sub.cancel();
+          },
+        );
+      } else {
+        await resp.drain<void>().catchError((_) {});
+      }
+      sw.stop();
+      final stats = await fetchLiveStats(hash);
+      final ok =
+          (resp.statusCode == 200 || resp.statusCode == 206) && received > 0;
+
+      String reason = '';
+      if (!ok) {
+        if (resp.statusCode >= 400) {
+          reason =
+              '流地址返回 HTTP ${resp.statusCode}（文件索引 #$fileIndex 失效）';
+        } else if ((stats?.totalPeers ?? 0) <= 0) {
+          reason = '种子无活跃节点（0 Peers，无法拉取数据）';
+        } else {
+          reason =
+              '缓冲超时（当前 ${stats?.activePeers ?? 0}/${stats?.totalPeers ?? 0} 节点 · ${stats?.formattedSpeed ?? "0 KB/s"}，建议换高做种源）';
+        }
+      }
+
+      return TorrServerStreamProbeResult(
+        ok: ok,
+        streamUrl: streamUrl,
+        hash: hash,
+        fileIndex: fileIndex,
+        fileName: fileName,
+        httpStatusCode: resp.statusCode,
+        bytesReceived: received,
+        elapsedMs: sw.elapsedMilliseconds,
+        activePeers: stats?.activePeers ?? 0,
+        totalPeers: stats?.totalPeers ?? 0,
+        downloadSpeedBytesPerSec: stats?.downloadSpeedBytesPerSec ?? 0,
+        statString: stats?.statString ?? '',
+        reasonSummary: reason,
+      );
+    } on TimeoutException catch (e) {
+      sw.stop();
+      final stats = await fetchLiveStats(hash);
+      final totalP = stats?.totalPeers ?? 0;
+      final activeP = stats?.activePeers ?? 0;
+      final reason = totalP <= 0
+          ? '种子无活跃节点（0 Peers，无法拉取数据）'
+          : '缓冲超时（当前 $activeP/$totalP 节点 · ${stats?.formattedSpeed ?? "0 KB/s"}，建议换高做种源）';
+      return TorrServerStreamProbeResult(
+        ok: false,
+        streamUrl: streamUrl,
+        hash: hash,
+        fileIndex: fileIndex,
+        fileName: fileName,
+        elapsedMs: sw.elapsedMilliseconds,
+        activePeers: activeP,
+        totalPeers: totalP,
+        downloadSpeedBytesPerSec: stats?.downloadSpeedBytesPerSec ?? 0,
+        statString: stats?.statString ?? '',
+        reasonSummary: reason,
+        rawError: e.toString(),
+      );
+    } catch (e) {
+      sw.stop();
+      final stats = await fetchLiveStats(hash);
+      final isDeadProc = !isRunning || e is SocketException;
+      return TorrServerStreamProbeResult(
+        ok: false,
+        streamUrl: streamUrl,
+        hash: hash,
+        fileIndex: fileIndex,
+        fileName: fileName,
+        elapsedMs: sw.elapsedMilliseconds,
+        activePeers: stats?.activePeers ?? 0,
+        totalPeers: stats?.totalPeers ?? 0,
+        downloadSpeedBytesPerSec: stats?.downloadSpeedBytesPerSec ?? 0,
+        statString: stats?.statString ?? '',
+        reasonSummary: isDeadProc
+            ? 'TorrServer 未响应 / 进程异常'
+            : '本地流探活异常：${ProxyHttpClient.formatErrorSummary(e)}',
+        rawError: e.toString(),
+      );
+    } finally {
+      rawHttp.close(force: true);
     }
   }
 
@@ -828,51 +1109,28 @@ class TorrServerManager {
     return null;
   }
 
-  /// 向已添加的种子补充注入公开高速 Tracker，加快 P2P 发现速度
-  Future<void> _boostTorrentWithTrackers(
-    http.Client client,
-    int port,
-    String hash,
-    List<String> trackers, {
-    String? title,
-  }) async {
-    try {
-      final magnet = enrichMagnetWithTrackers(
-        'magnet:?xt=urn:btih:$hash',
-        trackers: trackers,
-      );
-      final addUri = Uri.parse('http://127.0.0.1:$port/torrents');
-      TempCacheManager.assertSafeLoopbackEndpoint(addUri);
-      await client
-          .post(
-            addUri,
-            headers: const {'Content-Type': 'application/json'},
-            body: jsonEncode({
-              'action': 'add',
-              'link': magnet,
-              'title': title ?? 'Anime Stream',
-              'save_to_db': false,
-            }),
-          )
-          .timeout(const Duration(seconds: 5));
-    } catch (_) {}
-  }
-
-  Future<String> _tryUploadTorrentUrl({
-    required http.Client remoteClient,
+  Future<({String hash, List<Map<String, dynamic>> fileStats})>
+      _tryUploadTorrentUrl({
     required http.Client localClient,
     required int port,
     required String torrentUrl,
     String? title,
   }) async {
     try {
-      final dlResp = await remoteClient
-          .get(
-            Uri.parse(torrentUrl),
-            headers: const {'User-Agent': 'ArkACG/4.3 (Windows Desktop)'},
-          )
-          .timeout(const Duration(seconds: 10));
-      if (dlResp.statusCode != 200 || dlResp.bodyBytes.isEmpty) return '';
+      // V4.3.5 客户端通过 ProxyHttpClient 代下 .torrent，严格 4s 硬超时 + Bencode 魔数校验，
+      // 失败则立刻返回空结果无感回退 magnet:，绝不把外站 URL 直接丢给无代理 TorrServer
+      final dlResp = await ProxyHttpClient.getWithRetry(
+        Uri.parse(torrentUrl),
+        isolatedClient: true,
+        allowBadCertificates: true,
+        maxRetries: 0,
+        timeout: const Duration(seconds: 4),
+        headers: const {'User-Agent': 'ArkACG/4.3.5 (Windows Desktop)'},
+      ).timeout(const Duration(seconds: 4));
+      if (dlResp.statusCode != 200 ||
+          !isValidBencodeTorrentBytes(dlResp.bodyBytes)) {
+        return (hash: '', fileStats: const <Map<String, dynamic>>[]);
+      }
 
       final uploadUri = Uri.parse('http://127.0.0.1:$port/torrent/upload');
       TempCacheManager.assertSafeLoopbackEndpoint(uploadUri);
@@ -888,14 +1146,18 @@ class TorrServerManager {
           ),
         );
       final streamed =
-          await localClient.send(req).timeout(const Duration(seconds: 10));
+          await localClient.send(req).timeout(const Duration(seconds: 6));
       final body = await streamed.stream.bytesToString();
       if (streamed.statusCode == 200) {
         final decoded = jsonDecode(body) as Map<String, dynamic>;
-        return (decoded['hash'] as String? ?? '').trim();
+        final hash = (decoded['hash'] as String? ?? '').trim();
+        final stats = ((decoded['file_stats'] as List?) ?? const [])
+            .whereType<Map<String, dynamic>>()
+            .toList();
+        return (hash: hash, fileStats: stats);
       }
     } catch (_) {}
-    return '';
+    return (hash: '', fileStats: const <Map<String, dynamic>>[]);
   }
 
   Future<({List<Map<String, dynamic>> files, int lastPeers})> _pollFileStats(

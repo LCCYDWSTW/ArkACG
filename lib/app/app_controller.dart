@@ -777,6 +777,7 @@ class AppController extends ChangeNotifier {
     final info = await torrServer.resolvePlayableStream(
       magnetOrTorrentLink: candidate.link,
       torrentDirectUrl: candidate.torrentUrl,
+      infoHash: candidate.infoHash,
       cacheLimitGb: _settings.cacheLimitGb,
       title: candidate.title,
       targetEpisode: targetEpisode,

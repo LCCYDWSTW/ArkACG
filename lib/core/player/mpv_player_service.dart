@@ -186,15 +186,15 @@ class MpvPlayerService {
       try {
         final isLoopback = ProxyHttpClient.isLoopbackUrlString(pathOrUri);
         await platform.setProperty('network-timeout', isLoopback ? '30' : '20');
-        // V4.3: 发往本机 TorrServer (127.0.0.1/localhost) 的视频流强制清空代理并开启断流自动重连
+        // V4.3.5: 本地 TorrServer 流设置充足缓冲预读 (demuxer-readahead-secs=20)、强制清空代理，
+        // 并清空 stream-lavf-o 避免 reconnect_streamed=1 干扰 TorrServer 的 HTTP 206 Range 拖动读流
         if (isLoopback) {
           await platform.setProperty('http-proxy', '');
           await platform.setProperty('ytdl', 'no');
-          await platform.setProperty(
-            'stream-lavf-o',
-            'reconnect=1,reconnect_streamed=1,reconnect_delay_max=3',
-          );
+          await platform.setProperty('demuxer-readahead-secs', '20');
+          await platform.setProperty('stream-lavf-o', '');
         } else {
+          await platform.setProperty('demuxer-readahead-secs', '10');
           await platform.setProperty('stream-lavf-o', '');
         }
         final ref = httpHeaders?['Referer'] ?? httpHeaders?['referer'] ?? '';

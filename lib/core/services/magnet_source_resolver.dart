@@ -548,11 +548,11 @@ class MagnetSourceResolver {
   /// V4.3.3 省流阈值（非蓝光 1080p 且单集/均集 < 180 MB）
   static const int economySizeThresholdBytes = 180 * 1024 * 1024;
 
-  /// V4.3.4 单集原盘阈值（> 18 GiB/集 判定为原盘目录/镜像，不适合在线边下边播）
-  static const int rawDiscSingleEpThresholdBytes = 18 * 1024 * 1024 * 1024;
+  /// V4.3.5 单集原盘阈值（> 20 GiB/集 判定为原盘目录/镜像，避免误伤 14–18 GB 剧场版高清 BDRip）
+  static const int rawDiscSingleEpThresholdBytes = 20 * 1024 * 1024 * 1024;
 
-  /// V4.3.4 识别原盘目录/镜像（BDMV / BDISO / DVDISO / .iso / 2BD+CD / 非压制 Blu-ray Box / 单集>18GB）
-  /// 注意：VCB-Studio / ReinForce / 7³ACG 等 BDRip / MKV / MP4 压制版绝不误判为原盘目录
+  /// V4.3.5 识别原盘目录/镜像（BDMV / BDISO / DVDISO / .iso / 2BD+CD / 非压制 Blu-ray Box / 单集>20GB）
+  /// 注意：VCB-Studio / ReinForce / LinRip / 7³ACG 等 BDRip / MKV / MP4 / 1080p 压制版绝不误判为原盘目录
   static bool isRawDiscDumpTitle(
     String title, {
     String subGroup = '',
@@ -569,7 +569,7 @@ class MagnetSourceResolver {
     }
 
     final looksLikeEncodedRip = RegExp(
-      r'(?:BDRip|BD-?Rip|\.mkv|\.mp4|x265|x264|HEVC|AVC|AV1|10bit|Ma10p|Hi10P)',
+      r'(?:BDRip|BD-?Rip|WebRip|WEB-?DL|\.mkv|\.mp4|x265|x264|HEVC|AVC|AV1|10bit|Ma10p|Hi10P|1080p|2160p|FLAC|OPUS)',
       caseSensitive: false,
     ).hasMatch(hay);
 
@@ -587,7 +587,7 @@ class MagnetSourceResolver {
       return true;
     }
 
-    // 3. 单集估算体积 > 18 GB 判定为原盘
+    // 3. 明确非压制或单集估算体积 > 20 GB 判定为原盘
     if (sizeBytes > rawDiscSingleEpThresholdBytes) {
       final eps = (episodeCount != null && episodeCount > 0) ? episodeCount : 1;
       if (sizeBytes / eps > rawDiscSingleEpThresholdBytes) {
@@ -1990,6 +1990,12 @@ class MagnetSourceResolver {
           // 2) 同类别内：已验证活跃源严格优先于「待验证」
           if (a.healthTier != b.healthTier) {
             return b.healthTier.compareTo(a.healthTier);
+          }
+          // 2.5) V4.3.5 有明确正做种数的 BDRip 优先于无做种信息的纯大包（如无 seeders 的 ACG.RIP）
+          final aHasPosSeed = (a.maxSeeders ?? 0) > 0;
+          final bHasPosSeed = (b.maxSeeders ?? 0) > 0;
+          if (aHasPosSeed != bHasPosSeed) {
+            return aHasPosSeed ? -1 : 1;
           }
           // 3) 高码大包 (>=700 MB/集) 与单集大体积加权
           if (a.hasHighBitratePack != b.hasHighBitratePack) {
