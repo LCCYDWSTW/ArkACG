@@ -194,7 +194,7 @@ class TorrentSourceCandidate {
         isBluray: true,
         isEconomy: false,
         isRawDisc: true,
-        label: '原盘目录 · 不适合直播',
+        label: '原盘目录 · 建议下载',
       );
     }
     final isHighBit = codec.contains('10bit') ||

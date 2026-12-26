@@ -28,6 +28,14 @@ import 'player_shortcut_guard.dart';
 
 enum PlayerSourceMode { online, bt, local }
 
+enum _RawDiscAction {
+  switchRecommended,
+  forceStream,
+  copyMagnet,
+  launchDownloader,
+  cancel,
+}
+
 /// V4.3 主题自适应一屏剧场播放页（左 16:9 视频 + 右侧自适应片源栏 + 底部紧凑选集 + 顶栏「调色盘 / 番剧详情」）：
 /// - 跟随全站 AppThemePalette：支持罗德岛浅昼 / 影院暗夜 / 昼夜剧场（播页自动暗色）与自定义强调色实时切换
 class PlayerPage extends StatefulWidget {
@@ -640,6 +648,10 @@ class PlayerPageState extends State<PlayerPage> {
     });
     _errorSub = player.stream.error.listen((err) {
       if (mounted && err.trim().isNotEmpty) {
+        final epCount = _computeBtEpisodeCount();
+        final wasRawDisc = _sourceMode == PlayerSourceMode.bt &&
+            _activeBtCandidate != null &&
+            _activeBtCandidate!.isRawDiscDumpFor(fallbackEpisodeCount: epCount);
         if (_sourceMode == PlayerSourceMode.bt && _activeBtCandidate != null) {
           _failedBtSubGroups
               .add(_activeBtCandidate!.subGroup.trim().toLowerCase());
@@ -649,8 +661,11 @@ class PlayerPageState extends State<PlayerPage> {
           _isRealMedia = false;
           _hasFirstVideoFrame = false;
           _btFailureCanFallback = _hasAlternativeBtGroup();
-          _pipelineError = 'MPV 播放异常：$err';
-          _pipelineStatus = 'MPV 播放出错（可一键自动切下一可用线路）';
+          _pipelineError = _diagnoseMpvPlaybackError(
+            err,
+            isRawDisc: wasRawDisc,
+          );
+          _pipelineStatus = 'MPV 播放出错（可一键切线 / 切在线 / 复制磁力）';
         });
       }
     });
@@ -957,59 +972,311 @@ class PlayerPageState extends State<PlayerPage> {
     return maxEp.clamp(1, 200);
   }
 
-  /// V4.3.4 点击原盘目录/镜像前的轻量确认（提醒改选 BDRip 压制版）
-  Future<bool> _confirmRawDiscPlayback(String groupOrTitle) async {
+  /// V4.3.4 可读中文播放异常诊断（区分原盘无法直播 / 种子无响应 / 本地流打开失败）
+  String _diagnoseMpvPlaybackError(String rawErr, {bool isRawDisc = false}) {
+    final lower = rawErr.toLowerCase();
+    if (isRawDisc) {
+      return '原盘目录无法直播：BDMV/ISO 多文件光盘结构不适合直接播流，建议改播 BDRip 或复制磁力下载到本地看';
+    }
+    if (lower.contains('timeout') ||
+        lower.contains('timed out') ||
+        lower.contains('0 节点') ||
+        lower.contains('断种')) {
+      return '种子无响应或缓冲超时：当前做种节点不足，建议切换下一可用字幕组或切至在线播放';
+    }
+    if (lower.contains('failed to open') ||
+        lower.contains('http://127.0.0.1') ||
+        lower.contains('error opening') ||
+        lower.contains('cannot open')) {
+      return '本地流打开失败（MPV 无法读取当前流）：当前源可能断种或结构异常，建议切下一线路或切在线播放';
+    }
+    return '播放失败：$rawErr';
+  }
+
+  /// V4.3.4 构造可供外部下载器（qBittorrent / 迅雷等）识别的 magnet 链接
+  String? _resolveDownloadMagnetFor(TorrentSourceCandidate? candidate) {
+    if (candidate == null) return null;
+    final link = candidate.link.trim();
+    if (link.toLowerCase().startsWith('magnet:?')) {
+      return TorrServerManager.enrichMagnetWithTrackers(link);
+    }
+    if (candidate.infoHash.isNotEmpty) {
+      return TorrServerManager.enrichMagnetWithTrackers(
+        'magnet:?xt=urn:btih:${candidate.infoHash}&dn=${Uri.encodeQueryComponent(candidate.title)}',
+      );
+    }
+    if (candidate.torrentUrl.isNotEmpty) return candidate.torrentUrl;
+    return link.isNotEmpty ? link : null;
+  }
+
+  Future<void> _copyBtMagnetToClipboard(TorrentSourceCandidate? candidate) async {
+    final target = candidate ??
+        _activeBtCandidate ??
+        (_lockedBtSubGroup != null
+            ? _btCandidates
+                .where(
+                  (c) =>
+                      c.subGroup.trim().toLowerCase() ==
+                      _lockedBtSubGroup!.trim().toLowerCase(),
+                )
+                .firstOrNull
+            : null);
+    final magnet = _resolveDownloadMagnetFor(target);
+    if (magnet == null || magnet.isEmpty) {
+      widget.onShowToast('当前无可复制的磁力链接');
+      return;
+    }
+    await Clipboard.setData(ClipboardData(text: magnet));
+    widget.onShowToast('已复制磁力链接，下载完成后可在「本地」标签观看');
+  }
+
+  Future<void> _launchExternalMagnetDownloader(
+    TorrentSourceCandidate? candidate,
+  ) async {
+    final magnet = _resolveDownloadMagnetFor(candidate);
+    if (magnet == null || magnet.isEmpty) {
+      widget.onShowToast('未找到可用磁力链接');
+      return;
+    }
+    try {
+      if (Platform.isWindows) {
+        // 通过 Windows Shell 协议关联唤起 qBittorrent / 迅雷等默认磁力下载器
+        await Process.run('rundll32', ['url.dll,FileProtocolHandler', magnet]);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [magnet]);
+      } else {
+        await Process.run('xdg-open', [magnet]);
+      }
+      widget.onShowToast('已唤起系统默认下载器，下载完成后可在「本地」标签观看');
+    } catch (e) {
+      await Clipboard.setData(ClipboardData(text: magnet));
+      widget.onShowToast('唤起下载器失败，已自动复制磁力链接：$e');
+    }
+  }
+
+  /// V4.3.4 手动点击 BDMV/ISO 原盘时的三选一应对卡：
+  /// 1) 推荐改播同番 BDRip 蓝光压制版（标出具体字幕组名，一键起播）
+  /// 2) 强行尝试直播 BDMV/STREAM/ 最大 .m2ts 正片
+  /// 3) 复制磁力链接 / 唤起系统默认下载器下载到本地看
+  Future<({
+    _RawDiscAction action,
+    BtSourceGroupSummary? recommendedGroup,
+  })> _showRawDiscActionDialog({
+    required String groupOrTitle,
+    required TorrentSourceCandidate? rawCandidate,
+  }) async {
     final p = AppThemePalette.of(context);
-    final res = await showDialog<bool>(
+    final epCount = _computeBtEpisodeCount();
+    // 优先寻找同番可播放的 BDRip 压制组；若无 BDRip 则找最优普通压制组
+    final playableBdrip = MagnetSourceResolver.pickRecommendedGroup(
+      MagnetSourceResolver.filterByCategory(_btCandidates, 'bluray'),
+      targetEpisode: _activeEp,
+      priority: BtSourcePriority.blurayFirst,
+      fallbackEpisodeCount: epCount,
+    );
+    final bestPlayable = playableBdrip ??
+        MagnetSourceResolver.pickRecommendedGroup(
+          _btCandidates,
+          targetEpisode: _activeEp,
+          priority: widget.controller.btSourcePriority,
+          fallbackEpisodeCount: epCount,
+        );
+    final isRecommendedBdrip = playableBdrip != null;
+    final sizeHint =
+        rawCandidate != null && rawCandidate.hasKnownSize
+            ? '（${rawCandidate.formattedSize}）'
+            : '';
+
+    final chosen = await showDialog<_RawDiscAction>(
       context: context,
       useRootNavigator: true,
       builder: (ctx) => AlertDialog(
         backgroundColor: p.surfaceElevated,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
         title: Row(
           children: [
             const Icon(
               Icons.disc_full_rounded,
               color: Color(0xFFF59E0B),
-              size: 20,
+              size: 21,
             ),
             const SizedBox(width: 8),
-            Text(
-              '原盘目录 · 不适合边下边播',
-              style: TextStyle(
-                fontSize: 15,
-                fontWeight: FontWeight.w700,
-                color: p.textPrimary,
+            Expanded(
+              child: Text(
+                '原盘目录提醒 · 请选择观看方式',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: p.textPrimary,
+                ),
               ),
             ),
           ],
         ),
-        content: Text(
-          '「$groupOrTitle」属于蓝光原盘目录/镜像（BDMV/ISO），体积庞大且文件结构复杂，边下边播极易缓冲失败。\n\n建议改选体积适中的 BDRip 压制版（.mkv/.mp4）。是否仍要尝试打开？',
-          style: TextStyle(fontSize: 13, height: 1.5, color: p.textSecondary),
+        content: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                '「$groupOrTitle」$sizeHint 属于蓝光光盘原盘目录/镜像（BDMV/ISO）：\n• 多文件光盘结构，极高码率在线边下边播极易失败或卡顿；\n• 原盘通常为无中文字幕的生肉版本。',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  height: 1.55,
+                  color: p.textSecondary,
+                ),
+              ),
+              const SizedBox(height: 14),
+
+              // 方案 1（推荐）：改播同番 BDRip / 可播压制源
+              if (bestPlayable != null) ...[
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: p.accent,
+                    foregroundColor: p.onAccent,
+                    elevation: 0,
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 11,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(11),
+                    ),
+                  ),
+                  onPressed: () =>
+                      Navigator.of(ctx).pop(_RawDiscAction.switchRecommended),
+                  icon: const Icon(Icons.high_quality_rounded, size: 17),
+                  label: Text(
+                    isRecommendedBdrip
+                        ? '推荐：改播 BDRip 蓝光压制（${bestPlayable.subGroup}）'
+                        : '推荐：改播可播压制源（${bestPlayable.subGroup}）',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 8),
+              ],
+
+              // 方案 2：强行尝试直播 BDMV/STREAM/ 最大 .m2ts 主正片
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: p.textPrimary,
+                  side: BorderSide(color: p.borderSubtle),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 10,
+                  ),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(11),
+                  ),
+                ),
+                onPressed: () =>
+                    Navigator.of(ctx).pop(_RawDiscAction.forceStream),
+                icon: const Icon(Icons.play_circle_outline_rounded, size: 17),
+                label: const Text(
+                  '强行尝试直播主正片（自动挑 BDMV/STREAM 最大 .m2ts）',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+              const SizedBox(height: 10),
+
+              // 方案 3：下载到本地看（复制磁力 + 唤起系统默认下载器）
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: p.surfaceSubtle,
+                  borderRadius: BorderRadius.circular(11),
+                  border: Border.all(color: p.borderSubtle),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '下载到本地观看（下完后可在右侧「本地」标签直读）',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: p.textMuted,
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.accentText,
+                              side: BorderSide(
+                                color: p.accent.withValues(alpha: 0.45),
+                              ),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                            ),
+                            onPressed: () => Navigator.of(ctx)
+                                .pop(_RawDiscAction.copyMagnet),
+                            icon: const Icon(Icons.copy_rounded, size: 14),
+                            label: const Text(
+                              '复制磁力链接',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: OutlinedButton.icon(
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: p.textPrimary,
+                              side: BorderSide(color: p.borderSubtle),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 10,
+                                vertical: 8,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(9),
+                              ),
+                            ),
+                            onPressed: () => Navigator.of(ctx)
+                                .pop(_RawDiscAction.launchDownloader),
+                            icon: const Icon(
+                              Icons.download_for_offline_outlined,
+                              size: 14,
+                            ),
+                            label: const Text(
+                              '唤起默认下载器',
+                              style: TextStyle(fontSize: 11.5),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
         actions: [
-          ElevatedButton(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: p.accent,
-              foregroundColor: p.onAccent,
-              elevation: 0,
-              shape: const StadiumBorder(),
-            ),
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('改选 BDRip 压制版'),
-          ),
           TextButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: Text(
-              '仍要尝试',
-              style: TextStyle(color: p.textMuted),
-            ),
+            onPressed: () => Navigator.of(ctx).pop(_RawDiscAction.cancel),
+            child: Text('取消', style: TextStyle(color: p.textMuted)),
           ),
         ],
       ),
     );
-    return res == true;
+    return (
+      action: chosen ?? _RawDiscAction.cancel,
+      recommendedGroup: bestPlayable,
+    );
   }
 
   Future<void> _selectFixedBtGroup(String? subGroup) async {
@@ -1034,8 +1301,29 @@ class PlayerPageState extends State<PlayerPage> {
     final isAllRawDisc = groupItems.isNotEmpty &&
         groupItems.every((c) => c.isRawDiscDumpFor(fallbackEpisodeCount: epCount));
     if (isAllRawDisc) {
-      final proceed = await _confirmRawDiscPlayback(subGroup);
-      if (!proceed || !mounted) return;
+      final decision = await _showRawDiscActionDialog(
+        groupOrTitle: subGroup,
+        rawCandidate: groupItems.first,
+      );
+      if (!mounted) return;
+      switch (decision.action) {
+        case _RawDiscAction.switchRecommended:
+          if (decision.recommendedGroup != null) {
+            await _selectFixedBtGroup(decision.recommendedGroup!.subGroup);
+          }
+          return;
+        case _RawDiscAction.copyMagnet:
+          await _copyBtMagnetToClipboard(groupItems.first);
+          return;
+        case _RawDiscAction.launchDownloader:
+          await _launchExternalMagnetDownloader(groupItems.first);
+          return;
+        case _RawDiscAction.cancel:
+          return;
+        case _RawDiscAction.forceStream:
+          widget.onShowToast('正在强行解析原盘 BDMV/STREAM 最大 .m2ts 正片...');
+          break;
+      }
     }
 
     final pickedForCurrent = MagnetSourceResolver.pickBestFromLockedGroup(
@@ -2881,14 +3169,14 @@ class PlayerPageState extends State<PlayerPage> {
                                       ),
                                     ),
                                   ),
-                                  // V4.3.4 播放/起流失败一键自动顺延下一可用线路（支持 BT 与在线模式）
+                                  // V4.3.4 播放/起流失败可视化三路兜底面板（切换下一可用线路 / 切换在线播放 / 复制磁力去下载）
                                   if (_pipelineError != null &&
                                       (_sourceMode == PlayerSourceMode.bt ||
                                           _sourceMode ==
                                               PlayerSourceMode.online)) ...[
                                     const SizedBox(height: 14),
                                     Wrap(
-                                      spacing: 10,
+                                      spacing: 9,
                                       runSpacing: 8,
                                       alignment: WrapAlignment.center,
                                       children: [
@@ -2911,7 +3199,7 @@ class PlayerPageState extends State<PlayerPage> {
                                               shape: const StadiumBorder(),
                                               padding:
                                                   const EdgeInsets.symmetric(
-                                                horizontal: 18,
+                                                horizontal: 16,
                                                 vertical: 10,
                                               ),
                                             ),
@@ -2921,44 +3209,116 @@ class PlayerPageState extends State<PlayerPage> {
                                                 : _switchToNextOnlineRoute,
                                             icon: const Icon(
                                               Icons.swap_horiz_rounded,
-                                              size: 17,
+                                              size: 16,
                                             ),
                                             label: const Text(
-                                              '自动切下一可用线路',
+                                              '切换下一可用线路',
                                               style: TextStyle(
-                                                fontSize: 12.5,
+                                                fontSize: 12,
                                                 fontWeight: FontWeight.w700,
                                               ),
                                             ),
                                           ),
-                                        OutlinedButton.icon(
-                                          style: OutlinedButton.styleFrom(
-                                            backgroundColor: Colors.black
-                                                .withValues(alpha: 0.45),
-                                            foregroundColor: Colors.white,
-                                            side: BorderSide(
-                                              color: Colors.white
-                                                  .withValues(alpha: 0.34),
+                                        if (_sourceMode == PlayerSourceMode.bt)
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              backgroundColor: Colors.black
+                                                  .withValues(alpha: 0.45),
+                                              foregroundColor: Colors.white,
+                                              side: BorderSide(
+                                                color: p.accent
+                                                    .withValues(alpha: 0.58),
+                                              ),
+                                              shape: const StadiumBorder(),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                                vertical: 10,
+                                              ),
                                             ),
-                                            shape: const StadiumBorder(),
-                                            padding: const EdgeInsets.symmetric(
-                                              horizontal: 14,
-                                              vertical: 10,
+                                            onPressed: () => _switchSourceMode(
+                                              PlayerSourceMode.online,
+                                            ),
+                                            icon: const Icon(
+                                              Icons.live_tv_rounded,
+                                              size: 15,
+                                            ),
+                                            label: const Text(
+                                              '切换在线播放',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
                                             ),
                                           ),
-                                          onPressed: _handleCenterIdleAction,
-                                          icon: const Icon(
-                                            Icons.refresh_rounded,
-                                            size: 16,
-                                          ),
-                                          label: const Text(
-                                            '重试当前源',
-                                            style: TextStyle(
-                                              fontSize: 12,
-                                              fontWeight: FontWeight.w600,
+                                        if (_sourceMode ==
+                                                PlayerSourceMode.bt &&
+                                            (_activeBtCandidate != null ||
+                                                _lockedBtSubGroup != null))
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              backgroundColor: Colors.black
+                                                  .withValues(alpha: 0.45),
+                                              foregroundColor: Colors.white,
+                                              side: BorderSide(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.34),
+                                              ),
+                                              shape: const StadiumBorder(),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                                vertical: 10,
+                                              ),
+                                            ),
+                                            onPressed: () => unawaited(
+                                              _copyBtMagnetToClipboard(
+                                                _activeBtCandidate,
+                                              ),
+                                            ),
+                                            icon: const Icon(
+                                              Icons.copy_rounded,
+                                              size: 15,
+                                            ),
+                                            label: const Text(
+                                              '复制磁力去下载',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
                                             ),
                                           ),
-                                        ),
+                                        if (_sourceMode ==
+                                            PlayerSourceMode.online)
+                                          OutlinedButton.icon(
+                                            style: OutlinedButton.styleFrom(
+                                              backgroundColor: Colors.black
+                                                  .withValues(alpha: 0.45),
+                                              foregroundColor: Colors.white,
+                                              side: BorderSide(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.34),
+                                              ),
+                                              shape: const StadiumBorder(),
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 14,
+                                                vertical: 10,
+                                              ),
+                                            ),
+                                            onPressed: _handleCenterIdleAction,
+                                            icon: const Icon(
+                                              Icons.refresh_rounded,
+                                              size: 15,
+                                            ),
+                                            label: const Text(
+                                              '重试当前源',
+                                              style: TextStyle(
+                                                fontSize: 12,
+                                                fontWeight: FontWeight.w600,
+                                              ),
+                                            ),
+                                          ),
                                       ],
                                     ),
                                   ],
@@ -4959,6 +5319,17 @@ class PlayerPageState extends State<PlayerPage> {
                                                               ? p.textMuted
                                                               : p.accentText)),
                                                 ),
+                                                if (isRawDisc)
+                                                  _MiniStatusBadge(
+                                                    label:
+                                                        (!rep.isSimplified &&
+                                                                !rep
+                                                                    .isTraditional)
+                                                            ? '极高码率 · 易卡顿 / 多为生肉'
+                                                            : '极高码率 · 易卡顿',
+                                                    bg: p.surfaceSubtle,
+                                                    fg: p.textMuted,
+                                                  ),
                                                 if (missingActiveEp)
                                                   _MiniStatusBadge(
                                                     label:
@@ -5028,7 +5399,8 @@ class PlayerPageState extends State<PlayerPage> {
                                                     bg: p.surfaceSubtle,
                                                     fg: p.textMuted,
                                                   )
-                                                else if (!g.isVerifiedActive)
+                                                else if (!g.isVerifiedActive &&
+                                                    !isRawDisc)
                                                   _MiniStatusBadge(
                                                     label: '待验证',
                                                     bg: p.surfaceSubtle,
@@ -5112,11 +5484,42 @@ class PlayerPageState extends State<PlayerPage> {
                     opacity: c.isLowHealth && !isPlayingThis ? 0.58 : 1.0,
                     child: InkWell(
                       borderRadius: BorderRadius.circular(10),
-                      onTap: () => _playBtCandidate(
-                        c,
-                        targetEpisodeOverride:
-                            c.isBatchPack ? _activeEp : c.episodeNumber,
-                      ),
+                      onTap: () async {
+                        if (c.isRawDiscDumpFor(fallbackEpisodeCount: epCount)) {
+                          final decision = await _showRawDiscActionDialog(
+                            groupOrTitle: c.subGroup,
+                            rawCandidate: c,
+                          );
+                          if (!mounted) return;
+                          switch (decision.action) {
+                            case _RawDiscAction.switchRecommended:
+                              if (decision.recommendedGroup != null) {
+                                await _selectFixedBtGroup(
+                                  decision.recommendedGroup!.subGroup,
+                                );
+                              }
+                              return;
+                            case _RawDiscAction.copyMagnet:
+                              await _copyBtMagnetToClipboard(c);
+                              return;
+                            case _RawDiscAction.launchDownloader:
+                              await _launchExternalMagnetDownloader(c);
+                              return;
+                            case _RawDiscAction.cancel:
+                              return;
+                            case _RawDiscAction.forceStream:
+                              widget.onShowToast(
+                                '正在强行解析原盘 BDMV/STREAM 最大 .m2ts 正片...',
+                              );
+                              break;
+                          }
+                        }
+                        await _playBtCandidate(
+                          c,
+                          targetEpisodeOverride:
+                              c.isBatchPack ? _activeEp : c.episodeNumber,
+                        );
+                      },
                       child: Container(
                         padding: const EdgeInsets.all(9),
                         decoration: BoxDecoration(

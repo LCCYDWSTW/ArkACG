@@ -689,7 +689,16 @@ class TorrServerManager {
     );
   }
 
-  /// 智能选取正片视频文件：自动跳过 .txt / .jpg / 广告宣传小文件 (<25MB)，支持补零与非补零集数匹配
+  /// V4.3.4 判断文件路径是否位于蓝光原盘 BDMV/STREAM/ 目录下
+  static bool isBdmvStreamPath(String rawPath) {
+    final normalized = rawPath.replaceAll('\\', '/').toLowerCase();
+    return normalized.contains('/bdmv/stream/') ||
+        normalized.startsWith('bdmv/stream/');
+  }
+
+  /// 智能选取正片视频文件：
+  /// - V4.3.4 针对 BDMV 原盘目录，优先在 `BDMV/STREAM/` 路径下筛选体积最大的 `.m2ts`/`.mkv` 主正片（避开菜单/音频小文件及 00001.m2ts 误匹配）；
+  /// - 常规多集种子自动跳过 <50MB 杂项/NCOP/NCED/PV 小文件，支持补零与非补零集数精确匹配。
   static ({int id, String fileName, int length})? selectBestMainVideoFile(
     List<Map<String, dynamic>> fileStats, {
     int? targetEpisode,
@@ -704,6 +713,35 @@ class TorrServerManager {
     }).toList();
 
     if (allVideos.isEmpty) return null;
+
+    // V4.3.4 BDMV 原盘目录专项：若存在 BDMV/STREAM/ 下的 .m2ts/.mkv，优先选体积最大的主正片文件
+    if (!strictMatch) {
+      final bdmvStreams = allVideos.where((f) {
+        final rawPath = f['path'] as String? ?? '';
+        final lower = rawPath.toLowerCase();
+        return isBdmvStreamPath(rawPath) &&
+            (lower.endsWith('.m2ts') || lower.endsWith('.mkv'));
+      }).toList();
+      if (bdmvStreams.isNotEmpty) {
+        final largeBdmv = bdmvStreams
+            .where(
+              (f) =>
+                  ((f['length'] as num?)?.toInt() ?? 0) >= minFeatureVideoBytes,
+            )
+            .toList();
+        final bdmvPool = largeBdmv.isNotEmpty ? largeBdmv : bdmvStreams;
+        bdmvPool.sort(
+          (a, b) => ((b['length'] as num?)?.toInt() ?? 0)
+              .compareTo((a['length'] as num?)?.toInt() ?? 0),
+        );
+        final mainStream = bdmvPool.first;
+        return (
+          id: (mainStream['id'] as num?)?.toInt() ?? 1,
+          fileName: p.basename(mainStream['path'] as String? ?? '00000.m2ts'),
+          length: (mainStream['length'] as num?)?.toInt() ?? 0,
+        );
+      }
+    }
 
     // 过滤掉小于 50MB 的杂项/广告/NCOP/NCED/PV 小文件（除非全部视频都小于 50MB）
     final featuresBySize = allVideos

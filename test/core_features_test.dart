@@ -3690,7 +3690,7 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(bdmv89g.clarityBadge(fallbackEpisodeCount: 1).isRawDisc, isTrue);
       expect(
         bdmv89g.clarityBadge(fallbackEpisodeCount: 1).label,
-        '原盘目录 · 不适合直播',
+        '原盘目录 · 建议下载',
       );
       expect(bdmv89g.formatCompactVolume(fallbackEpisodeCount: 1), '原盘 89.70 GB');
 
@@ -3819,6 +3819,51 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       expect(switchedStd.candidate, isNotNull);
       expect(switchedStd.subGroup, '喵萌奶茶屋');
       expect(switchedStd.autoSwitchedFrom, 'Nix-Raws');
+    });
+
+    test('TorrServer selectBestMainVideoFile picks largest .m2ts inside BDMV/STREAM/ skipping menu & audio files', () {
+      final bdmvFileStats = <Map<String, dynamic>>[
+        {
+          'id': 1,
+          'path': 'Kaguya_BDMV/DISC1/BDMV/STREAM/00001.m2ts',
+          'length': 120 * 1024 * 1024, // 120 MB 菜单/片头（虽含 01 但远小于正片）
+        },
+        {
+          'id': 2,
+          'path': 'Kaguya_BDMV/DISC1/BDMV/STREAM/00000.m2ts',
+          'length': 28 * 1024 * 1024 * 1024, // 28 GB 主正片
+        },
+        {
+          'id': 3,
+          'path': 'Kaguya_BDMV/DISC1/BDMV/STREAM/00002.m2ts',
+          'length': 85 * 1024 * 1024, // 85 MB 特典
+        },
+        {
+          'id': 4,
+          'path': 'Kaguya_BDMV/CD/01 - Opening Theme.flac',
+          'length': 62 * 1024 * 1024,
+        },
+        {
+          'id': 5,
+          'path': 'Kaguya_BDMV/DISC1/BDMV/INDEX.BDMV',
+          'length': 4096,
+        },
+      ];
+
+      expect(
+        TorrServerManager.isBdmvStreamPath(
+          'Kaguya_BDMV/DISC1/BDMV/STREAM/00000.m2ts',
+        ),
+        isTrue,
+      );
+      final picked = TorrServerManager.selectBestMainVideoFile(
+        bdmvFileStats,
+        targetEpisode: 1,
+      );
+      expect(picked, isNotNull);
+      expect(picked!.id, 2);
+      expect(picked.fileName, '00000.m2ts');
+      expect(picked.length, 28 * 1024 * 1024 * 1024);
     });
   });
 }
