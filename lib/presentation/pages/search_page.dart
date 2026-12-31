@@ -212,13 +212,21 @@ class _SearchPageState extends State<SearchPage> {
     final ctrl = widget.controller;
     final history = ctrl.searchHistory;
 
+    final mediaPad = MediaQuery.paddingOf(context);
+    final isCompact = MediaQuery.sizeOf(context).width < 760.0;
+
     return SizedBox.expand(
       child: CustomScrollView(
         controller: _scrollCtrl,
         scrollCacheExtent: AppMotion.listScrollCacheExtent,
         slivers: [
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+            padding: EdgeInsets.fromLTRB(
+              isCompact ? 14 : 28,
+              isCompact ? (mediaPad.top + 62) : 76,
+              isCompact ? 14 : 28,
+              isCompact ? (mediaPad.bottom + 88) : 64,
+            ),
             sliver: SliverToBoxAdapter(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.start,
@@ -236,8 +244,8 @@ class _SearchPageState extends State<SearchPage> {
                     borderRadius: BorderRadius.circular(999),
                     color: p.surfaceElevated,
                     borderColor: p.glassBorder,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isCompact ? 10 : 14,
                       vertical: 10,
                     ),
                     child: Row(
@@ -248,25 +256,29 @@ class _SearchPageState extends State<SearchPage> {
                           size: 16,
                           color: p.textPrimary,
                         ),
-                        const SizedBox(width: 5),
-                        Text(
-                          '返回',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
+                        if (!isCompact) ...[
+                          const SizedBox(width: 5),
+                          Text(
+                            '返回',
+                            style: TextStyle(
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                              color: p.textPrimary,
+                            ),
                           ),
-                        ),
+                        ],
                       ],
                     ),
                   ),
                 ),
               ),
-              const SizedBox(width: 14),
+              SizedBox(width: isCompact ? 8 : 14),
               Expanded(
                 child: Container(
-                  height: 46,
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
+                  height: isCompact ? 42 : 46,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isCompact ? 12 : 18,
+                  ),
                   decoration: BoxDecoration(
                     color: p.surfaceElevated,
                     borderRadius: BorderRadius.circular(999),
@@ -286,23 +298,25 @@ class _SearchPageState extends State<SearchPage> {
                     children: [
                       Icon(
                         Icons.search_rounded,
-                        size: 20,
+                        size: isCompact ? 18 : 20,
                         color: p.accentText,
                       ),
-                      const SizedBox(width: 10),
+                      SizedBox(width: isCompact ? 7 : 10),
                       Expanded(
                         child: TextField(
                           controller: _queryCtrl,
                           focusNode: _searchFocus,
                           style: TextStyle(
-                            fontSize: 15,
+                            fontSize: isCompact ? 14 : 15,
                             fontWeight: FontWeight.w500,
                             color: p.textPrimary,
                           ),
                           decoration: InputDecoration(
-                            hintText: '输入番剧中文名、日文原名、制作公司或标签，回车即搜...',
+                            hintText: isCompact
+                                ? '搜索番剧、公司、标签...'
+                                : '输入番剧中文名、日文原名、制作公司或标签，回车即搜...',
                             hintStyle: TextStyle(
-                              fontSize: 14,
+                              fontSize: isCompact ? 13 : 14,
                               color: p.textPlaceholder,
                             ),
                             border: InputBorder.none,
@@ -316,6 +330,11 @@ class _SearchPageState extends State<SearchPage> {
                       if (_queryCtrl.text.isNotEmpty)
                         IconButton(
                           tooltip: '清除输入',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 30,
+                            minHeight: 30,
+                          ),
                           icon: Icon(
                             Icons.close_rounded,
                             size: 18,
@@ -334,10 +353,12 @@ class _SearchPageState extends State<SearchPage> {
                           foregroundColor: p.onAccent,
                           elevation: 0,
                           shape: const StadiumBorder(),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 20,
-                            vertical: 9,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: isCompact ? 14 : 20,
+                            vertical: isCompact ? 7 : 9,
                           ),
+                          minimumSize: Size.zero,
+                          tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                         ),
                         onPressed: () => unawaited(
                           _executeSearch(_queryCtrl.text, reset: true),

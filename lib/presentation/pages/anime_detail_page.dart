@@ -3,12 +3,12 @@ import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
-import 'package:window_manager/window_manager.dart';
 
 import '../../app/app_controller.dart';
 import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/cached_image_provider.dart';
+import '../../core/platform/platform_bridge.dart';
 import '../../core/services/bangumi_service.dart';
 import '../../core/storage/user_data_store.dart';
 import '../../domain/models/anime_models.dart';
@@ -101,17 +101,11 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
   Future<void> _openMoegirlWiki(String title) async {
     final encoded = Uri.encodeComponent(title.trim());
     final url = 'https://zh.moegirl.org.cn/$encoded';
-    try {
-      if (Platform.isWindows) {
-        await Process.run('cmd', ['/c', 'start', '', url]);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', [url]);
-      } else {
-        await Process.run('xdg-open', [url]);
-      }
+    final ok = await PlatformBridge.openExternalUrl(url);
+    if (ok) {
       widget.onShowToast('已在浏览器打开萌娘百科：$title');
-    } catch (e) {
-      widget.onShowToast('无法打开浏览器：$e');
+    } else {
+      widget.onShowToast('无法打开浏览器：$url');
     }
   }
 
@@ -211,7 +205,12 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
 
                   // ==================== 2. 下方主体内容区（选集 + 完整 Bangumi 资料） ====================
                   Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 28),
+                    padding: EdgeInsets.fromLTRB(
+                      MediaQuery.sizeOf(context).width < 760 ? 14 : 28,
+                      0,
+                      MediaQuery.sizeOf(context).width < 760 ? 14 : 28,
+                      MediaQuery.paddingOf(context).bottom + 24,
+                    ),
                     child: Center(
                       child: ConstrainedBox(
                         constraints: const BoxConstraints(maxWidth: 1260),
@@ -251,12 +250,12 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
               ),
             ),
 
-            // ==================== 3. 悬浮 52px 轻磨砂顶栏（返回 + 拖动 + 窗口控制） ====================
+            // ==================== 3. 悬浮轻磨砂顶栏（安全区自适应 + 返回 + 拖动 + 窗口控制） ====================
             Positioned(
               top: 0,
               left: 0,
               right: 0,
-              height: 52,
+              height: MediaQuery.paddingOf(context).top + 52,
               child: _buildTopBar(displayTitle),
             ),
           ],
@@ -267,6 +266,8 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
 
   Widget _buildTopBar(String displayTitle) {
     final p = AppThemePalette.of(context);
+    final safeTop = MediaQuery.paddingOf(context).top;
+    final isCompact = MediaQuery.sizeOf(context).width < 760.0;
     return FrostedGlassBox(
       blur: 20,
       borderRadius: BorderRadius.zero,
@@ -281,7 +282,11 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
         ),
       ],
       child: Padding(
-        padding: const EdgeInsets.only(left: 18, right: 12),
+        padding: EdgeInsets.only(
+          top: safeTop,
+          left: isCompact ? 12 : 18,
+          right: 12,
+        ),
         child: Row(
           children: [
             MouseRegion(
@@ -326,23 +331,22 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                 ),
               ),
             ),
-            const SizedBox(width: 12),
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 360),
-              child: Text(
-                displayTitle,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 13.5,
-                  fontWeight: FontWeight.w700,
-                  color: p.textSecondary,
+            const SizedBox(width: 10),
+            Expanded(
+              child: AppDragToMoveArea(
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    displayTitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: FontWeight.w700,
+                      color: p.textSecondary,
+                    ),
+                  ),
                 ),
-              ),
-            ),
-            const Expanded(
-              child: DragToMoveArea(
-                child: SizedBox.expand(),
               ),
             ),
             if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) ...[
@@ -451,17 +455,23 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
           ),
         ),
 
-        // 前景内容：左大海报 + 右标题/元数据/评分/简介/主行动按钮组
+        // 前景内容：左大海报 + 右标题/元数据/评分/简介/主行动按钮组（手机端安全区与紧凑尺寸自适应）
         Padding(
-          padding: const EdgeInsets.fromLTRB(28, 76, 28, 26),
+          padding: EdgeInsets.fromLTRB(
+            MediaQuery.sizeOf(context).width < 760 ? 14 : 28,
+            MediaQuery.paddingOf(context).top + 68,
+            MediaQuery.sizeOf(context).width < 760 ? 14 : 28,
+            22,
+          ),
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 1260),
               child: LayoutBuilder(
                 builder: (context, box) {
                   final wide = box.maxWidth >= 740;
-                  final posterW = wide ? 216.0 : 156.0;
-                  final posterH = wide ? 306.0 : 222.0;
+                  final isNarrow = box.maxWidth < 520;
+                  final posterW = wide ? 216.0 : (isNarrow ? 128.0 : 156.0);
+                  final posterH = wide ? 306.0 : (isNarrow ? 182.0 : 222.0);
 
                   final posterWidget = MouseRegion(
                     cursor: SystemMouseCursors.click,
@@ -545,7 +555,7 @@ class _AnimeDetailPageState extends State<AnimeDetailPage> {
                                 Text(
                                   displayTitle,
                                   style: TextStyle(
-                                    fontSize: 30,
+                                    fontSize: wide ? 30 : 21,
                                     fontWeight: FontWeight.w800,
                                     height: 1.2,
                                     color: p.textPrimary,

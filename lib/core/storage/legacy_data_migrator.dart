@@ -33,7 +33,7 @@ class LegacyDataMigrator {
 
     if (customCandidates != null) {
       rawCandidates.addAll(customCandidates);
-    } else {
+    } else if (Platform.isWindows) {
       final appDataEnv = Platform.environment['APPDATA'];
       final roamingRoot = (appDataEnv != null && appDataEnv.trim().isNotEmpty)
           ? Directory(appDataEnv.trim())

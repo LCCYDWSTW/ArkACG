@@ -104,17 +104,23 @@ class ResponsiveAnimePosterGrid extends StatelessWidget {
   Widget build(BuildContext context) {
     return LayoutBuilder(
       builder: (context, constraints) {
-        const crossSpacing = 22.0;
-        const mainSpacing = 26.0;
-        final maxFitCols = math.max(
-          2,
-          ((constraints.maxWidth + crossSpacing) / (140.0 + crossSpacing))
-              .floor(),
-        );
-        final cols = math.min(preferredColumns.clamp(5, 8), maxFitCols);
+        final isPhoneWidth = constraints.maxWidth < 600.0;
+        final crossSpacing = isPhoneWidth ? 12.0 : 22.0;
+        final mainSpacing = isPhoneWidth ? 16.0 : 26.0;
+        final int cols;
+        if (isPhoneWidth) {
+          cols = constraints.maxWidth < 340.0 ? 2 : 3;
+        } else {
+          final maxFitCols = math.max(
+            2,
+            ((constraints.maxWidth + crossSpacing) / (140.0 + crossSpacing))
+                .floor(),
+          );
+          cols = math.min(preferredColumns.clamp(5, 8), maxFitCols);
+        }
         final cardW =
             (constraints.maxWidth - (cols - 1) * crossSpacing) / cols;
-        final isDense = cols >= 7;
+        final isDense = isPhoneWidth ? cols >= 3 : cols >= 7;
 
         return Wrap(
           spacing: crossSpacing,

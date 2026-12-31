@@ -40,6 +40,7 @@ app.*.symbols
 app.*.map.json
 
 # Android Studio will place build artifacts here
+/android/build/
 /android/app/debug
 /android/app/profile
 /android/app/release
@@ -54,7 +55,7 @@ app.*.map.json
 cache/
 local_data/
 user_data/
-ArkACG/
+/ArkACG/
 screenshots/
 *.env
 *secret*
@@ -70,6 +71,7 @@ search_history.json
 
 # Local TorrServer binary & runtime API cache (do not commit binaries or local cache)
 bin/*.exe
+android/app/src/main/jniLibs/**/libtorrserver.so
 api_cache/
 torrserver_data/
 

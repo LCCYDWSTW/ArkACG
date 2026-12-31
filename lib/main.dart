@@ -1,6 +1,7 @@
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
@@ -8,16 +9,21 @@ import 'package:window_manager/window_manager.dart';
 import 'app/app_controller.dart';
 import 'app/rhodes_theme.dart';
 import 'core/kazumi/webview_sniffer.dart';
+import 'core/platform/platform_bridge.dart';
 import 'presentation/shell/main_shell.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   MediaKit.ensureInitialized();
 
-  // 收敛解码位图缓存上限（最多 180 张 / 48 MB），确保长时间浏览海量封面依然轻巧省内存
+  if (PlatformBridge.isMobile) {
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  }
+
+  // 收敛解码位图缓存上限（手机端采用更轻内存上限防 OOM，桌面端保持 180 张 / 48 MB）
   PaintingBinding.instance.imageCache
-    ..maximumSize = 180
-    ..maximumSizeBytes = 48 << 20;
+    ..maximumSize = PlatformBridge.isMobile ? 100 : 180
+    ..maximumSizeBytes = (PlatformBridge.isMobile ? 32 : 48) << 20;
 
   runApp(const _BootstrapApp());
 }
@@ -85,11 +91,25 @@ class _BootstrapAppState extends State<_BootstrapApp> {
   }
 
   void _syncWindowBackground(AppThemeConfig config) {
+    final p = AppThemePalette.fromConfig(config);
+    if (PlatformBridge.isMobile) {
+      SystemChrome.setSystemUIOverlayStyle(
+        SystemUiOverlayStyle(
+          statusBarColor: Colors.transparent,
+          statusBarIconBrightness:
+              p.isDark ? Brightness.light : Brightness.dark,
+          statusBarBrightness: p.isDark ? Brightness.dark : Brightness.light,
+          systemNavigationBarColor: Colors.transparent,
+          systemNavigationBarIconBrightness:
+              p.isDark ? Brightness.light : Brightness.dark,
+        ),
+      );
+      return;
+    }
     if (!(Platform.isWindows || Platform.isLinux || Platform.isMacOS)) return;
     try {
       final win = WindowManager.instance.getCurrent();
       if (win != null) {
-        final p = AppThemePalette.fromConfig(config);
         win.backgroundColor = p.canvasBg.toNative();
       }
     } catch (_) {}

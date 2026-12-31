@@ -9,6 +9,7 @@ import '../../app/app_controller.dart';
 import '../../app/app_motion.dart';
 import '../../app/rhodes_theme.dart';
 import '../../core/network/proxy_http_client.dart';
+import '../../core/platform/platform_bridge.dart';
 import '../../domain/models/anime_models.dart';
 import '../pages/anime_detail_page.dart';
 import '../pages/category_page.dart';
@@ -359,15 +360,66 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+  bool get _canSystemPop =>
+      _modalAnime == null &&
+      _detailStack.isEmpty &&
+      !_showPalettePanel &&
+      !_showLabsPanel &&
+      !_showMeDrawer &&
+      _activePage == 'feed';
+
+  void _handleSystemBack() {
+    if (_modalAnime != null) {
+      final handled = _playerPageKey.currentState?.handleEscapeKey() ?? false;
+      if (!handled) {
+        _closePlayerModal();
+      }
+      return;
+    }
+    if (_detailStack.isNotEmpty) {
+      _closeAnimeDetail();
+      return;
+    }
+    if (_showPalettePanel) {
+      setState(() => _showPalettePanel = false);
+      return;
+    }
+    if (_showLabsPanel) {
+      setState(() => _showLabsPanel = false);
+      return;
+    }
+    if (_showMeDrawer) {
+      setState(() => _showMeDrawer = false);
+      return;
+    }
+    if (_activePage != 'feed') {
+      setState(() => _activePage = 'feed');
+      return;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final ctrl = widget.controller;
     final palette = AppThemePalette.of(context);
     final glow = _heroGlows[_heroIndex % _heroGlows.length];
+    final isCompact = PlatformBridge.isCompactLayout(context);
+    final mediaPadding = MediaQuery.paddingOf(context);
+    final safeTop = mediaPadding.top;
+    final safeBottom = mediaPadding.bottom;
+    final topBarHeight = isCompact ? (safeTop + 52.0) : 58.0;
+    final bottomBarHeight = isCompact ? (58.0 + safeBottom) : 0.0;
 
-    return Focus(
+    return PopScope(
+      canPop: _canSystemPop,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleSystemBack();
+        }
+      },
+      child: Focus(
       focusNode: _keyboardFocus,
-      autofocus: true,
+      autofocus: !PlatformBridge.isMobile,
       onKeyEvent: _handleKeyEvent,
       child: Scaffold(
         backgroundColor: palette.canvasBg,
@@ -406,7 +458,9 @@ class _MainShellState extends State<MainShell> {
                         scrollCacheExtent: AppMotion.listScrollCacheExtent,
                         slivers: [
                           SliverPadding(
-                            padding: const EdgeInsets.only(bottom: 64),
+                            padding: EdgeInsets.only(
+                              bottom: isCompact ? (bottomBarHeight + 24.0) : 64.0,
+                            ),
                             sliver: SliverToBoxAdapter(
                               child: Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -419,7 +473,7 @@ class _MainShellState extends State<MainShell> {
                                     cacheManager: ctrl.cacheManager,
                                     isLoading: ctrl.isLoadingCatalog,
                                     sourceStatus: ctrl.catalogSourceStatus,
-                                    topInset: 58,
+                                    topInset: topBarHeight,
                                     ambientBlurEnabled:
                                         ctrl.settings.heroAmbientBlurEnabled,
                                     ambientBlurSigma:
@@ -578,12 +632,12 @@ class _MainShellState extends State<MainShell> {
                   ],
                 ),
 
-                // ==================== FIXED COMPACT 58PX TOP NAV BAR (V4.0 居中搜索栏 + 分类导航 + V4.3 调色盘) ====================
+                // ==================== FIXED TOP NAV BAR (桌面 58px 全功能栏 / 手机端精简安全区顶栏) ====================
                 Positioned(
                   top: 0,
                   left: 0,
                   right: 0,
-                  height: 58,
+                  height: topBarHeight,
                   child: ValueListenableBuilder<String>(
                     valueListenable: _activeSectionNotifier,
                     builder: (context, activeSection, _) {
@@ -604,56 +658,212 @@ class _MainShellState extends State<MainShell> {
                             offset: const Offset(0, 4),
                           ),
                         ],
-                        child: Padding(
-                          padding: const EdgeInsets.only(left: 18, right: 12),
-                          child: LayoutBuilder(
-                            builder: (context, barBox) {
-                              final searchW =
-                                  (barBox.maxWidth * 0.30).clamp(240.0, 480.0);
-                              final profile = ctrl.userProfile;
-
-                              return Row(
-                                children: [
-                                  // 1. 最左侧 ArkACG 吉祥物徽标位 (局部独立悬停态，零整页重绘)
-                                  _MascotHomeButton(
-                                    onTap: () => _scrollToSection('home'),
-                                  ),
-                                  const SizedBox(width: 8),
-
-                                  // 2. 主导航胶囊：首页 | 更新表 | 排行 | 分类
-                                  _TopNavPill(
-                                    label: '首页',
-                                    active: _activePage == 'feed' &&
-                                        activeSection == 'home',
-                                    onTap: () => _scrollToSection('home'),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  _TopNavPill(
-                                    label: '更新表',
-                                    active: _activePage == 'feed' &&
-                                        activeSection == 'schedule',
-                                    onTap: () => _scrollToSection('schedule'),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  _TopNavPill(
-                                    label: '排行',
-                                    active: _activePage == 'feed' &&
-                                        activeSection == 'ranking',
-                                    onTap: () => _scrollToSection('ranking'),
-                                  ),
-                                  const SizedBox(width: 5),
-                                  _TopNavPill(
-                                    label: '分类',
-                                    active: _activePage == 'category',
-                                    onTap: () => _openSubPage('category'),
-                                  ),
-
-                              // 3. 左侧弹性拖动区
-                              const Expanded(
-                                child: DragToMoveArea(
-                                  child: SizedBox(height: 58),
+                        child: isCompact
+                            ? Padding(
+                                padding: EdgeInsets.fromLTRB(
+                                  12,
+                                  safeTop,
+                                  12,
+                                  0,
                                 ),
-                              ),
+                                child: Row(
+                                  children: [
+                                    GestureDetector(
+                                      onTap: () => _scrollToSection('home'),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(8),
+                                            child: Image.asset(
+                                              'assets/icons/app_icon.png',
+                                              width: 28,
+                                              height: 28,
+                                              cacheWidth: 64,
+                                              fit: BoxFit.cover,
+                                            ),
+                                          ),
+                                          const SizedBox(width: 7),
+                                          Text(
+                                            'ArkACG',
+                                            style: TextStyle(
+                                              fontSize: 15,
+                                              fontWeight: FontWeight.w800,
+                                              color: palette.textPrimary,
+                                              letterSpacing: -0.3,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: GestureDetector(
+                                        onTap: () => _openSubPage('search'),
+                                        child: Container(
+                                          height: 34,
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 12,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: palette.surfaceElevated,
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color: _activePage == 'search'
+                                                  ? palette.accent
+                                                  : palette.cardBorder,
+                                            ),
+                                          ),
+                                          child: Row(
+                                            children: [
+                                              Icon(
+                                                Icons.search_rounded,
+                                                size: 16,
+                                                color: _activePage == 'search'
+                                                    ? palette.accentText
+                                                    : palette.textMuted,
+                                              ),
+                                              const SizedBox(width: 6),
+                                              Expanded(
+                                                child: Text(
+                                                  '搜索番剧...',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12.5,
+                                                    color:
+                                                        palette.textPlaceholder,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    GestureDetector(
+                                      onTap: () => setState(() {
+                                        _showPalettePanel = !_showPalettePanel;
+                                        if (_showPalettePanel) {
+                                          _showLabsPanel = false;
+                                          _showMeDrawer = false;
+                                        }
+                                      }),
+                                      child: Container(
+                                        width: 34,
+                                        height: 34,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: _showPalettePanel
+                                              ? palette.accent
+                                              : palette.surfaceElevated,
+                                          border: Border.all(
+                                            color: _showPalettePanel
+                                                ? palette.accent
+                                                : palette.cardBorder,
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          Icons.palette_outlined,
+                                          size: 17,
+                                          color: _showPalettePanel
+                                              ? palette.onAccent
+                                              : palette.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 6),
+                                    GestureDetector(
+                                      onTap: () => setState(() {
+                                        _showLabsPanel = !_showLabsPanel;
+                                        if (_showLabsPanel) {
+                                          _showPalettePanel = false;
+                                          _showMeDrawer = false;
+                                        }
+                                      }),
+                                      child: Container(
+                                        width: 34,
+                                        height: 34,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          color: _showLabsPanel
+                                              ? palette.accent
+                                              : palette.surfaceElevated,
+                                          border: Border.all(
+                                            color: _showLabsPanel
+                                                ? palette.accent
+                                                : palette.cardBorder,
+                                          ),
+                                        ),
+                                        child: Icon(
+                                          Icons.science_outlined,
+                                          size: 17,
+                                          color: _showLabsPanel
+                                              ? palette.onAccent
+                                              : palette.textPrimary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              )
+                            : Padding(
+                                padding:
+                                    const EdgeInsets.only(left: 18, right: 12),
+                                child: LayoutBuilder(
+                                  builder: (context, barBox) {
+                                    final searchW = (barBox.maxWidth * 0.30)
+                                        .clamp(240.0, 480.0);
+                                    final profile = ctrl.userProfile;
+
+                                    return Row(
+                                      children: [
+                                        // 1. 最左侧 ArkACG 吉祥物徽标位 (局部独立悬停态，零整页重绘)
+                                        _MascotHomeButton(
+                                          onTap: () => _scrollToSection('home'),
+                                        ),
+                                        const SizedBox(width: 8),
+
+                                        // 2. 主导航胶囊：首页 | 更新表 | 排行 | 分类
+                                        _TopNavPill(
+                                          label: '首页',
+                                          active: _activePage == 'feed' &&
+                                              activeSection == 'home',
+                                          onTap: () => _scrollToSection('home'),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        _TopNavPill(
+                                          label: '更新表',
+                                          active: _activePage == 'feed' &&
+                                              activeSection == 'schedule',
+                                          onTap: () =>
+                                              _scrollToSection('schedule'),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        _TopNavPill(
+                                          label: '排行',
+                                          active: _activePage == 'feed' &&
+                                              activeSection == 'ranking',
+                                          onTap: () =>
+                                              _scrollToSection('ranking'),
+                                        ),
+                                        const SizedBox(width: 5),
+                                        _TopNavPill(
+                                          label: '分类',
+                                          active: _activePage == 'category',
+                                          onTap: () => _openSubPage('category'),
+                                        ),
+
+                                        // 3. 左侧弹性拖动区
+                                        const Expanded(
+                                          child: AppDragToMoveArea(
+                                            child: SizedBox(height: 58),
+                                          ),
+                                        ),
 
                               // 4. V4.0 正中央拉长胶囊搜索框（点击直达独立「搜索结果页」无缝自动聚焦）
                               Tooltip(
@@ -739,7 +949,7 @@ class _MainShellState extends State<MainShell> {
 
                               // 5. 右侧弹性拖动区
                               const Expanded(
-                                child: DragToMoveArea(
+                                child: AppDragToMoveArea(
                                   child: SizedBox(height: 58),
                                 ),
                               ),
@@ -1007,88 +1217,178 @@ class _MainShellState extends State<MainShell> {
                   ),
                 ),
 
+                // ==================== MOBILE BOTTOM NAVIGATION BAR (手机端 5 Tab 底部导航) ====================
+                if (isCompact)
+                  Positioned(
+                    left: 0,
+                    right: 0,
+                    bottom: 0,
+                    height: bottomBarHeight,
+                    child: ValueListenableBuilder<String>(
+                      valueListenable: _activeSectionNotifier,
+                      builder: (context, activeSection, _) {
+                        return FrostedGlassBox(
+                          borderRadius: BorderRadius.zero,
+                          showHorizontalBorder: false,
+                          color: palette.surfaceElevated.withValues(
+                            alpha: palette.isDark ? 0.94 : 0.96,
+                          ),
+                          borderColor: palette.glassBorder,
+                          boxShadow: [
+                            BoxShadow(
+                              color: palette.shadowColor,
+                              blurRadius: 16,
+                              offset: const Offset(0, -3),
+                            ),
+                          ],
+                          child: Padding(
+                            padding: EdgeInsets.only(bottom: safeBottom),
+                            child: Row(
+                              children: [
+                                _MobileBottomTab(
+                                  icon: Icons.home_rounded,
+                                  label: '首页',
+                                  active: _activePage == 'feed' &&
+                                      activeSection == 'home',
+                                  onTap: () => _scrollToSection('home'),
+                                ),
+                                _MobileBottomTab(
+                                  icon: Icons.calendar_today_rounded,
+                                  label: '更新表',
+                                  active: _activePage == 'feed' &&
+                                      activeSection == 'schedule',
+                                  onTap: () => _scrollToSection('schedule'),
+                                ),
+                                _MobileBottomTab(
+                                  icon: Icons.leaderboard_rounded,
+                                  label: '排行',
+                                  active: _activePage == 'feed' &&
+                                      activeSection == 'ranking',
+                                  onTap: () => _scrollToSection('ranking'),
+                                ),
+                                _MobileBottomTab(
+                                  icon: Icons.grid_view_rounded,
+                                  label: '分类',
+                                  active: _activePage == 'category',
+                                  onTap: () => _openSubPage('category'),
+                                ),
+                                _MobileBottomTab(
+                                  icon: Icons.person_rounded,
+                                  label: '我的',
+                                  active: _activePage == 'profile',
+                                  onTap: () => _openSubPage('profile'),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+
                 // ==================== V4.3 / V4.4.2 THEME & PALETTE POPOVER PANEL (纯 GPU 190ms 进 / 140ms 退) ====================
                 Positioned(
-                  top: 64,
-                  right: (Platform.isWindows ||
-                          Platform.isLinux ||
-                          Platform.isMacOS)
-                      ? 188
-                      : 92,
-                  width: 356,
+                  top: isCompact ? (topBarHeight + 8) : 64,
+                  left: isCompact ? 12 : null,
+                  right: isCompact
+                      ? 12
+                      : ((Platform.isWindows ||
+                              Platform.isLinux ||
+                              Platform.isMacOS)
+                          ? 188
+                          : 92),
+                  width: isCompact ? null : 356,
                   child: IgnorePointer(
                     ignoring: !_showPalettePanel,
-                    child: AnimatedSwitcher(
-                      duration: AppMotion.pageEnter,
-                      reverseDuration: AppMotion.pageExit,
-                      switchInCurve: AppMotion.snappyCurve,
-                      switchOutCurve: AppMotion.exitCurve,
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.96, end: 1.0)
-                              .animate(anim),
-                          alignment: Alignment.topRight,
-                          child: child,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(context).height * 0.74,
+                      ),
+                      child: SingleChildScrollView(
+                        child: AnimatedSwitcher(
+                          duration: AppMotion.pageEnter,
+                          reverseDuration: AppMotion.pageExit,
+                          switchInCurve: AppMotion.snappyCurve,
+                          switchOutCurve: AppMotion.exitCurve,
+                          transitionBuilder: (child, anim) => FadeTransition(
+                            opacity: anim,
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.96, end: 1.0)
+                                  .animate(anim),
+                              alignment: Alignment.topRight,
+                              child: child,
+                            ),
+                          ),
+                          child: _showPalettePanel
+                              ? ThemePalettePanel(
+                                  key: const ValueKey('shell_palette_open'),
+                                  config: ctrl.themeConfig,
+                                  onChangeBaseMode: (m) => unawaited(
+                                    ctrl.updateThemeConfig(baseMode: m),
+                                  ),
+                                  onChangeAccentColor: (c) => unawaited(
+                                    ctrl.updateThemeConfig(
+                                      accentColor: c,
+                                      debouncePersist: true,
+                                    ),
+                                  ),
+                                  onReset: () =>
+                                      unawaited(ctrl.resetThemeConfig()),
+                                  onClose: () =>
+                                      setState(() => _showPalettePanel = false),
+                                )
+                              : const SizedBox.shrink(
+                                  key: ValueKey('shell_palette_closed'),
+                                ),
                         ),
                       ),
-                      child: _showPalettePanel
-                          ? ThemePalettePanel(
-                              key: const ValueKey('shell_palette_open'),
-                              config: ctrl.themeConfig,
-                              onChangeBaseMode: (m) => unawaited(
-                                ctrl.updateThemeConfig(baseMode: m),
-                              ),
-                              onChangeAccentColor: (c) => unawaited(
-                                ctrl.updateThemeConfig(
-                                  accentColor: c,
-                                  debouncePersist: true,
-                                ),
-                              ),
-                              onReset: () => unawaited(ctrl.resetThemeConfig()),
-                              onClose: () =>
-                                  setState(() => _showPalettePanel = false),
-                            )
-                          : const SizedBox.shrink(
-                              key: ValueKey('shell_palette_closed'),
-                            ),
                     ),
                   ),
                 ),
 
                 // ==================== UNIFIED EXTENSIBLE LABS POPOVER PANEL ====================
                 Positioned(
-                  top: 64,
-                  right: (Platform.isWindows ||
-                          Platform.isLinux ||
-                          Platform.isMacOS)
-                      ? 148
-                      : 52,
-                  width: 344,
+                  top: isCompact ? (topBarHeight + 8) : 64,
+                  left: isCompact ? 12 : null,
+                  right: isCompact
+                      ? 12
+                      : ((Platform.isWindows ||
+                              Platform.isLinux ||
+                              Platform.isMacOS)
+                          ? 148
+                          : 52),
+                  width: isCompact ? null : 344,
                   child: IgnorePointer(
                     ignoring: !_showLabsPanel,
-                    child: AnimatedSwitcher(
-                      duration: AppMotion.pageEnter,
-                      reverseDuration: AppMotion.pageExit,
-                      switchInCurve: AppMotion.snappyCurve,
-                      switchOutCurve: AppMotion.exitCurve,
-                      transitionBuilder: (child, anim) => FadeTransition(
-                        opacity: anim,
-                        child: ScaleTransition(
-                          scale: Tween<double>(begin: 0.96, end: 1.0)
-                              .animate(anim),
-                          alignment: Alignment.topRight,
-                          child: child,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(
+                        maxHeight: MediaQuery.sizeOf(context).height * 0.74,
+                      ),
+                      child: SingleChildScrollView(
+                        child: AnimatedSwitcher(
+                          duration: AppMotion.pageEnter,
+                          reverseDuration: AppMotion.pageExit,
+                          switchInCurve: AppMotion.snappyCurve,
+                          switchOutCurve: AppMotion.exitCurve,
+                          transitionBuilder: (child, anim) => FadeTransition(
+                            opacity: anim,
+                            child: ScaleTransition(
+                              scale: Tween<double>(begin: 0.96, end: 1.0)
+                                  .animate(anim),
+                              alignment: Alignment.topRight,
+                              child: child,
+                            ),
+                          ),
+                          child: _showLabsPanel
+                              ? KeyedSubtree(
+                                  key: const ValueKey('shell_labs_open'),
+                                  child: _buildLabsPopoverPanel(ctrl),
+                                )
+                              : const SizedBox.shrink(
+                                  key: ValueKey('shell_labs_closed'),
+                                ),
                         ),
                       ),
-                      child: _showLabsPanel
-                          ? KeyedSubtree(
-                              key: const ValueKey('shell_labs_open'),
-                              child: _buildLabsPopoverPanel(ctrl),
-                            )
-                          : const SizedBox.shrink(
-                              key: ValueKey('shell_labs_closed'),
-                            ),
                     ),
                   ),
                 ),
@@ -1231,9 +1531,9 @@ class _MainShellState extends State<MainShell> {
                 // ==================== TOAST NOTIFICATION ====================
                 if (_toastMessage != null)
                   Positioned(
-                    bottom: 24,
-                    left: 0,
-                    right: 0,
+                    bottom: isCompact ? (bottomBarHeight + 16.0) : 24.0,
+                    left: 16,
+                    right: 16,
                     child: IgnorePointer(
                       child: Center(
                         child: Container(
@@ -1259,6 +1559,7 @@ class _MainShellState extends State<MainShell> {
                           ),
                           child: Text(
                             _toastMessage!,
+                            textAlign: TextAlign.center,
                             style: TextStyle(
                               color: palette.isDark
                                   ? palette.textPrimary
@@ -1275,6 +1576,7 @@ class _MainShellState extends State<MainShell> {
             ),
           ),
         ),
+      ),
       ),
     );
   }
@@ -1955,7 +2257,7 @@ class _MascotHomeButtonState extends State<_MascotHomeButton> {
   @override
   Widget build(BuildContext context) {
     final palette = AppThemePalette.of(context);
-    return DragToMoveArea(
+    return AppDragToMoveArea(
       child: Tooltip(
         message: 'ArkACG · 点击返回首屏',
         child: MouseRegion(
@@ -2004,6 +2306,56 @@ class _MascotHomeButtonState extends State<_MascotHomeButton> {
               ),
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileBottomTab extends StatelessWidget {
+  const _MobileBottomTab({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = AppThemePalette.of(context);
+    final color = active ? p.accentText : p.textMuted;
+    return Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        child: Column(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            AnimatedContainer(
+              duration: AppMotion.micro,
+              curve: AppMotion.snappyCurve,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 3.5),
+              decoration: BoxDecoration(
+                color: active ? p.accentSoft : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Icon(icon, size: 21, color: color),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 10.5,
+                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                color: color,
+              ),
+            ),
+          ],
         ),
       ),
     );

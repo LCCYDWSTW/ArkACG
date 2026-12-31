@@ -73,8 +73,12 @@ class _HeroSectionState extends State<HeroSection> {
   @override
   Widget build(BuildContext context) {
     final p = AppThemePalette.of(context);
-    final viewportH = MediaQuery.sizeOf(context).height;
-    final heroContentHeight = (viewportH * 0.72).clamp(520.0, 760.0);
+    final viewportSize = MediaQuery.sizeOf(context);
+    final viewportH = viewportSize.height;
+    final isPhone = viewportSize.width < 760.0;
+    final heroContentHeight = isPhone
+        ? (viewportH * 0.44).clamp(310.0, 420.0)
+        : (viewportH * 0.72).clamp(520.0, 760.0);
     final totalHeroHeight = heroContentHeight + widget.topInset;
 
     final list = widget.featuredItems;
@@ -246,78 +250,241 @@ class _HeroSectionState extends State<HeroSection> {
               ),
             ],
 
-            // ==================== LAYER 2: 左极简三段介绍 + 右顶满上下大封面 ====================
+            // ==================== LAYER 2: 左极简三段介绍 + 右顶满上下大封面（手机端支持左右滑动切换） ====================
             Positioned.fill(
               top: widget.topInset,
-              child: LayoutBuilder(
-                builder: (context, constraints) {
-                  final wide = constraints.maxWidth >= 820;
-                  final availH = constraints.maxHeight;
+              child: GestureDetector(
+                behavior: HitTestBehavior.translucent,
+                onHorizontalDragEnd: isPhone && list.length > 1
+                    ? (details) {
+                        final v = details.primaryVelocity ?? 0;
+                        if (v < -180) {
+                          widget.onNextHero();
+                        } else if (v > 180) {
+                          widget.onPrevHero();
+                        }
+                      }
+                    : null,
+                child: LayoutBuilder(
+                  builder: (context, constraints) {
+                    final wide = constraints.maxWidth >= 820;
+                    final availH = constraints.maxHeight;
 
-                  // 右侧封面海报纵向几乎顶满 Hero 上下边界（上下仅留 14px 呼吸间距），0.71 标准海报比例
-                  final posterH = math.max(360.0, availH - 28.0);
-                  final maxPosterW = wide
-                      ? (constraints.maxWidth * 0.42 - 32.0).clamp(240.0, 560.0)
-                      : (constraints.maxWidth - 48.0).clamp(220.0, 420.0);
-                  final rawPosterW = posterH * 0.71;
-                  final posterW = math.min(rawPosterW, maxPosterW);
-                  final finalPosterH =
-                      posterW < rawPosterW ? posterW / 0.71 : posterH;
-
-                  final titleFontSize = constraints.maxWidth >= 1260
-                      ? 44.0
-                      : (wide ? 38.0 : 28.0);
-
-                  final posterWidget = _buildBigPoster(
-                    current: current,
-                    work: work,
-                    posterUrl: posterUrl,
-                    width: posterW,
-                    height: finalPosterH,
-                  );
-
-                  final infoWidget = _buildMinimalLeftInfo(
-                    current: current,
-                    work: work,
-                    genres: genres,
-                    titleFontSize: titleFontSize,
-                    isWide: wide,
-                  );
-
-                  return Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      wide ? 44 : 24,
-                      14,
-                      wide ? 44 : 24,
-                      14,
-                    ),
-                    child: wide
-                        ? Row(
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              Expanded(flex: 56, child: infoWidget),
-                              const SizedBox(width: 36),
-                              Expanded(
-                                flex: 44,
-                                child: Align(
-                                  alignment: const Alignment(0.35, 0.0),
-                                  child: posterWidget,
-                                ),
+                    if (isPhone) {
+                      final posterW =
+                          (constraints.maxWidth * 0.36).clamp(112.0, 148.0);
+                      final posterH =
+                          math.min(availH - 44.0, posterW / 0.71);
+                      return Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+                        child: Column(
+                          children: [
+                            Expanded(
+                              child: Row(
+                                crossAxisAlignment: CrossAxisAlignment.center,
+                                children: [
+                                  _buildBigPoster(
+                                    current: current,
+                                    work: work,
+                                    posterUrl: posterUrl,
+                                    width: posterW,
+                                    height: posterH,
+                                  ),
+                                  const SizedBox(width: 14),
+                                  Expanded(
+                                    child: GestureDetector(
+                                      behavior: HitTestBehavior.opaque,
+                                      onTap: () => widget.onOpenPlayer(current),
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            work.title,
+                                            maxLines: 2,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 20,
+                                              fontWeight: FontWeight.w800,
+                                              color: p.textPrimary,
+                                              height: 1.2,
+                                            ),
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Wrap(
+                                            spacing: 6,
+                                            runSpacing: 5,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 8,
+                                                  vertical: 3,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: p.accent,
+                                                  borderRadius:
+                                                      BorderRadius.circular(999),
+                                                ),
+                                                child: Text(
+                                                  '★ ${work.score}',
+                                                  style: RhodesPalette.mono(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w800,
+                                                    color: p.onAccent,
+                                                  ),
+                                                ),
+                                              ),
+                                              ...genres.take(2).map(
+                                                    (g) => Container(
+                                                      padding:
+                                                          const EdgeInsets
+                                                              .symmetric(
+                                                        horizontal: 8,
+                                                        vertical: 3,
+                                                      ),
+                                                      decoration: BoxDecoration(
+                                                        color: p.surfaceElevated
+                                                            .withValues(
+                                                          alpha: 0.85,
+                                                        ),
+                                                        borderRadius:
+                                                            BorderRadius
+                                                                .circular(999),
+                                                        border: Border.all(
+                                                          color: p.cardBorder,
+                                                        ),
+                                                      ),
+                                                      child: Text(
+                                                        g,
+                                                        style: TextStyle(
+                                                          fontSize: 11,
+                                                          fontWeight:
+                                                              FontWeight.w600,
+                                                          color: p.textSecondary,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            work.description.trim().isNotEmpty
+                                                ? work.description.trim()
+                                                : '点击查看详情与在线/高清片源',
+                                            maxLines: 4,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 12.5,
+                                              height: 1.5,
+                                              color: p.textSecondary,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (list.length > 1) ...[
+                              const SizedBox(height: 6),
+                              Row(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: List.generate(list.length, (i) {
+                                  final active = i == safeIdx;
+                                  return AnimatedContainer(
+                                    duration: AppMotion.micro,
+                                    margin: const EdgeInsets.symmetric(
+                                      horizontal: 3,
+                                    ),
+                                    width: active ? 18 : 6,
+                                    height: 6,
+                                    decoration: BoxDecoration(
+                                      color: active
+                                          ? p.accent
+                                          : p.textMuted.withValues(alpha: 0.32),
+                                      borderRadius: BorderRadius.circular(999),
+                                    ),
+                                  );
+                                }),
                               ),
                             ],
-                          )
-                        : SingleChildScrollView(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                          ],
+                        ),
+                      );
+                    }
+
+                    // 右侧封面海报纵向几乎顶满 Hero 上下边界（上下仅留 14px 呼吸间距），0.71 标准海报比例
+                    final posterH = math.max(360.0, availH - 28.0);
+                    final maxPosterW = wide
+                        ? (constraints.maxWidth * 0.42 - 32.0)
+                            .clamp(240.0, 560.0)
+                        : (constraints.maxWidth - 48.0).clamp(220.0, 420.0);
+                    final rawPosterW = posterH * 0.71;
+                    final posterW = math.min(rawPosterW, maxPosterW);
+                    final finalPosterH =
+                        posterW < rawPosterW ? posterW / 0.71 : posterH;
+
+                    final titleFontSize = constraints.maxWidth >= 1260
+                        ? 44.0
+                        : (wide ? 38.0 : 28.0);
+
+                    final posterWidget = _buildBigPoster(
+                      current: current,
+                      work: work,
+                      posterUrl: posterUrl,
+                      width: posterW,
+                      height: finalPosterH,
+                    );
+
+                    final infoWidget = _buildMinimalLeftInfo(
+                      current: current,
+                      work: work,
+                      genres: genres,
+                      titleFontSize: titleFontSize,
+                      isWide: wide,
+                    );
+
+                    return Padding(
+                      padding: EdgeInsets.fromLTRB(
+                        wide ? 44 : 24,
+                        14,
+                        wide ? 44 : 24,
+                        14,
+                      ),
+                      child: wide
+                          ? Row(
+                              crossAxisAlignment: CrossAxisAlignment.center,
                               children: [
-                                infoWidget,
-                                const SizedBox(height: 18),
-                                Center(child: posterWidget),
+                                Expanded(flex: 56, child: infoWidget),
+                                const SizedBox(width: 36),
+                                Expanded(
+                                  flex: 44,
+                                  child: Align(
+                                    alignment: const Alignment(0.35, 0.0),
+                                    child: posterWidget,
+                                  ),
+                                ),
                               ],
+                            )
+                          : SingleChildScrollView(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  infoWidget,
+                                  const SizedBox(height: 18),
+                                  Center(child: posterWidget),
+                                ],
+                              ),
                             ),
-                          ),
-                  );
-                },
+                    );
+                  },
+                ),
               ),
             ),
           ],

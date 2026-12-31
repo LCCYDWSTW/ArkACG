@@ -221,13 +221,21 @@ class _CategoryPageState extends State<CategoryPage> {
     final isCustomStudio = _selectedStudio != '全部' &&
         !StudioAliasMapper.presetStudios.contains(_selectedStudio);
 
+    final mediaPad = MediaQuery.paddingOf(context);
+    final isCompact = MediaQuery.sizeOf(context).width < 760.0;
+
     return SizedBox.expand(
       child: CustomScrollView(
         controller: _scrollCtrl,
         scrollCacheExtent: AppMotion.listScrollCacheExtent,
         slivers: [
           SliverPadding(
-            padding: const EdgeInsets.fromLTRB(28, 76, 28, 64),
+            padding: EdgeInsets.fromLTRB(
+              isCompact ? 14 : 28,
+              isCompact ? (mediaPad.top + 62) : 76,
+              isCompact ? 14 : 28,
+              isCompact ? (mediaPad.bottom + 88) : 64,
+            ),
             sliver: SliverToBoxAdapter(
               child: Column(
                 mainAxisAlignment: MainAxisAlignment.start,
@@ -318,16 +326,18 @@ class _CategoryPageState extends State<CategoryPage> {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  GridDensitySelector(
-                    preferredColumns: ctrl.settings.scheduleColumns,
-                    onChangeColumns: (cols) => unawaited(
-                      ctrl.updateScheduleAndCardLabSettings(
-                        scheduleColumns: cols,
-                        persist: true,
+                  if (!isCompact) ...[
+                    const SizedBox(width: 8),
+                    GridDensitySelector(
+                      preferredColumns: ctrl.settings.scheduleColumns,
+                      onChangeColumns: (cols) => unawaited(
+                        ctrl.updateScheduleAndCardLabSettings(
+                          scheduleColumns: cols,
+                          persist: true,
+                        ),
                       ),
                     ),
-                  ),
+                  ],
                   const SizedBox(width: 8),
                   OutlinedButton.icon(
                     style: OutlinedButton.styleFrom(
@@ -475,59 +485,105 @@ class _CategoryPageState extends State<CategoryPage> {
                   child: Divider(height: 1, color: p.hairline),
                 ),
 
-                // 3. 年份 + 4. 排序
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Expanded(
-                      flex: 6,
-                      child: _filterRow(
-                        label: '放送年份',
-                        child: Wrap(
-                          spacing: 7,
-                          runSpacing: 7,
-                          children: _yearOptions
-                              .map(
-                                (y) => _filterPill(
-                                  y,
-                                  active: _selectedYear == y,
-                                  onTap: () {
-                                    if (_selectedYear == y) return;
-                                    setState(() => _selectedYear = y);
-                                    unawaited(_fetch(reset: true));
-                                  },
-                                ),
-                              )
-                              .toList(),
+                // 3. 年份 + 4. 排序（手机窄屏纵向堆叠防挤压）
+                if (isCompact) ...[
+                  _filterRow(
+                    label: '放送年份',
+                    child: Wrap(
+                      spacing: 7,
+                      runSpacing: 7,
+                      children: _yearOptions
+                          .map(
+                            (y) => _filterPill(
+                              y,
+                              active: _selectedYear == y,
+                              onTap: () {
+                                if (_selectedYear == y) return;
+                                setState(() => _selectedYear = y);
+                                unawaited(_fetch(reset: true));
+                              },
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 11),
+                    child: Divider(height: 1, color: p.hairline),
+                  ),
+                  _filterRow(
+                    label: '排序方式',
+                    child: Wrap(
+                      spacing: 7,
+                      runSpacing: 7,
+                      children: _sortOptions
+                          .map(
+                            (s) => _filterPill(
+                              s.$2,
+                              active: _sortBy == s.$1,
+                              onTap: () {
+                                if (_sortBy == s.$1) return;
+                                setState(() => _sortBy = s.$1);
+                                unawaited(_fetch(reset: true));
+                              },
+                            ),
+                          )
+                          .toList(),
+                    ),
+                  ),
+                ] else
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        flex: 6,
+                        child: _filterRow(
+                          label: '放送年份',
+                          child: Wrap(
+                            spacing: 7,
+                            runSpacing: 7,
+                            children: _yearOptions
+                                .map(
+                                  (y) => _filterPill(
+                                    y,
+                                    active: _selectedYear == y,
+                                    onTap: () {
+                                      if (_selectedYear == y) return;
+                                      setState(() => _selectedYear = y);
+                                      unawaited(_fetch(reset: true));
+                                    },
+                                  ),
+                                )
+                                .toList(),
+                          ),
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 18),
-                    Expanded(
-                      flex: 4,
-                      child: _filterRow(
-                        label: '排序方式',
-                        child: Wrap(
-                          spacing: 7,
-                          runSpacing: 7,
-                          children: _sortOptions
-                              .map(
-                                (s) => _filterPill(
-                                  s.$2,
-                                  active: _sortBy == s.$1,
-                                  onTap: () {
-                                    if (_sortBy == s.$1) return;
-                                    setState(() => _sortBy = s.$1);
-                                    unawaited(_fetch(reset: true));
-                                  },
-                                ),
-                              )
-                              .toList(),
+                      const SizedBox(width: 18),
+                      Expanded(
+                        flex: 4,
+                        child: _filterRow(
+                          label: '排序方式',
+                          child: Wrap(
+                            spacing: 7,
+                            runSpacing: 7,
+                            children: _sortOptions
+                                .map(
+                                  (s) => _filterPill(
+                                    s.$2,
+                                    active: _sortBy == s.$1,
+                                    onTap: () {
+                                      if (_sortBy == s.$1) return;
+                                      setState(() => _sortBy = s.$1);
+                                      unawaited(_fetch(reset: true));
+                                    },
+                                  ),
+                                )
+                                .toList(),
+                          ),
                         ),
                       ),
-                    ),
-                  ],
-                ),
+                    ],
+                  ),
               ],
             ),
           ),
@@ -539,7 +595,7 @@ class _CategoryPageState extends State<CategoryPage> {
             borderRadius: BorderRadius.circular(20),
             color: p.surface,
             borderColor: p.glassBorder,
-            padding: const EdgeInsets.all(22),
+            padding: EdgeInsets.all(isCompact ? 12 : 22),
             child: _loading
                 ? Padding(
                     padding: const EdgeInsets.symmetric(vertical: 64),
@@ -739,6 +795,38 @@ class _CategoryPageState extends State<CategoryPage> {
     required Widget child,
   }) {
     final p = AppThemePalette.of(context);
+    final isNarrow = MediaQuery.sizeOf(context).width < 600.0;
+    if (isNarrow) {
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+              if (hint != null) ...[
+                const SizedBox(width: 6),
+                Text(
+                  hint,
+                  style: TextStyle(
+                    fontSize: 10,
+                    color: p.textMuted,
+                  ),
+                ),
+              ],
+            ],
+          ),
+          const SizedBox(height: 8),
+          child,
+        ],
+      );
+    }
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [

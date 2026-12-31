@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../cache/temp_cache_manager.dart';
 import '../network/proxy_http_client.dart';
+import '../platform/platform_bridge.dart';
 import '../services/magnet_source_resolver.dart';
 
 class TorrServerVideoFile {
@@ -320,12 +321,15 @@ class TorrServerManager {
 
   Process? _process;
   int? _boundPort;
+  bool _usingExternalLoopback = false;
   String? _resolvedBinaryPath;
   String? _customBinaryPath;
 
-  bool get isRunning => _process != null && _boundPort != null;
+  bool get isRunning =>
+      (_process != null || _usingExternalLoopback) && _boundPort != null;
   int? get runningPid => _process?.pid;
   int? get boundPort => _boundPort;
+  bool get isUsingExternalLoopback => _usingExternalLoopback;
   String? get resolvedBinaryPath => _resolvedBinaryPath;
 
   void setCustomBinaryPath(String? path) {
@@ -334,6 +338,23 @@ class TorrServerManager {
   }
 
   Future<String?> detectBinary() async {
+    if (Platform.isAndroid) {
+      final nativeDir = await PlatformBridge.getAndroidNativeLibraryDir();
+      if (nativeDir != null) {
+        final bundled = p.join(nativeDir, 'libtorrserver.so');
+        if (File(bundled).existsSync()) {
+          _resolvedBinaryPath = bundled;
+          return bundled;
+        }
+      }
+      if (_customBinaryPath != null && File(_customBinaryPath!).existsSync()) {
+        _resolvedBinaryPath = _customBinaryPath;
+        return _customBinaryPath;
+      }
+      _resolvedBinaryPath = null;
+      return null;
+    }
+
     final candidates = <String>[
       ?_customBinaryPath,
       p.join(
@@ -447,6 +468,22 @@ class TorrServerManager {
     onStatus?.call('正在检测本机 TorrServer 引擎...');
     final bin = await detectBinary();
     if (bin == null) {
+      // Android 端支持自动复用本机已启动的外部 TorrServe（仅限 127.0.0.1:8090 环回）
+      if (Platform.isAndroid) {
+        final extReady = await _waitForLoopbackPort(
+          8090,
+          maxWait: const Duration(seconds: 2),
+        );
+        if (extReady) {
+          _usingExternalLoopback = true;
+          _boundPort = 8090;
+          onStatus?.call('已连接手机本机 TorrServe（127.0.0.1:8090）');
+          return 8090;
+        }
+        throw StateError(
+          '手机端暂未检测到本地 TorrServer：可安装 TorrServe 安卓版并后台运行（127.0.0.1:8090），或切到「在线」纯净源 / 点磁力链唤起外部下载器',
+        );
+      }
       throw StateError('本机未检测到 TorrServer，请先在「我」页面点击一键下载或指定路径');
     }
 
@@ -1267,6 +1304,7 @@ class TorrServerManager {
     final proc = _process;
     _process = null;
     _boundPort = null;
+    _usingExternalLoopback = false;
     if (proc != null) {
       try {
         proc.kill(ProcessSignal.sigterm);
@@ -1296,8 +1334,12 @@ class TorrServerManager {
     }
   }
 
-  Future<bool> _waitForLoopbackPort(int port) async {
-    for (int i = 0; i < 32; i++) {
+  Future<bool> _waitForLoopbackPort(
+    int port, {
+    Duration maxWait = const Duration(seconds: 8),
+  }) async {
+    final attempts = (maxWait.inMilliseconds / 250).ceil().clamp(1, 40);
+    for (int i = 0; i < attempts; i++) {
       try {
         final s = await Socket.connect(
           InternetAddress.loopbackIPv4,

@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:desktop_drop/desktop_drop.dart';
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -388,23 +390,29 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
         : ctrl.gpuInfo.preferredAdapter;
     final tsBin = ctrl.torrServer.resolvedBinaryPath;
 
+    final screenSize = MediaQuery.sizeOf(context);
+    final mediaPad = MediaQuery.paddingOf(context);
+    final isCompact = screenSize.width < 760.0;
+    final topOffset = isCompact ? (mediaPad.top + 52.0) : 58.0;
+    final drawerWidth = isCompact ? (screenSize.width * 0.92).clamp(280.0, 420.0) : 440.0;
+
     return Stack(
       children: [
-        // Dim translucent backdrop below 58px navbar (zero BackdropFilter GPU cost)
+        // Dim translucent backdrop below navbar (zero BackdropFilter GPU cost)
         Positioned.fill(
-          top: 58,
+          top: topOffset,
           child: GestureDetector(
             onTap: widget.onClose,
             child: Container(color: const Color(0x520F172A)),
           ),
         ),
 
-        // Right-hand 440px Settings & Source Drawer
+        // Right-hand Settings & Source Drawer
         Positioned(
-          top: 58,
+          top: topOffset,
           right: 0,
           bottom: 0,
-          width: 440,
+          width: drawerWidth,
           child: RepaintBoundary(
             child: FrostedGlassBox(
               borderRadius: BorderRadius.zero,
@@ -1074,18 +1082,21 @@ class _PersonalConsoleDrawerState extends State<PersonalConsoleDrawer> {
                               const SizedBox(height: 8),
                               Wrap(
                                 spacing: 6,
+                                runSpacing: 6,
                                 children: [
-                                  _TinyChip(
-                                    label: _isDownloadingTorrServer
-                                        ? '下载中...'
-                                        : '一键下载官方版',
-                                    accent: true,
-                                    onTap: _downloadOfficialTorrServer,
-                                  ),
-                                  _TinyChip(
-                                    label: '指定 exe',
-                                    onTap: _pickTorrServerExe,
-                                  ),
+                                  if (Platform.isWindows) ...[
+                                    _TinyChip(
+                                      label: _isDownloadingTorrServer
+                                          ? '下载中...'
+                                          : '一键下载官方版',
+                                      accent: true,
+                                      onTap: _downloadOfficialTorrServer,
+                                    ),
+                                    _TinyChip(
+                                      label: '指定 exe',
+                                      onTap: _pickTorrServerExe,
+                                    ),
+                                  ],
                                   _TinyChip(
                                     label: 'BT Tracker 加速',
                                     onTap: _showTrackerEditorDialog,

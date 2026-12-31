@@ -482,11 +482,15 @@ class _KazumiRuleManagerDialogState extends State<KazumiRuleManagerDialog> {
     final rules = widget.controller.kazumiRules;
 
     final pal = AppThemePalette.of(context);
+    final isCompact = MediaQuery.sizeOf(context).width < 680.0;
     return Dialog(
       backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.all(24),
+      insetPadding: EdgeInsets.all(isCompact ? 10 : 24),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 820, maxHeight: 680),
+        constraints: BoxConstraints(
+          maxWidth: 820,
+          maxHeight: isCompact ? MediaQuery.sizeOf(context).height * 0.86 : 680,
+        ),
         child: FrostedGlassBox(
           borderRadius: BorderRadius.circular(20),
           color: pal.surfaceElevated,

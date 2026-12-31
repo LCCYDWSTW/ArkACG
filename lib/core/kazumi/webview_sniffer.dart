@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
+import 'package:webview_flutter/webview_flutter.dart' as wf;
+import 'package:webview_flutter_android/webview_flutter_android.dart' as wf_android;
 import 'package:webview_windows/webview_windows.dart';
 
 import 'kazumi_engine.dart';
@@ -290,12 +292,14 @@ class SnifferSessionController {
   }
 }
 
-/// 全局离屏 WebView2 宿主注册器：
-/// webview_windows 仅在 `Webview(controller)` 挂载渲染树后才会调用 `put_Bounds` 分配真实视口尺寸，
-/// 这里将活跃嗅探控制器挂载到屏幕外 1280x720 不可见层，防止网页播放器因 0x0 视口拒绝初始化。
+/// 全局离屏 WebView 宿主注册器（Windows WebView2 + Android WebView 双平台统一）：
+/// 仅在挂载渲染树后才会分配真实 1280x720 视口尺寸，防止网页播放器因 0x0 视口拒绝初始化。
 class HiddenWebViewHostRegistry {
   static final ValueNotifier<WebviewController?> activeController =
       ValueNotifier<WebviewController?>(null);
+
+  static final ValueNotifier<wf.WebViewController?> activeAndroidController =
+      ValueNotifier<wf.WebViewController?>(null);
 
   static void attach(WebviewController controller) {
     activeController.value = controller;
@@ -306,9 +310,19 @@ class HiddenWebViewHostRegistry {
       activeController.value = null;
     }
   }
+
+  static void attachAndroid(wf.WebViewController controller) {
+    activeAndroidController.value = controller;
+  }
+
+  static void detachAndroid(wf.WebViewController controller) {
+    if (identical(activeAndroidController.value, controller)) {
+      activeAndroidController.value = null;
+    }
+  }
 }
 
-/// 在 `MaterialApp.builder` 中包裹一次即可为全应用提供 1280x720 离屏 WebView2 渲染宿主
+/// 在 `MaterialApp.builder` 中包裹一次即可为全应用提供 1280x720 离屏 WebView 渲染宿主
 class HiddenWebViewOverlayHost extends StatelessWidget {
   const HiddenWebViewOverlayHost({super.key, required this.child});
 
@@ -320,36 +334,61 @@ class HiddenWebViewOverlayHost extends StatelessWidget {
       clipBehavior: Clip.none,
       children: [
         child,
-        ValueListenableBuilder<WebviewController?>(
-          valueListenable: HiddenWebViewHostRegistry.activeController,
-          builder: (_, ctrl, _) {
-            if (ctrl == null || !ctrl.value.isInitialized) {
-              return const SizedBox.shrink();
-            }
-            return Positioned(
-              left: -3200,
-              top: -3200,
-              width: 1280,
-              height: 720,
-              child: IgnorePointer(
-                child: ExcludeSemantics(
-                  child: Opacity(
-                    opacity: 0.01,
-                    child: KeyedSubtree(
-                      key: ValueKey(ctrl.hashCode),
-                      child: Webview(
-                        ctrl,
-                        width: 1280,
-                        height: 720,
-                        scaleFactor: 1.0,
+        if (Platform.isWindows)
+          ValueListenableBuilder<WebviewController?>(
+            valueListenable: HiddenWebViewHostRegistry.activeController,
+            builder: (_, ctrl, _) {
+              if (ctrl == null || !ctrl.value.isInitialized) {
+                return const SizedBox.shrink();
+              }
+              return Positioned(
+                left: -3200,
+                top: -3200,
+                width: 1280,
+                height: 720,
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: Opacity(
+                      opacity: 0.01,
+                      child: KeyedSubtree(
+                        key: ValueKey(ctrl.hashCode),
+                        child: Webview(
+                          ctrl,
+                          width: 1280,
+                          height: 720,
+                          scaleFactor: 1.0,
+                        ),
                       ),
                     ),
                   ),
                 ),
-              ),
-            );
-          },
-        ),
+              );
+            },
+          ),
+        if (Platform.isAndroid || Platform.isIOS)
+          ValueListenableBuilder<wf.WebViewController?>(
+            valueListenable: HiddenWebViewHostRegistry.activeAndroidController,
+            builder: (_, ctrl, _) {
+              if (ctrl == null) return const SizedBox.shrink();
+              return Positioned(
+                left: -3200,
+                top: -3200,
+                width: 1280,
+                height: 720,
+                child: IgnorePointer(
+                  child: ExcludeSemantics(
+                    child: Opacity(
+                      opacity: 0.01,
+                      child: KeyedSubtree(
+                        key: ValueKey(ctrl.hashCode),
+                        child: wf.WebViewWidget(controller: ctrl),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
       ],
     );
   }
@@ -410,12 +449,15 @@ class HiddenWebViewSniffer {
     } catch (_) {}
   }
 
-  /// 使用隐藏离屏 1280x720 WebView2 加载页面并返回 JS 渲染后的完整 HTML（Cloudflare / SPA 搜索兜底）
+  /// 使用隐藏离屏 1280x720 WebView 加载页面并返回 JS 渲染后的完整 HTML（Cloudflare / SPA 搜索兜底）
   static Future<String> fetchRenderedHtml({
     required String url,
     required KazumiRule rule,
     Duration timeout = const Duration(seconds: 18),
   }) async {
+    if (Platform.isAndroid || Platform.isIOS) {
+      return _fetchRenderedHtmlMobile(url: url, rule: rule, timeout: timeout);
+    }
     if (!Platform.isWindows) return '';
     return _runSerialized(() async {
       await _ensureEnvironment();
@@ -500,8 +542,17 @@ class HiddenWebViewSniffer {
       );
     }
 
+    if (Platform.isAndroid || Platform.isIOS) {
+      return _sniffMobile(
+        playPageUrl: playPageUrl,
+        rule: rule,
+        timeout: timeout,
+        onStatus: onStatus,
+      );
+    }
+
     if (!Platform.isWindows) {
-      throw UnsupportedError('后台 WebView2 嗅探当前仅在 Windows 桌面端启用');
+      throw UnsupportedError('后台 WebView 嗅探当前支持 Windows 与 Android/iOS 端');
     }
 
     return _runSerialized(() async {
@@ -667,9 +718,303 @@ class HiddenWebViewSniffer {
     });
   }
 
-  /// 全层 iframe 穿透注入脚本：
+  static Future<void> _attachAndroidAndWaitViewport(
+    wf.WebViewController webview,
+  ) async {
+    HiddenWebViewHostRegistry.attachAndroid(webview);
+    final frameDone = Completer<void>();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!frameDone.isCompleted) frameDone.complete();
+      });
+    });
+    await frameDone.future.timeout(
+      const Duration(milliseconds: 500),
+      onTimeout: () {},
+    );
+  }
+
+  static Future<void> _safeDisposeAndroid(wf.WebViewController webview) async {
+    try {
+      await webview.loadRequest(Uri.parse('about:blank'));
+    } catch (_) {}
+    HiddenWebViewHostRegistry.detachAndroid(webview);
+  }
+
+  static Future<String> _fetchRenderedHtmlMobile({
+    required String url,
+    required KazumiRule rule,
+    required Duration timeout,
+  }) async {
+    return _runSerialized(() async {
+      final ua = rule.userAgent.isNotEmpty
+          ? rule.userAgent
+          : KazumiRuleEngine.defaultUserAgent;
+      final navDone = Completer<void>();
+      final webview = wf.WebViewController()
+        ..setJavaScriptMode(wf.JavaScriptMode.unrestricted)
+        ..setUserAgent(ua)
+        ..setNavigationDelegate(
+          wf.NavigationDelegate(
+            onPageFinished: (_) {
+              if (!navDone.isCompleted) navDone.complete();
+            },
+            onWebResourceError: (_) {
+              if (!navDone.isCompleted) navDone.complete();
+            },
+          ),
+        );
+      if (webview.platform is wf_android.AndroidWebViewController) {
+        final androidCtrl =
+            webview.platform as wf_android.AndroidWebViewController;
+        await androidCtrl.setMediaPlaybackRequiresUserGesture(false);
+      }
+
+      try {
+        await _attachAndroidAndWaitViewport(webview);
+        await webview.loadRequest(Uri.parse(url));
+        await navDone.future.timeout(timeout, onTimeout: () {});
+
+        String bestHtml = '';
+        for (int attempt = 0; attempt < 5; attempt++) {
+          await Future<void>.delayed(
+            Duration(milliseconds: attempt == 0 ? 700 : 900),
+          );
+          try {
+            final res = await webview.runJavaScriptReturningResult(
+              'document.documentElement ? document.documentElement.outerHTML : ""',
+            );
+            String html = res is String ? res : res.toString();
+            if (html.startsWith('"') && html.endsWith('"')) {
+              try {
+                final decoded = jsonDecode(html);
+                if (decoded is String) html = decoded;
+              } catch (_) {}
+            }
+            if (html.length > bestHtml.length) bestHtml = html;
+            if (html.isNotEmpty &&
+                !KazumiRuleEngine.looksLikeJsChallenge(html)) {
+              return html;
+            }
+          } catch (_) {}
+        }
+        return bestHtml;
+      } catch (_) {
+        return '';
+      } finally {
+        await _safeDisposeAndroid(webview);
+      }
+    });
+  }
+
+  static Future<SniffedStreamResult> _sniffMobile({
+    required String playPageUrl,
+    required KazumiRule rule,
+    required Duration timeout,
+    void Function(String status)? onStatus,
+  }) async {
+    return _runSerialized(() async {
+      final sw = Stopwatch()..start();
+      onStatus?.call('正在启动手机后台 WebView 嗅探纯净视频流...');
+      final ua = rule.userAgent.isNotEmpty
+          ? rule.userAgent
+          : KazumiRuleEngine.defaultUserAgent;
+
+      String currentUrl = playPageUrl;
+      String lastWebError = '';
+      int seenCandidates = 0;
+      final detectedIframes = <String>{};
+      Timer? reinjectTimer;
+
+      String buildDiagnostics() {
+        final parts = <String>[];
+        if (currentUrl.isNotEmpty) {
+          final short = currentUrl.length > 64
+              ? '${currentUrl.substring(0, 64)}...'
+              : currentUrl;
+          parts.add('停留: $short');
+        }
+        parts.add('iframe: ${detectedIframes.length}个');
+        parts.add('候选: $seenCandidates');
+        if (lastWebError.isNotEmpty) parts.add('错误: $lastWebError');
+        return parts.join(' | ');
+      }
+
+      late final wf.WebViewController webview;
+      final session = SnifferSessionController(
+        timeout: timeout,
+        diagnosticsProvider: buildDiagnostics,
+        onDisposeBackend: () async {
+          reinjectTimer?.cancel();
+          await _safeDisposeAndroid(webview);
+        },
+      );
+
+      void handleRawMessage(String raw) {
+        if (session.state != SniffSessionState.running) return;
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is! Map) return;
+          final data = Map<String, dynamic>.from(decoded);
+          final msgType = data['type'] as String? ?? '';
+
+          if (msgType == 'iframe_detected') {
+            final iframeUrl = (data['url'] as String? ?? '').trim();
+            if (iframeUrl.isNotEmpty &&
+                iframeUrl.startsWith('http') &&
+                detectedIframes.add(iframeUrl)) {
+              final embedded =
+                  VideoStreamFilter.tryExtractEmbeddedStreamUrl(iframeUrl);
+              if (embedded != null) {
+                sw.stop();
+                final headers = VideoStreamFilter.buildPlaybackHeaders(
+                  fallbackReferer: iframeUrl,
+                  fallbackUserAgent: ua,
+                  sniffedReferer: iframeUrl,
+                  sniffedUserAgent: data['userAgent'] as String?,
+                  sniffedOrigin: data['origin'] as String?,
+                  sniffedCookie: data['cookie'] as String?,
+                );
+                onStatus?.call(
+                  '从 iframe 捕获直链 (${sw.elapsedMilliseconds}ms)，正在移交 MPV...',
+                );
+                session.completeWithResult(
+                  SniffedStreamResult(
+                    streamUrl: embedded,
+                    headers: headers,
+                    sourcePageUrl: playPageUrl,
+                    elapsedMs: sw.elapsedMilliseconds,
+                  ),
+                );
+              }
+            }
+            return;
+          }
+
+          if (msgType != 'video_candidate') return;
+          seenCandidates++;
+
+          final candidateUrl = (data['url'] as String? ?? '').trim();
+          final mime = data['mime'] as String?;
+          if (!VideoStreamFilter.isCleanVideoStreamUrl(
+            candidateUrl,
+            mimeType: mime,
+          )) {
+            return;
+          }
+
+          final headers = VideoStreamFilter.buildPlaybackHeaders(
+            fallbackReferer:
+                rule.referer.isNotEmpty ? rule.referer : playPageUrl,
+            fallbackUserAgent: ua,
+            sniffedReferer: data['referer'] as String?,
+            sniffedUserAgent: data['userAgent'] as String?,
+            sniffedOrigin: data['origin'] as String?,
+            sniffedCookie: data['cookie'] as String?,
+          );
+
+          sw.stop();
+          onStatus?.call(
+            '嗅探成功 (${sw.elapsedMilliseconds}ms)，正在移交 MPV 播放...',
+          );
+          session.completeWithResult(
+            SniffedStreamResult(
+              streamUrl: candidateUrl,
+              headers: headers,
+              sourcePageUrl: playPageUrl,
+              elapsedMs: sw.elapsedMilliseconds,
+            ),
+          );
+        } catch (_) {}
+      }
+
+      webview = wf.WebViewController()
+        ..setJavaScriptMode(wf.JavaScriptMode.unrestricted)
+        ..setUserAgent(ua)
+        ..addJavaScriptChannel(
+          'ArkSnifferChannel',
+          onMessageReceived: (msg) => handleRawMessage(msg.message),
+        )
+        ..setNavigationDelegate(
+          wf.NavigationDelegate(
+            onNavigationRequest: (req) {
+              final url = req.url.trim();
+              if (session.state == SniffSessionState.running &&
+                  VideoStreamFilter.isCleanVideoStreamUrl(url)) {
+                sw.stop();
+                final headers = VideoStreamFilter.buildPlaybackHeaders(
+                  fallbackReferer:
+                      rule.referer.isNotEmpty ? rule.referer : playPageUrl,
+                  fallbackUserAgent: ua,
+                );
+                session.completeWithResult(
+                  SniffedStreamResult(
+                    streamUrl: url,
+                    headers: headers,
+                    sourcePageUrl: playPageUrl,
+                    elapsedMs: sw.elapsedMilliseconds,
+                  ),
+                );
+                return wf.NavigationDecision.prevent;
+              }
+              return wf.NavigationDecision.navigate;
+            },
+            onPageStarted: (u) {
+              if (u.isNotEmpty) currentUrl = u;
+              unawaited(
+                webview.runJavaScript(_snifferInjectionJs).catchError((_) {}),
+              );
+            },
+            onPageFinished: (u) {
+              if (u.isNotEmpty) currentUrl = u;
+              unawaited(
+                webview.runJavaScript(_snifferInjectionJs).catchError((_) {}),
+              );
+            },
+            onWebResourceError: (err) {
+              if (err.isForMainFrame ?? false) {
+                lastWebError = '${err.errorCode}:${err.description}';
+              }
+            },
+          ),
+        );
+
+      if (webview.platform is wf_android.AndroidWebViewController) {
+        final androidCtrl =
+            webview.platform as wf_android.AndroidWebViewController;
+        await androidCtrl.setMediaPlaybackRequiresUserGesture(false);
+      }
+
+      try {
+        await _attachAndroidAndWaitViewport(webview);
+        session.start();
+        onStatus?.call(
+          '正在手机后台解析播放页视频流（最长 ${timeout.inSeconds}s）...',
+        );
+
+        final reqHeaders = <String, String>{};
+        final ref = rule.referer.isNotEmpty ? rule.referer : rule.baseURL;
+        if (ref.isNotEmpty) reqHeaders['Referer'] = ref;
+        await webview.loadRequest(Uri.parse(playPageUrl), headers: reqHeaders);
+
+        reinjectTimer = Timer.periodic(const Duration(milliseconds: 900), (_) {
+          if (session.state != SniffSessionState.running) return;
+          unawaited(
+            webview.runJavaScript(_snifferInjectionJs).catchError((_) {}),
+          );
+        });
+
+        return await session.future;
+      } catch (e) {
+        await session.disposeNow();
+        rethrow;
+      }
+    });
+  }
+
+  /// 全层 iframe 穿透注入脚本（兼容 Windows WebView2 `chrome.webview` 与 Android `ArkSnifferChannel`）：
   /// 1. 屏蔽弹窗，自动静音视频并在 2.5s 后触发暂停视频 .play() 促使其发起流请求
-  /// 2. 子 iframe 捕获后通过 window.top.postMessage 中继给顶层窗口，再统一转发给 chrome.webview.postMessage
+  /// 2. 子 iframe 捕获后通过 window.top.postMessage 中继给顶层窗口，再统一转发给原生宿主通道
   /// 3. Hook fetch / XHR / HTMLMediaElement.src / HTMLSourceElement.src / setAttribute / MediaSource / PerformanceObserver
   /// 4. 扫描所有 <iframe> src 上报用于诊断与直链参数解包
   static const String _snifferInjectionJs = r'''
@@ -683,20 +1028,29 @@ class HiddenWebViewSniffer {
   // 1. 屏蔽所有广告弹窗
   try { window.open = function() { return null; }; } catch (_) {}
 
-  function sendToHost(payload) {
+  function postNative(payload) {
     try {
-      if (isTop && window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify(payload));
+      var str = JSON.stringify(payload);
+      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
+        window.chrome.webview.postMessage(str);
         return true;
       }
+      if (window.ArkSnifferChannel && window.ArkSnifferChannel.postMessage) {
+        window.ArkSnifferChannel.postMessage(str);
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+
+  function sendToHost(payload) {
+    try {
+      if (isTop && postNative(payload)) return true;
       if (!isTop && window.top && window.top.postMessage) {
         window.top.postMessage({ __rhodesSniff: true, payload: payload }, '*');
         return true;
       }
-      if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-        window.chrome.webview.postMessage(JSON.stringify(payload));
-        return true;
-      }
+      if (postNative(payload)) return true;
     } catch (_) {}
     return false;
   }
@@ -708,9 +1062,7 @@ class HiddenWebViewSniffer {
         try {
           var d = ev && ev.data;
           if (d && d.__rhodesSniff && d.payload) {
-            if (window.chrome && window.chrome.webview && window.chrome.webview.postMessage) {
-              window.chrome.webview.postMessage(JSON.stringify(d.payload));
-            }
+            postNative(d.payload);
           }
         } catch (_) {}
       }, false);

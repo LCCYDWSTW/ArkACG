@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:sqflite/sqflite.dart' as sqflite_native;
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 import '../../domain/models/anime_models.dart';
@@ -31,9 +32,13 @@ class AppDatabase {
     String? customPath,
     List<Directory>? legacySupportDirs,
   }) async {
+    final DatabaseFactory activeFactory;
     if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       sqfliteFfiInit();
       databaseFactory = databaseFactoryFfi;
+      activeFactory = databaseFactoryFfi;
+    } else {
+      activeFactory = sqflite_native.databaseFactory;
     }
 
     Directory? supportDir;
@@ -50,7 +55,7 @@ class AppDatabase {
       dbPath = p.join(dataDir.path, 'anime_client_v1.db');
     }
 
-    final db = await databaseFactory.openDatabase(
+    final db = await activeFactory.openDatabase(
       dbPath,
       options: OpenDatabaseOptions(
         version: 5,

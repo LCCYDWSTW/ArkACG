@@ -92,8 +92,8 @@ class MpvPlayerService {
   bool _hwdecFallbackTriggered = false;
   StreamSubscription<String>? _hwdecErrorWatchSub;
 
-  MpvRuntimeTelemetry _telemetry = const MpvRuntimeTelemetry(
-    activeRendererGpu: 'RTX 4060',
+  MpvRuntimeTelemetry _telemetry = MpvRuntimeTelemetry(
+    activeRendererGpu: Platform.isAndroid ? 'Android 硬解' : 'RTX 4060',
     hwdecCurrent: '待命',
     videoSpecSummary: '待命 · 支持 HEVC / AV1 / Hi10P / ASS',
     subDelaySeconds: 0.0,
@@ -120,10 +120,16 @@ class MpvPlayerService {
         await platform.setProperty('embeddedfonts', 'yes');
         await platform.setProperty('sub-auto', 'fuzzy');
 
-        // 严格限制内存/临时缓冲，不囤大硬盘
+        // 严格限制内存/临时缓冲，不囤大硬盘（手机端采用更轻量的 64MiB 缓冲池）
         await platform.setProperty('cache', 'yes');
-        await platform.setProperty('demuxer-max-bytes', '128MiB');
-        await platform.setProperty('demuxer-max-back-bytes', '32MiB');
+        await platform.setProperty(
+          'demuxer-max-bytes',
+          Platform.isAndroid ? '64MiB' : '128MiB',
+        );
+        await platform.setProperty(
+          'demuxer-max-back-bytes',
+          Platform.isAndroid ? '16MiB' : '32MiB',
+        );
 
         if (Platform.isWindows) {
           await platform.setProperty('gpu-api', 'd3d11');
@@ -139,6 +145,9 @@ class MpvPlayerService {
               ? 'd3d11va,d3d11va-copy,auto-safe'
               : _hwdecMode;
           await platform.setProperty('hwdec', hwdecChain);
+          await platform.setProperty('hwdec-codecs', 'all');
+        } else if (Platform.isAndroid) {
+          await platform.setProperty('hwdec', 'mediacodec-copy,mediacodec,auto-safe');
           await platform.setProperty('hwdec-codecs', 'all');
         } else {
           await platform.setProperty('hwdec', 'auto-safe');

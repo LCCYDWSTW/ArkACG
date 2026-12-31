@@ -545,8 +545,12 @@ class _RankingSectionState extends State<RankingSection> {
     final displayRest = restAll.take(maxRest).toList();
     final endRank = 5 + displayRest.length;
 
-    final viewportHeight = MediaQuery.sizeOf(context).height;
-    final galleryHeight = (viewportHeight * 0.52).clamp(400.0, 480.0);
+    final viewportSize = MediaQuery.sizeOf(context);
+    final viewportHeight = viewportSize.height;
+    final isCompact = viewportSize.width < 760.0;
+    final galleryHeight = isCompact
+        ? (viewportHeight * 0.34).clamp(248.0, 306.0)
+        : (viewportHeight * 0.52).clamp(400.0, 480.0);
     final isAniList = widget.rankingSource == 'anilist';
     final galleryCategoryKey = _selectedCat == 'past'
         ? 'past_${_activePastQuarter.key}'
@@ -555,7 +559,12 @@ class _RankingSectionState extends State<RankingSection> {
         '${widget.rankingSource}_${widget.anilistAllSubMode}_${widget.bangumiEraFilter}_${widget.sortMode}';
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 36, 28, 0),
+      padding: EdgeInsets.fromLTRB(
+        isCompact ? 14 : 28,
+        isCompact ? 22 : 36,
+        isCompact ? 14 : 28,
+        0,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -685,7 +694,7 @@ class _RankingSectionState extends State<RankingSection> {
             borderRadius: BorderRadius.circular(18),
             color: p.glassCard,
             borderColor: p.glassBorder,
-            padding: const EdgeInsets.all(22),
+            padding: EdgeInsets.all(isCompact ? 14 : 22),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -1128,9 +1137,10 @@ class _RankingCarouselGalleryState extends State<_RankingCarouselGallery>
                             ? (isFlat
                                 ? (stageWidth * 0.56).clamp(520.0, 760.0)
                                 : (stageWidth * 0.52).clamp(540.0, 740.0))
-                            : math.max(280.0, stageWidth - 24.0);
-                        final cardHeight =
-                            (stageHeight - 24.0).clamp(360.0, 440.0);
+                            : math.max(264.0, stageWidth - 28.0);
+                        final cardHeight = stageWidth >= 580
+                            ? (stageHeight - 24.0).clamp(360.0, 440.0)
+                            : (stageHeight - 16.0).clamp(224.0, 320.0);
                         final stepX = isFlat
                             ? (cardWidth * 0.96 + 24.0)
                             : (cardWidth * 0.56);
@@ -1629,13 +1639,18 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
 
                 // 2. Foreground: Left Complete 2:3 Portrait Poster + Right Info Column
                 Padding(
-                  padding: const EdgeInsets.all(20),
+                  padding: EdgeInsets.all(
+                    MediaQuery.sizeOf(context).width < 600 ? 12 : 20,
+                  ),
                   child: LayoutBuilder(
                     builder: (context, inner) {
+                      final isTiny = inner.maxWidth < 400;
                       final maxPosterH = inner.maxHeight;
                       final idealPosterW = maxPosterH * (2 / 3);
-                      final posterW =
-                          math.min(idealPosterW, inner.maxWidth * 0.42);
+                      final posterW = math.min(
+                        idealPosterW,
+                        inner.maxWidth * (isTiny ? 0.36 : 0.42),
+                      );
                       final posterH = math.min(maxPosterH, posterW * 1.5);
                       final compactText = inner.maxWidth < 520;
 
@@ -1651,7 +1666,8 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                               width: posterW,
                               height: posterH,
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(14),
+                                borderRadius:
+                                    BorderRadius.circular(isTiny ? 10 : 14),
                                 border: Border.all(
                                   color: Colors.white.withValues(alpha: 0.24),
                                 ),
@@ -1664,7 +1680,8 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                 ],
                               ),
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(13.2),
+                                borderRadius:
+                                    BorderRadius.circular(isTiny ? 9.2 : 13.2),
                                 child: RhodesCachedImage(
                                   url: posterUrl,
                                   cacheManager: widget.cacheManager,
@@ -1677,7 +1694,7 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                               ),
                             ),
                           ),
-                          SizedBox(width: compactText ? 16 : 24),
+                          SizedBox(width: isTiny ? 12 : (compactText ? 16 : 24)),
 
                           // Right Vertically Centered Info Column
                           Expanded(
@@ -1687,14 +1704,14 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                               children: [
                                 // Minimal Badges Row: TOP 01 + Score + Episodes + Tags
                                 Wrap(
-                                  spacing: 8,
-                                  runSpacing: 6,
+                                  spacing: isTiny ? 5 : 8,
+                                  runSpacing: isTiny ? 4 : 6,
                                   crossAxisAlignment: WrapCrossAlignment.center,
                                   children: [
                                     Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 4,
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: isTiny ? 7 : 10,
+                                        vertical: isTiny ? 2.5 : 4,
                                       ),
                                       decoration: BoxDecoration(
                                         color: p.accent,
@@ -1704,17 +1721,17 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                       child: Text(
                                         'TOP $rankStr',
                                         style: RhodesPalette.mono(
-                                          fontSize: 11.5,
+                                          fontSize: isTiny ? 10 : 11.5,
                                           fontWeight: FontWeight.w800,
-                                          letterSpacing: 0.8,
+                                          letterSpacing: 0.6,
                                           color: p.onAccent,
                                         ),
                                       ),
                                     ),
                                     Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 4,
+                                      padding: EdgeInsets.symmetric(
+                                        horizontal: isTiny ? 7 : 9,
+                                        vertical: isTiny ? 2.5 : 4,
                                       ),
                                       decoration: BoxDecoration(
                                         color: Colors.white
@@ -1729,58 +1746,60 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                       child: Text(
                                         '★ ${work.score}',
                                         style: RhodesPalette.mono(
-                                          fontSize: 11.5,
+                                          fontSize: isTiny ? 10 : 11.5,
                                           fontWeight: FontWeight.w700,
                                           color: const Color(0xFFFCD34D),
                                         ),
                                       ),
                                     ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 9,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: Colors.white
-                                            .withValues(alpha: 0.11),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                      ),
-                                      child: Text(
-                                        '全${work.totalEpisodes}集',
-                                        style: TextStyle(
-                                          fontSize: 11.5,
-                                          fontWeight: FontWeight.w600,
-                                          color: Colors.white
-                                              .withValues(alpha: 0.90),
-                                        ),
-                                      ),
-                                    ),
-                                    ...tags.map(
-                                      (tag) => Container(
+                                    if (!isTiny) ...[
+                                      Container(
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 9,
                                           vertical: 4,
                                         ),
                                         decoration: BoxDecoration(
                                           color: Colors.white
-                                              .withValues(alpha: 0.10),
+                                              .withValues(alpha: 0.11),
                                           borderRadius:
                                               BorderRadius.circular(999),
                                         ),
                                         child: Text(
-                                          tag,
+                                          '全${work.totalEpisodes}集',
                                           style: TextStyle(
-                                            fontSize: 11,
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w600,
                                             color: Colors.white
-                                                .withValues(alpha: 0.84),
+                                                .withValues(alpha: 0.90),
                                           ),
                                         ),
                                       ),
-                                    ),
+                                      ...tags.map(
+                                        (tag) => Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 9,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: Colors.white
+                                                .withValues(alpha: 0.10),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                          ),
+                                          child: Text(
+                                            tag,
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: Colors.white
+                                                  .withValues(alpha: 0.84),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ],
                                   ],
                                 ),
-                                const SizedBox(height: 14),
+                                SizedBox(height: isTiny ? 8 : 14),
 
                                 // Large Bold White Title (max 2 lines)
                                 Text(
@@ -1788,16 +1807,17 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                   maxLines: 2,
                                   overflow: TextOverflow.ellipsis,
                                   style: TextStyle(
-                                    fontSize: compactText ? 21 : 26,
+                                    fontSize:
+                                        isTiny ? 16 : (compactText ? 21 : 26),
                                     fontWeight: FontWeight.w800,
-                                    height: 1.24,
+                                    height: 1.22,
                                     color: Colors.white,
                                     letterSpacing: -0.2,
                                   ),
                                 ),
-                                const SizedBox(height: 12),
+                                SizedBox(height: isTiny ? 6 : 12),
 
-                                // 3–4 Lines Crisp Synopsis（严格通过中文净化守卫，绝不裸露整段英文或纯日文简介）
+                                // 2–4 Lines Crisp Synopsis
                                 Builder(
                                   builder: (_) {
                                     final cleanCn = sanitizeChineseSummary(
@@ -1807,11 +1827,14 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                       cleanCn.isNotEmpty
                                           ? cleanCn
                                           : '暂未收录中文简介，点击查看完整档案',
-                                      maxLines: compactText ? 3 : 4,
+                                      maxLines:
+                                          isTiny ? 2 : (compactText ? 3 : 4),
                                       overflow: TextOverflow.ellipsis,
                                       style: TextStyle(
-                                        fontSize: compactText ? 12.5 : 13.5,
-                                        height: 1.6,
+                                        fontSize: isTiny
+                                            ? 11.5
+                                            : (compactText ? 12.5 : 13.5),
+                                        height: 1.48,
                                         color: Colors.white.withValues(
                                           alpha: cleanCn.isNotEmpty ? 0.84 : 0.66,
                                         ),
@@ -1819,9 +1842,9 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                     );
                                   },
                                 ),
-                                const SizedBox(height: 20),
+                                SizedBox(height: isTiny ? 10 : 20),
 
-                                // Clean Primary Cyan CTA Button
+                                // Clean Primary CTA Button
                                 ElevatedButton.icon(
                                   style: ElevatedButton.styleFrom(
                                     backgroundColor: p.accent,
@@ -1829,20 +1852,23 @@ class _CarouselRankCardState extends State<_CarouselRankCard> {
                                     elevation: 0,
                                     shadowColor: Colors.transparent,
                                     shape: const StadiumBorder(),
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 22,
-                                      vertical: 13,
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: isTiny ? 14 : 22,
+                                      vertical: isTiny ? 8 : 13,
                                     ),
+                                    minimumSize: Size.zero,
+                                    tapTargetSize:
+                                        MaterialTapTargetSize.shrinkWrap,
                                   ),
                                   onPressed: widget.onPlay,
-                                  icon: const Icon(
+                                  icon: Icon(
                                     Icons.play_arrow_rounded,
-                                    size: 19,
+                                    size: isTiny ? 16 : 19,
                                   ),
-                                  label: const Text(
+                                  label: Text(
                                     '立即观看',
                                     style: TextStyle(
-                                      fontSize: 13.5,
+                                      fontSize: isTiny ? 12 : 13.5,
                                       fontWeight: FontWeight.w700,
                                     ),
                                   ),

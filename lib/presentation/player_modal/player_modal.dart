@@ -17,6 +17,7 @@ import '../../app/rhodes_theme.dart';
 import '../../core/kazumi/kazumi_rule.dart';
 import '../../core/network/cached_image_provider.dart';
 import '../../core/network/proxy_http_client.dart';
+import '../../core/platform/platform_bridge.dart';
 import '../../core/services/magnet_source_resolver.dart';
 import '../../core/services/player_backdrop_picker.dart';
 import '../../core/storage/user_data_store.dart';
@@ -1061,19 +1062,12 @@ class PlayerPageState extends State<PlayerPage> {
       widget.onShowToast('未找到可用磁力链接');
       return;
     }
-    try {
-      if (Platform.isWindows) {
-        // 通过 Windows Shell 协议关联唤起 qBittorrent / 迅雷等默认磁力下载器
-        await Process.run('rundll32', ['url.dll,FileProtocolHandler', magnet]);
-      } else if (Platform.isMacOS) {
-        await Process.run('open', [magnet]);
-      } else {
-        await Process.run('xdg-open', [magnet]);
-      }
+    final ok = await PlatformBridge.openExternalUrl(magnet);
+    if (ok) {
       widget.onShowToast('已唤起系统默认下载器，下载完成后可在「本地」标签观看');
-    } catch (e) {
+    } else {
       await Clipboard.setData(ClipboardData(text: magnet));
-      widget.onShowToast('唤起下载器失败，已自动复制磁力链接：$e');
+      widget.onShowToast('未检测到磁力下载器，已自动复制磁力链接');
     }
   }
 
@@ -2090,6 +2084,7 @@ class PlayerPageState extends State<PlayerPage> {
     if (_cinemaMode) {
       await _toggleCinemaMode(false);
     }
+    await PlatformBridge.restoreMobilePortraitDefaults();
     await widget.controller.mpvService.stopRealMedia();
     await _unloadActiveBtTask();
     widget.onOpenDetail?.call();
@@ -2107,7 +2102,13 @@ class PlayerPageState extends State<PlayerPage> {
     }
     // 进出全屏瞬间强制复位控制条悬停态并立刻启动 1.8 秒自动隐藏倒计时
     _hudCtrl.onFullscreenChanged(next);
-    if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
+    if (PlatformBridge.isMobile) {
+      if (next) {
+        await PlatformBridge.enterMobileFullscreen();
+      } else {
+        await PlatformBridge.exitMobileFullscreen();
+      }
+    } else if (Platform.isWindows || Platform.isLinux || Platform.isMacOS) {
       try {
         final win = WindowManager.instance.getCurrent();
         if (win != null) {
@@ -2122,6 +2123,7 @@ class PlayerPageState extends State<PlayerPage> {
     if (_cinemaMode) {
       await _toggleCinemaMode(false);
     }
+    await PlatformBridge.restoreMobilePortraitDefaults();
     await widget.controller.mpvService.stopRealMedia();
     await _unloadActiveBtTask(clearLockedGroup: true);
     widget.onBack();
@@ -2191,6 +2193,9 @@ class PlayerPageState extends State<PlayerPage> {
 
   @override
   void dispose() {
+    if (PlatformBridge.isMobile) {
+      unawaited(PlatformBridge.restoreMobilePortraitDefaults());
+    }
     final hash = _activeTorrHash;
     _activeTorrHash = null;
     if (hash != null && hash.isNotEmpty) {
@@ -2326,58 +2331,106 @@ class PlayerPageState extends State<PlayerPage> {
       );
     }
 
-    // 2. V4.3.3 主题自适应一屏剧场主布局（精简 52px 顶栏 + 独立标题横栏 + 左16:9视频/右等高片源栏 + 底部选集）
-    return Material(
-      color: p.canvasBg,
-      child: Column(
-        children: [
-          _buildTopBar(),
-          Expanded(
-            child: LayoutBuilder(
-              builder: (context, constraints) {
-                final viewportW = constraints.maxWidth;
-                final viewportH = constraints.maxHeight;
-                const hMargin = 18.0;
+    // 2. V4.3.3 主题自适应一屏剧场主布局（精简顶栏 + 独立标题横栏 + 桌面双栏 / 手机竖屏全宽 16:9）
+    // 手机端通过 AnnotatedRegion 同步系统状态栏亮暗图标，观影深色下状态栏时间/信号自动切换清晰白色
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: p.isDark ? Brightness.light : Brightness.dark,
+        statusBarBrightness: p.isDark ? Brightness.dark : Brightness.light,
+        systemNavigationBarColor: Colors.transparent,
+        systemNavigationBarIconBrightness:
+            p.isDark ? Brightness.light : Brightness.dark,
+      ),
+      child: Material(
+        color: p.canvasBg,
+        child: Column(
+          children: [
+            _buildTopBar(),
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final viewportW = constraints.maxWidth;
+                  final viewportH = constraints.maxHeight;
+                  final isPhonePortrait = viewportW < 760.0;
+                final hMargin = isPhonePortrait ? 12.0 : 18.0;
                 const midGap = 14.0;
                 const titleBannerH = 50.0;
                 const titleGap = 10.0;
-                const bottomGap = 14.0;
+                const bottomGap = 12.0;
 
-                final fullStageW = math.max(320.0, viewportW - hMargin * 2);
+                final fullStageW = math.max(280.0, viewportW - hMargin * 2);
                 final isTheaterRow = fullStageW >= 880.0;
 
                 if (!isTheaterRow) {
-                  final videoH = fullStageW * 9.0 / 16.0;
+                  final videoW = isPhonePortrait ? viewportW : fullStageW;
+                  final videoH = videoW * 9.0 / 16.0;
+                  final safeBottom = MediaQuery.paddingOf(context).bottom;
                   return SingleChildScrollView(
-                    padding: const EdgeInsets.fromLTRB(
-                      hMargin,
-                      10,
-                      hMargin,
-                      20,
+                    padding: EdgeInsets.only(
+                      top: isPhonePortrait ? 0 : 10,
+                      bottom: safeBottom + 24,
                     ),
-                    child: SizedBox(
-                      width: fullStageW,
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _buildTitleBannerBar(
-                            width: fullStageW,
-                            gpuStatusBadge: gpuStatusBadge,
-                          ),
-                          const SizedBox(height: titleGap),
-                          _buildRoundedVideoCard(
-                            width: fullStageW,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (isPhonePortrait) ...[
+                          // 手机竖屏经典布局：全宽 16:9 播放器紧贴顶栏，下方依次为标题条 / 选集 / 片源切换
+                          SizedBox(
+                            width: videoW,
                             height: videoH,
+                            child: _buildVideoViewport(inCinemaMode: false),
                           ),
-                          const SizedBox(height: bottomGap),
-                          _buildRightSourcePanel(
-                            width: fullStageW,
-                            height: 360,
+                          Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              hMargin,
+                              10,
+                              hMargin,
+                              0,
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _buildTitleBannerBar(
+                                  width: fullStageW,
+                                  gpuStatusBadge: gpuStatusBadge,
+                                ),
+                                const SizedBox(height: bottomGap),
+                                _buildBottomEpisodesCard(width: fullStageW),
+                                const SizedBox(height: bottomGap),
+                                _buildRightSourcePanel(
+                                  width: fullStageW,
+                                  height: 390,
+                                ),
+                              ],
+                            ),
                           ),
-                          const SizedBox(height: bottomGap),
-                          _buildBottomEpisodesCard(width: fullStageW),
-                        ],
-                      ),
+                        ] else
+                          Padding(
+                            padding: EdgeInsets.symmetric(horizontal: hMargin),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                _buildTitleBannerBar(
+                                  width: fullStageW,
+                                  gpuStatusBadge: gpuStatusBadge,
+                                ),
+                                const SizedBox(height: titleGap),
+                                _buildRoundedVideoCard(
+                                  width: fullStageW,
+                                  height: videoH,
+                                ),
+                                const SizedBox(height: bottomGap),
+                                _buildRightSourcePanel(
+                                  width: fullStageW,
+                                  height: 360,
+                                ),
+                                const SizedBox(height: bottomGap),
+                                _buildBottomEpisodesCard(width: fullStageW),
+                              ],
+                            ),
+                          ),
+                      ],
                     ),
                   );
                 }
@@ -2414,7 +2467,7 @@ class PlayerPageState extends State<PlayerPage> {
                 final stageWidth = videoWidth + midGap + sideWidth;
 
                 return SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(
+                  padding: EdgeInsets.fromLTRB(
                     hMargin,
                     10,
                     hMargin,
@@ -2462,6 +2515,7 @@ class PlayerPageState extends State<PlayerPage> {
           ),
         ],
       ),
+      ),
     );
   }
 
@@ -2478,41 +2532,55 @@ class PlayerPageState extends State<PlayerPage> {
         barrierColor: Colors.black.withValues(alpha: 0.16),
         transitionDuration: AppMotion.pageEnter,
         pageBuilder: (dialogCtx, _, _) {
+          final isCompactDialog = MediaQuery.sizeOf(dialogCtx).width < 680.0;
           return SafeArea(
             child: Align(
-              alignment: Alignment.topRight,
+              alignment:
+                  isCompactDialog ? Alignment.topCenter : Alignment.topRight,
               child: Padding(
-                padding: const EdgeInsets.only(top: 56, right: 20),
+                padding: isCompactDialog
+                    ? const EdgeInsets.fromLTRB(12, 54, 12, 12)
+                    : const EdgeInsets.only(top: 56, right: 20),
                 child: Material(
                   color: Colors.transparent,
-                  child: ValueListenableBuilder<AppThemeConfig>(
-                    valueListenable: widget.controller.themeConfigNotifier,
-                    builder: (ctx, cfg, _) {
-                      return Theme(
-                        data: RhodesPalette.buildTheme(
-                          cfg,
-                          isPlayerPage: true,
-                        ),
-                        child: ThemePalettePanel(
-                          key: const Key('player_theme_palette_panel'),
-                          config: cfg,
-                          onChangeBaseMode: (mode) => unawaited(
-                            widget.controller.updateThemeConfig(baseMode: mode),
-                          ),
-                          onChangeAccentColor: (color) => unawaited(
-                            widget.controller.updateThemeConfig(
-                              accentColor: color,
-                              debouncePersist: true,
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(
+                      maxWidth: isCompactDialog ? 380 : 356,
+                      maxHeight: MediaQuery.sizeOf(dialogCtx).height * 0.78,
+                    ),
+                    child: SingleChildScrollView(
+                      child: ValueListenableBuilder<AppThemeConfig>(
+                        valueListenable: widget.controller.themeConfigNotifier,
+                        builder: (ctx, cfg, _) {
+                          return Theme(
+                            data: RhodesPalette.buildTheme(
+                              cfg,
+                              isPlayerPage: true,
                             ),
-                          ),
-                          onReset: () =>
-                              unawaited(widget.controller.resetThemeConfig()),
-                          onClose: () =>
-                              Navigator.of(dialogCtx, rootNavigator: true)
-                                  .maybePop(),
-                        ),
-                      );
-                    },
+                            child: ThemePalettePanel(
+                              key: const Key('player_theme_palette_panel'),
+                              config: cfg,
+                              onChangeBaseMode: (mode) => unawaited(
+                                widget.controller.updateThemeConfig(
+                                  baseMode: mode,
+                                ),
+                              ),
+                              onChangeAccentColor: (color) => unawaited(
+                                widget.controller.updateThemeConfig(
+                                  accentColor: color,
+                                  debouncePersist: true,
+                                ),
+                              ),
+                              onReset: () =>
+                                  unawaited(widget.controller.resetThemeConfig()),
+                              onClose: () =>
+                                  Navigator.of(dialogCtx, rootNavigator: true)
+                                      .maybePop(),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
               ),
@@ -2545,9 +2613,11 @@ class PlayerPageState extends State<PlayerPage> {
 
   Widget _buildTopBar() {
     final p = AppThemePalette.of(context);
+    final safeTop = MediaQuery.paddingOf(context).top;
+    final isCompact = MediaQuery.sizeOf(context).width < 760.0;
 
     return Container(
-      height: 52,
+      height: safeTop + (isCompact ? 48 : 52),
       decoration: BoxDecoration(
         color: p.glassTopBar,
         border: Border(
@@ -2555,7 +2625,11 @@ class PlayerPageState extends State<PlayerPage> {
         ),
       ),
       child: Padding(
-        padding: const EdgeInsets.only(left: 18, right: 12),
+        padding: EdgeInsets.only(
+          top: safeTop,
+          left: isCompact ? 12 : 18,
+          right: 12,
+        ),
         child: Row(
           children: [
             // ← 返回
@@ -2602,10 +2676,10 @@ class PlayerPageState extends State<PlayerPage> {
               ),
             ),
 
-            // 中间拖动区（严格仅覆盖空白区域，绝不遮挡左右任何可点击按钮）
-            Expanded(
-              child: DragToMoveArea(
-                child: const SizedBox.expand(),
+            // 中间拖动区（严格仅覆盖空白区域，绝不遮挡左右任何可点击按钮；手机端自动透传）
+            const Expanded(
+              child: AppDragToMoveArea(
+                child: SizedBox.expand(),
               ),
             ),
 
@@ -2793,16 +2867,150 @@ class PlayerPageState extends State<PlayerPage> {
         work.score.trim() != '0.0' &&
         work.score.trim() != '暂无';
 
+    final isNarrowBanner = width < 600.0;
     return SizedBox(
       key: const Key('player_title_banner'),
       width: width,
-      height: 50,
+      height: isNarrowBanner ? null : 50,
       child: _PlayerSurfaceCard(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 7),
+        padding: EdgeInsets.symmetric(
+          horizontal: isNarrowBanner ? 12 : 16,
+          vertical: isNarrowBanner ? 9 : 7,
+        ),
         backgroundColor: p.surface,
         borderColor: p.borderSubtle,
         radius: 14,
-        child: Row(
+        child: isNarrowBanner
+            ? Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          work.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w800,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 2.5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: p.accentSoft,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: p.accent.withValues(alpha: 0.42),
+                          ),
+                        ),
+                        child: Text(
+                          'EP.${_activeEp.toString().padLeft(2, '0')}',
+                          style: RhodesPalette.mono(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w800,
+                            color: p.accentText,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        onTap: () async {
+                          final next = colStatus == null
+                              ? CollectionStatus.watching
+                              : null;
+                          await widget.controller
+                              .setCollectionStatus(widget.item, next);
+                          widget.onShowToast(
+                            next != null ? '已加入「在看」收藏' : '已取消收藏',
+                          );
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color:
+                                colStatus != null ? p.accentSoft : p.surfaceSubtle,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(
+                              color: colStatus != null
+                                  ? p.accent.withValues(alpha: 0.45)
+                                  : p.borderSubtle,
+                            ),
+                          ),
+                          child: Icon(
+                            colStatus != null
+                                ? Icons.bookmark_rounded
+                                : Icons.bookmark_add_outlined,
+                            size: 15,
+                            color: colStatus != null
+                                ? p.accentText
+                                : p.textSecondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      if (validScore) ...[
+                        const Icon(
+                          Icons.star_rounded,
+                          size: 13.5,
+                          color: RhodesPalette.accentGold,
+                        ),
+                        const SizedBox(width: 2),
+                        Text(
+                          work.score.trim(),
+                          style: RhodesPalette.mono(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.isDark
+                                ? const Color(0xFFFCD34D)
+                                : const Color(0xFFB45309),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 3.5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: statusBg,
+                            borderRadius: BorderRadius.circular(999),
+                            border: Border.all(color: statusBorder),
+                          ),
+                          child: Text(
+                            statusPillText,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: RhodesPalette.mono(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w600,
+                              color: statusFg,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              )
+            : Row(
           children: [
             // 左侧：大号粗体中文主标题 + 高亮 EP.XX 胶囊 + 评分/年份元信息
             Expanded(
@@ -3063,7 +3271,7 @@ class PlayerPageState extends State<PlayerPage> {
           child: Stack(
             fit: StackFit.expand,
             children: [
-              // 1. 底层真实 MPV 视频画面（提前挂载，待第一帧解码就绪后上层随机封面平滑淡出）
+              // 1. 底层真实 MPV 视频画面（桌面单击暂停/双击全屏；手机触控单击显隐播控/双击暂停）
               if (_isRealMedia)
                 GestureDetector(
                   behavior: HitTestBehavior.opaque,
@@ -3072,10 +3280,21 @@ class PlayerPageState extends State<PlayerPage> {
                       _setSubtitlePopoverOpen(false);
                       return;
                     }
-                    widget.controller.mpvService.player.playOrPause();
-                    _bumpHudVisibility();
+                    if (PlatformBridge.isMobile) {
+                      _hudCtrl.toggleTouchVisibility();
+                    } else {
+                      widget.controller.mpvService.player.playOrPause();
+                      _bumpHudVisibility();
+                    }
                   },
-                  onDoubleTap: () => _toggleCinemaMode(!_cinemaMode),
+                  onDoubleTap: () {
+                    if (PlatformBridge.isMobile) {
+                      widget.controller.mpvService.player.playOrPause();
+                      _bumpHudVisibility();
+                    } else {
+                      _toggleCinemaMode(!_cinemaMode);
+                    }
+                  },
                   child: RepaintBoundary(
                     child: Video(
                       controller: widget.controller.mpvService.videoController,
@@ -3149,124 +3368,159 @@ class PlayerPageState extends State<PlayerPage> {
                           ),
                         ),
                       ),
-                      Center(
-                        child: showLoadingIndicator
-                            ? Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  SizedBox(
-                                    width: 36,
-                                    height: 36,
-                                    child: CircularProgressIndicator(
-                                      strokeWidth: 3.0,
-                                      color: p.accent,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 32,
-                                    ),
-                                    child: Text(
-                                      _pipelineStatus,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 13.5,
-                                        fontWeight: FontWeight.w600,
-                                        shadows: [
-                                          Shadow(
-                                            color: Color(0xAA000000),
-                                            blurRadius: 10,
+                      Builder(
+                        builder: (overlayCtx) {
+                          final compactIdle = !inCinemaMode &&
+                              MediaQuery.sizeOf(overlayCtx).width < 560.0;
+                          return Center(
+                            child: Padding(
+                              padding: EdgeInsets.only(
+                                bottom: compactIdle ? 52.0 : 0.0,
+                              ),
+                              child: showLoadingIndicator
+                                  ? Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        SizedBox(
+                                          width: compactIdle ? 30 : 36,
+                                          height: compactIdle ? 30 : 36,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 3.0,
+                                            color: p.accent,
                                           ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              )
-                            : Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  MouseRegion(
-                                    cursor: SystemMouseCursors.click,
-                                    child: GestureDetector(
-                                      onTap: _handleCenterIdleAction,
-                                      child: Container(
-                                        width: 62,
-                                        height: 62,
-                                        decoration: BoxDecoration(
-                                          color:
-                                              p.accent.withValues(alpha: 0.94),
-                                          shape: BoxShape.circle,
-                                          boxShadow: [
-                                            BoxShadow(
-                                              color: p.accent
-                                                  .withValues(alpha: 0.42),
-                                              blurRadius: 24,
-                                              offset: const Offset(0, 6),
+                                        ),
+                                        const SizedBox(height: 10),
+                                        Padding(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 24,
+                                          ),
+                                          child: Text(
+                                            _pipelineStatus,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              color: Colors.white,
+                                              fontSize: compactIdle ? 12 : 13.5,
+                                              fontWeight: FontWeight.w600,
+                                              shadows: const [
+                                                Shadow(
+                                                  color: Color(0xAA000000),
+                                                  blurRadius: 10,
+                                                ),
+                                              ],
                                             ),
-                                          ],
+                                          ),
                                         ),
-                                        child: Icon(
-                                          Icons.play_arrow_rounded,
-                                          color: p.onAccent,
-                                          size: 35,
+                                      ],
+                                    )
+                                  : Column(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        MouseRegion(
+                                          cursor: SystemMouseCursors.click,
+                                          child: GestureDetector(
+                                            onTap: _handleCenterIdleAction,
+                                            child: Container(
+                                              width: compactIdle ? 54 : 62,
+                                              height: compactIdle ? 54 : 62,
+                                              decoration: BoxDecoration(
+                                                color: p.accent
+                                                    .withValues(alpha: 0.94),
+                                                shape: BoxShape.circle,
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: p.accent.withValues(
+                                                      alpha: 0.42,
+                                                    ),
+                                                    blurRadius: 24,
+                                                    offset: const Offset(0, 6),
+                                                  ),
+                                                ],
+                                              ),
+                                              child: Icon(
+                                                Icons.play_arrow_rounded,
+                                                color: p.onAccent,
+                                                size: compactIdle ? 30 : 35,
+                                              ),
+                                            ),
+                                          ),
                                         ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 14),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 32,
-                                    ),
-                                    child: Text(
-                                      work.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: 0.3,
-                                        shadows: [
-                                          Shadow(
-                                            color: Color(0xB8000000),
-                                            blurRadius: 12,
+                                        if (!compactIdle) ...[
+                                          const SizedBox(height: 14),
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 32,
+                                            ),
+                                            child: Text(
+                                              work.title,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 20,
+                                                fontWeight: FontWeight.w700,
+                                                letterSpacing: 0.3,
+                                                shadows: [
+                                                  Shadow(
+                                                    color: Color(0xB8000000),
+                                                    blurRadius: 12,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                          const SizedBox(height: 6),
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 36,
+                                            ),
+                                            child: Text(
+                                              _pipelineError ?? _pipelineStatus,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.center,
+                                              style: TextStyle(
+                                                color: _pipelineError != null
+                                                    ? const Color(0xFFFCA5A5)
+                                                    : Colors.white.withValues(
+                                                        alpha: 0.84,
+                                                      ),
+                                                fontSize: 12,
+                                                shadows: const [
+                                                  Shadow(
+                                                    color: Color(0xA0000000),
+                                                    blurRadius: 8,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ] else if (_pipelineError != null) ...[
+                                          const SizedBox(height: 8),
+                                          Padding(
+                                            padding: const EdgeInsets.symmetric(
+                                              horizontal: 20,
+                                            ),
+                                            child: Text(
+                                              _pipelineError!,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              textAlign: TextAlign.center,
+                                              style: const TextStyle(
+                                                color: Color(0xFFFCA5A5),
+                                                fontSize: 11.5,
+                                                shadows: [
+                                                  Shadow(
+                                                    color: Color(0xA0000000),
+                                                    blurRadius: 8,
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
                                           ),
                                         ],
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 36,
-                                    ),
-                                    child: Text(
-                                      _pipelineError ?? _pipelineStatus,
-                                      maxLines: 2,
-                                      overflow: TextOverflow.ellipsis,
-                                      textAlign: TextAlign.center,
-                                      style: TextStyle(
-                                        color: _pipelineError != null
-                                            ? const Color(0xFFFCA5A5)
-                                            : Colors.white
-                                                .withValues(alpha: 0.84),
-                                        fontSize: 12,
-                                        shadows: const [
-                                          Shadow(
-                                            color: Color(0xA0000000),
-                                            blurRadius: 8,
-                                          ),
-                                        ],
-                                      ),
-                                    ),
-                                  ),
                                   // V4.3.4 播放/起流失败可视化三路兜底面板（切换下一可用线路 / 切换在线播放 / 复制磁力去下载）
                                   if (_pipelineError != null &&
                                       (_sourceMode == PlayerSourceMode.bt ||
@@ -3458,6 +3712,9 @@ class PlayerPageState extends State<PlayerPage> {
                                   ],
                                 ],
                               ),
+                            ),
+                          );
+                        },
                       ),
                     ],
                   ),
@@ -3772,127 +4029,269 @@ class PlayerPageState extends State<PlayerPage> {
                                 },
                               ),
 
-                            // 播控按钮行
-                            Row(
-                              children: [
-                                _HudIconBtn(
-                                  icon: Icons.skip_previous_rounded,
-                                  tooltip: '上一集',
-                                  onTap: () => _stepEpisode(-1),
-                                ),
-                                const SizedBox(width: 6),
-                                MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    onTap: () {
-                                      _bumpHudVisibility();
-                                      if (_isRealMedia) {
-                                        widget.controller.mpvService.player
-                                            .playOrPause();
-                                      } else {
-                                        _handleCenterIdleAction();
-                                      }
-                                    },
-                                    child: Container(
-                                      width: 30,
-                                      height: 30,
-                                      decoration: BoxDecoration(
-                                        color: p.accent,
-                                        shape: BoxShape.circle,
-                                      ),
-                                      child: Icon(
-                                        _realPlaying
-                                            ? Icons.pause_rounded
-                                            : Icons.play_arrow_rounded,
-                                        color: p.onAccent,
-                                        size: 19,
+                            // 播控按钮行（窄屏竖屏自动精简次要按钮与间距，杜绝 360px 窄屏溢出）
+                            Builder(
+                              builder: (hudCtx) {
+                                final compactHud = !inCinemaMode &&
+                                    MediaQuery.sizeOf(hudCtx).width < 520.0;
+                                return Row(
+                                  children: [
+                                    _HudIconBtn(
+                                      icon: Icons.skip_previous_rounded,
+                                      tooltip: '上一集',
+                                      onTap: () => _stepEpisode(-1),
+                                    ),
+                                    SizedBox(width: compactHud ? 4 : 6),
+                                    MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        onTap: () {
+                                          _bumpHudVisibility();
+                                          if (_isRealMedia) {
+                                            widget.controller.mpvService.player
+                                                .playOrPause();
+                                          } else {
+                                            _handleCenterIdleAction();
+                                          }
+                                        },
+                                        child: Container(
+                                          width: compactHud ? 28 : 30,
+                                          height: compactHud ? 28 : 30,
+                                          decoration: BoxDecoration(
+                                            color: p.accent,
+                                            shape: BoxShape.circle,
+                                          ),
+                                          child: Icon(
+                                            _realPlaying
+                                                ? Icons.pause_rounded
+                                                : Icons.play_arrow_rounded,
+                                            color: p.onAccent,
+                                            size: compactHud ? 17 : 19,
+                                          ),
+                                        ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
-                                _HudIconBtn(
-                                  icon: Icons.skip_next_rounded,
-                                  tooltip: '下一集',
-                                  onTap: () => _stepEpisode(1),
-                                ),
-                                const SizedBox(width: 12),
+                                    SizedBox(width: compactHud ? 4 : 6),
+                                    _HudIconBtn(
+                                      icon: Icons.skip_next_rounded,
+                                      tooltip: '下一集',
+                                      onTap: () => _stepEpisode(1),
+                                    ),
+                                    SizedBox(width: compactHud ? 4 : 12),
 
-                                // 音量（局部 ValueNotifier 隔离刷新，拖动不触发整页 rebuild）
-                                ListenableBuilder(
-                                  listenable: Listenable.merge([
-                                    _volumeNotifier,
-                                    _mutedNotifier,
-                                  ]),
-                                  builder: (context, _) {
-                                    final vol = _volumeNotifier.value;
-                                    final muted = _mutedNotifier.value;
-                                    return Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        _HudIconBtn(
-                                          icon: muted || vol == 0
-                                              ? Icons.volume_off_rounded
-                                              : Icons.volume_up_rounded,
-                                          tooltip: '静音切换',
-                                          onTap: () {
-                                            _muted = !muted;
-                                            _mutedNotifier.value = _muted;
-                                            widget.controller.mpvService
-                                                .setVolume(_muted ? 0 : _volume);
-                                          },
-                                        ),
-                                        SizedBox(
-                                          width: 78,
-                                          child: SliderTheme(
-                                            data: SliderTheme.of(context)
-                                                .copyWith(
-                                              trackHeight: 2.5,
-                                              thumbShape:
-                                                  const RoundSliderThumbShape(
-                                                enabledThumbRadius: 4.5,
+                                    // 音量（窄屏手机竖屏隐藏滑块，改由实体音量键调节避免底部栏拥挤溢出）
+                                    if (!compactHud &&
+                                        (MediaQuery.sizeOf(hudCtx).width >=
+                                                560 ||
+                                            inCinemaMode))
+                                      ListenableBuilder(
+                                        listenable: Listenable.merge([
+                                          _volumeNotifier,
+                                          _mutedNotifier,
+                                        ]),
+                                        builder: (context, _) {
+                                          final vol = _volumeNotifier.value;
+                                          final muted = _mutedNotifier.value;
+                                          return Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              _HudIconBtn(
+                                                icon: muted || vol == 0
+                                                    ? Icons.volume_off_rounded
+                                                    : Icons.volume_up_rounded,
+                                                tooltip: '静音切换',
+                                                onTap: () {
+                                                  _muted = !muted;
+                                                  _mutedNotifier.value = _muted;
+                                                  widget.controller.mpvService
+                                                      .setVolume(
+                                                    _muted ? 0 : _volume,
+                                                  );
+                                                },
                                               ),
-                                              overlayShape:
-                                                  const RoundSliderOverlayShape(
-                                                overlayRadius: 9,
+                                              if (!PlatformBridge.isMobile)
+                                                SizedBox(
+                                                  width: 78,
+                                                  child: SliderTheme(
+                                                    data: SliderTheme.of(
+                                                      context,
+                                                    ).copyWith(
+                                                      trackHeight: 2.5,
+                                                      thumbShape:
+                                                          const RoundSliderThumbShape(
+                                                        enabledThumbRadius: 4.5,
+                                                      ),
+                                                      overlayShape:
+                                                          const RoundSliderOverlayShape(
+                                                        overlayRadius: 9,
+                                                      ),
+                                                      activeTrackColor:
+                                                          p.accent,
+                                                      inactiveTrackColor: Colors
+                                                          .white
+                                                          .withValues(
+                                                        alpha: 0.24,
+                                                      ),
+                                                      thumbColor: Colors.white,
+                                                    ),
+                                                    child: Slider(
+                                                      min: 0,
+                                                      max: 100,
+                                                      value: muted ? 0 : vol,
+                                                      onChanged: (v) {
+                                                        _bumpHudVisibility();
+                                                        _volume = v;
+                                                        _muted = v == 0;
+                                                        _volumeNotifier.value =
+                                                            v;
+                                                        _mutedNotifier.value =
+                                                            _muted;
+                                                        widget.controller
+                                                            .mpvService
+                                                            .setVolume(v);
+                                                      },
+                                                    ),
+                                                  ),
+                                                ),
+                                            ],
+                                          );
+                                        },
+                                      ),
+                                    const Spacer(),
+
+                                    // V4.0 跳过 OP/ED (+85s) 小按钮（竖屏窄窗隐藏，全屏横屏与桌面常显）
+                                    if (!compactHud) ...[
+                                      Tooltip(
+                                        message: '跳过 OP / ED (+85s · 快捷键 P 或 ])',
+                                        child: MouseRegion(
+                                          cursor: SystemMouseCursors.click,
+                                          child: GestureDetector(
+                                            onTap: _skipOpEd,
+                                            child: Container(
+                                              padding:
+                                                  const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 4,
                                               ),
-                                              activeTrackColor: p.accent,
-                                              inactiveTrackColor: Colors.white
-                                                  .withValues(alpha: 0.24),
-                                              thumbColor: Colors.white,
-                                            ),
-                                            child: Slider(
-                                              min: 0,
-                                              max: 100,
-                                              value: muted ? 0 : vol,
-                                              onChanged: (v) {
-                                                _bumpHudVisibility();
-                                                _volume = v;
-                                                _muted = v == 0;
-                                                _volumeNotifier.value = v;
-                                                _mutedNotifier.value = _muted;
-                                                widget.controller.mpvService
-                                                    .setVolume(v);
-                                              },
+                                              decoration: BoxDecoration(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.14),
+                                                borderRadius:
+                                                    BorderRadius.circular(999),
+                                              ),
+                                              child: Text(
+                                                '+85s',
+                                                style: RhodesPalette.mono(
+                                                  fontSize: 10.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
-                                      ],
-                                    );
-                                  },
-                                ),
-                                const Spacer(),
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
 
-                                // V4.0 跳过 OP/ED (+85s) 小按钮
-                                Tooltip(
-                                  message: '跳过 OP / ED (+85s · 快捷键 P 或 ])',
-                                  child: MouseRegion(
-                                    cursor: SystemMouseCursors.click,
-                                    child: GestureDetector(
-                                      onTap: _skipOpEd,
+                                    // V4.0 无损截帧小图标（窄屏竖屏隐藏，横屏全屏与桌面保留）
+                                    if (!compactHud &&
+                                        (MediaQuery.sizeOf(hudCtx).width >=
+                                                560 ||
+                                            inCinemaMode)) ...[
+                                      _HudIconBtn(
+                                        icon: Icons.camera_alt_outlined,
+                                        tooltip: '无损截帧 (快捷键 S)',
+                                        onTap: _captureCleanScreenshot,
+                                      ),
+                                      const SizedBox(width: 8),
+                                    ],
+
+                                    // V3.5 播控条「字幕」按钮（紧贴 1.0x 左侧，带激活亮青小圆点）
+                                    MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        onTap: () => _setSubtitlePopoverOpen(
+                                          !_subtitlePopoverOpen,
+                                        ),
+                                        child: Container(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: compactHud ? 8 : 10,
+                                            vertical: 4,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: _subtitlePopoverOpen
+                                                ? p.accent
+                                                    .withValues(alpha: 0.28)
+                                                : Colors.white
+                                                    .withValues(alpha: 0.14),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color: _subtitlePopoverOpen
+                                                  ? p.accent
+                                                      .withValues(alpha: 0.72)
+                                                  : Colors.white
+                                                      .withValues(alpha: 0.14),
+                                            ),
+                                          ),
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                Icons.subtitles_outlined,
+                                                size: 14,
+                                                color: _subtitlePopoverOpen
+                                                    ? p.accent
+                                                    : Colors.white,
+                                              ),
+                                              const SizedBox(width: 4),
+                                              const Text(
+                                                '字幕',
+                                                style: TextStyle(
+                                                  fontSize: 11,
+                                                  fontWeight: FontWeight.w600,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                              if (_hasActiveSubtitleIndicator) ...[
+                                                const SizedBox(width: 5),
+                                                Container(
+                                                  width: 6,
+                                                  height: 6,
+                                                  decoration: BoxDecoration(
+                                                    color: p.accent,
+                                                    shape: BoxShape.circle,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    SizedBox(width: compactHud ? 5 : 8),
+
+                                    // 倍速
+                                    PopupMenuButton<double>(
+                                      tooltip: '播放倍速',
+                                      onSelected: (rate) {
+                                        setState(() => _playbackRate = rate);
+                                        widget.controller.mpvService
+                                            .setRate(rate);
+                                      },
+                                      itemBuilder: (_) =>
+                                          const [0.75, 1.0, 1.25, 1.5, 2.0]
+                                              .map(
+                                                (r) => PopupMenuItem<double>(
+                                                  value: r,
+                                                  child: Text('${r}x'),
+                                                ),
+                                              )
+                                              .toList(),
                                       child: Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
+                                        padding: EdgeInsets.symmetric(
+                                          horizontal: compactHud ? 7 : 9,
                                           vertical: 4,
                                         ),
                                         decoration: BoxDecoration(
@@ -3902,174 +4301,70 @@ class PlayerPageState extends State<PlayerPage> {
                                               BorderRadius.circular(999),
                                         ),
                                         child: Text(
-                                          '+85s',
+                                          '${_playbackRate}x',
                                           style: RhodesPalette.mono(
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
+                                            fontSize: 11,
+                                            fontWeight: FontWeight.w600,
                                             color: Colors.white,
                                           ),
                                         ),
                                       ),
                                     ),
-                                  ),
-                                ),
-                                const SizedBox(width: 6),
+                                    SizedBox(width: compactHud ? 5 : 8),
 
-                                // V4.0 无损截帧小图标
-                                _HudIconBtn(
-                                  icon: Icons.camera_alt_outlined,
-                                  tooltip: '无损截帧 (快捷键 S)',
-                                  onTap: _captureCleanScreenshot,
-                                ),
-                                const SizedBox(width: 8),
-
-                                // V3.5 播控条「字幕」按钮（紧贴 1.0x 左侧，带激活亮青小圆点）
-                                MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    onTap: () => _setSubtitlePopoverOpen(
-                                      !_subtitlePopoverOpen,
-                                    ),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 10,
-                                        vertical: 4,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: _subtitlePopoverOpen
-                                            ? p.accent.withValues(alpha: 0.28)
-                                            : Colors.white
-                                                .withValues(alpha: 0.14),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color: _subtitlePopoverOpen
-                                              ? p.accent
-                                                  .withValues(alpha: 0.72)
-                                              : Colors.white
-                                                  .withValues(alpha: 0.14),
-                                        ),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            Icons.subtitles_outlined,
-                                            size: 14,
-                                            color: _subtitlePopoverOpen
-                                                ? p.accent
-                                                : Colors.white,
+                                    // 纯黑全屏影院模式按钮（手机竖屏紧凑图标，横屏全屏与桌面显示完整文案）
+                                    MouseRegion(
+                                      cursor: SystemMouseCursors.click,
+                                      child: GestureDetector(
+                                        onTap: () =>
+                                            _toggleCinemaMode(!_cinemaMode),
+                                        child: Container(
+                                          padding: EdgeInsets.symmetric(
+                                            horizontal: compactHud ? 8 : 11,
+                                            vertical: 4.5,
                                           ),
-                                          const SizedBox(width: 4),
-                                          const Text(
-                                            '字幕',
-                                            style: TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
-                                              color: Colors.white,
+                                          decoration: BoxDecoration(
+                                            color: p.accent
+                                                .withValues(alpha: 0.22),
+                                            borderRadius:
+                                                BorderRadius.circular(999),
+                                            border: Border.all(
+                                              color: p.accent
+                                                  .withValues(alpha: 0.52),
                                             ),
                                           ),
-                                          if (_hasActiveSubtitleIndicator) ...[
-                                            const SizedBox(width: 5),
-                                            Container(
-                                              width: 6,
-                                              height: 6,
-                                              decoration: BoxDecoration(
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Icon(
+                                                _cinemaMode
+                                                    ? Icons
+                                                        .fullscreen_exit_rounded
+                                                    : Icons.fullscreen_rounded,
+                                                size: 15,
                                                 color: p.accent,
-                                                shape: BoxShape.circle,
                                               ),
-                                            ),
-                                          ],
-                                        ],
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-
-                                // 倍速
-                                PopupMenuButton<double>(
-                                  tooltip: '播放倍速',
-                                  onSelected: (rate) {
-                                    setState(() => _playbackRate = rate);
-                                    widget.controller.mpvService.setRate(rate);
-                                  },
-                                  itemBuilder: (_) =>
-                                      const [0.75, 1.0, 1.25, 1.5, 2.0]
-                                          .map(
-                                            (r) => PopupMenuItem<double>(
-                                              value: r,
-                                              child: Text('${r}x'),
-                                            ),
-                                          )
-                                          .toList(),
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 9,
-                                      vertical: 4,
-                                    ),
-                                    decoration: BoxDecoration(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.14),
-                                      borderRadius: BorderRadius.circular(999),
-                                    ),
-                                    child: Text(
-                                      '${_playbackRate}x',
-                                      style: RhodesPalette.mono(
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                        color: Colors.white,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-
-                                // 纯黑全屏影院模式按钮
-                                MouseRegion(
-                                  cursor: SystemMouseCursors.click,
-                                  child: GestureDetector(
-                                    onTap: () =>
-                                        _toggleCinemaMode(!_cinemaMode),
-                                    child: Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 11,
-                                        vertical: 4.5,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: p.accent.withValues(alpha: 0.22),
-                                        borderRadius:
-                                            BorderRadius.circular(999),
-                                        border: Border.all(
-                                          color:
-                                              p.accent.withValues(alpha: 0.52),
+                                              if (!compactHud) ...[
+                                                const SizedBox(width: 4),
+                                                Text(
+                                                  _cinemaMode
+                                                      ? '退出影院'
+                                                      : '纯黑全屏',
+                                                  style: const TextStyle(
+                                                    fontSize: 11,
+                                                    fontWeight: FontWeight.w600,
+                                                    color: Colors.white,
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
+                                          ),
                                         ),
                                       ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(
-                                            _cinemaMode
-                                                ? Icons.fullscreen_exit_rounded
-                                                : Icons.fullscreen_rounded,
-                                            size: 15,
-                                            color: p.accent,
-                                          ),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            _cinemaMode ? '退出影院' : '纯黑全屏',
-                                            style: const TextStyle(
-                                              fontSize: 11,
-                                              fontWeight: FontWeight.w600,
-                                              color: Colors.white,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
                                     ),
-                                  ),
-                                ),
-                              ],
+                                  ],
+                                );
+                              },
                             ),
                           ],
                         ),
@@ -5880,7 +6175,9 @@ class PlayerPageState extends State<PlayerPage> {
     if (_sourceMode == PlayerSourceMode.online) {
       totalCount = onlineChapters.length;
       if (rules.isEmpty) {
-        routeHint = '请先在右侧导入或选择在线站点';
+        routeHint = width < 700
+            ? '请先在下方导入或选择在线站点'
+            : '请先在右侧导入或选择在线站点';
       } else if (_onlineRoads.isNotEmpty) {
         final roadName =
             _onlineRoads[_selectedRoadIndex.clamp(0, _onlineRoads.length - 1)]

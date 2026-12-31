@@ -38,9 +38,9 @@ class KazumiRuleEngine {
     final html = await _fetchSearchHtml(rule, q, encoded);
     var hits = html.isNotEmpty ? parseSearchHtml(rule, html) : <KazumiSearchHit>[];
 
-    // 反爬/JS 渲染兜底：普通 HTTP 搜索返回 0 条或疑似验证页时，改用离屏 WebView2 抓完整 DOM
+    // 反爬/JS 渲染兜底：普通 HTTP 搜索返回 0 条或疑似验证页时，改用离屏 WebView 抓完整 DOM
     if (allowWebviewFallback &&
-        Platform.isWindows &&
+        (Platform.isWindows || Platform.isAndroid) &&
         !rule.usePost &&
         (hits.isEmpty || looksLikeJsChallenge(html))) {
       final fallbackUrl = _buildSearchUrl(rule.searchURL, q, encoded);
@@ -87,7 +87,7 @@ class KazumiRuleEngine {
         html.isNotEmpty ? parseChapterRoadsHtml(rule, html) : <KazumiChapterRoad>[];
 
     if (allowWebviewFallback &&
-        Platform.isWindows &&
+        (Platform.isWindows || Platform.isAndroid) &&
         (roads.isEmpty || looksLikeJsChallenge(html))) {
       try {
         final rendered = await HiddenWebViewSniffer.fetchRenderedHtml(

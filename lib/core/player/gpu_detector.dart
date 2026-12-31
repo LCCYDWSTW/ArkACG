@@ -21,10 +21,17 @@ class GpuEnvironmentInfo {
 /// 探测本机显卡列表，并在 Windows 双显卡机型上优先选中 NVIDIA RTX 4060 独显
 class GpuDetector {
   static Future<GpuEnvironmentInfo> detect() async {
+    if (Platform.isAndroid) {
+      return const GpuEnvironmentInfo(
+        allAdapters: ['Android MediaCodec'],
+        preferredAdapter: 'Android 硬解',
+        hasNvidiaDiscrete: false,
+      );
+    }
     if (!Platform.isWindows) {
       return const GpuEnvironmentInfo(
         allAdapters: ['Platform Default GPU'],
-        preferredAdapter: 'Platform Default GPU',
+        preferredAdapter: '系统硬解',
         hasNvidiaDiscrete: false,
       );
     }

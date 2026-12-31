@@ -4797,6 +4797,200 @@ Dialogue: 0,0:00:02.00,0:00:06.50,Default,,0,0,0,,{\\pos(960,980)\\fad(200,200)\
       await expectLater(ctrl.shutdownCleanly(), completes);
     });
   });
+
+  group('V4.5 Mobile Phone Adaptation (390x844 Zero-Overflow & Touch HUD)', () {
+    test('PlayerHudController.toggleTouchVisibility toggles HUD cleanly during playback', () {
+      final hud = PlayerHudController();
+      addTearDown(hud.dispose);
+
+      hud.updatePlaybackState(isRealMedia: true, isPlaying: true);
+      expect(hud.effectiveHudVisible, isTrue);
+
+      // 播放中触屏单击隐藏
+      hud.toggleTouchVisibility();
+      expect(hud.effectiveHudVisible, isFalse);
+
+      // 再次单击唤起
+      hud.toggleTouchVisibility();
+      expect(hud.effectiveHudVisible, isTrue);
+    });
+
+    testWidgets('MainShell renders 390x844 mobile bottom nav & tabs with zero RenderFlex overflow', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late Directory tempDir;
+      late AppDatabase db;
+      late AppController ctrl;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('ark_v45_mob_shell_');
+        final cm = await TempCacheManager.init(
+          customRootPath: tempDir.path,
+          limitGb: 2.0,
+        );
+        db = await AppDatabase.open(customPath: p.join(tempDir.path, 'ms.db'));
+        final store = await UserDataStore.open(
+          customRootDir: Directory(p.join(tempDir.path, 'user')),
+        );
+        ctrl = AppController.createForTest(
+          db: db,
+          userDataStore: store,
+          cacheManager: cm,
+        );
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await ctrl.shutdownCleanly();
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      ProxyHttpClient.debugClientFactoryOverride = ({
+        required bool forceDirect,
+        required bool allowBadCertificates,
+      }) =>
+          MockClient((_) async => http.Response('{"data":[],"total":0}', 200));
+      addTearDown(() => ProxyHttpClient.debugClientFactoryOverride = null);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(AppThemeConfig.defaultConfig),
+          home: MainShell(controller: ctrl),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+
+      // 手机端安全区顶栏 + 底部 5 Tab 均正常显示且无 RenderFlex 溢出
+      expect(find.text('ArkACG'), findsOneWidget);
+      expect(find.text('首页'), findsWidgets);
+      expect(find.text('更新表'), findsWidgets);
+      expect(find.text('排行'), findsWidgets);
+      expect(find.text('分类'), findsWidgets);
+      expect(find.text('我的'), findsWidgets);
+      expect(tester.takeException(), isNull);
+
+      // 点击切换至「我的」与「分类」均无溢出
+      await tester.tap(find.text('我的').last);
+      await tester.pump(const Duration(milliseconds: 180));
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text('分类').last);
+      await tester.pump(const Duration(milliseconds: 180));
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(milliseconds: 300));
+    });
+
+    testWidgets('AnimeDetailPage & PlayerPage render 390x844 phone portrait cleanly with zero overflow', (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      late Directory tempDir;
+      late AppDatabase db;
+      late AppController ctrl;
+      await tester.runAsync(() async {
+        tempDir = await Directory.systemTemp.createTemp('ark_v45_mob_play_');
+        final cm = await TempCacheManager.init(
+          customRootPath: tempDir.path,
+          limitGb: 2.0,
+        );
+        db = await AppDatabase.open(customPath: p.join(tempDir.path, 'mp.db'));
+        final store = await UserDataStore.open(
+          customRootDir: Directory(p.join(tempDir.path, 'user')),
+        );
+        ctrl = AppController.createForTest(
+          db: db,
+          userDataStore: store,
+          cacheManager: cm,
+        );
+      });
+      addTearDown(() async {
+        await tester.runAsync(() async {
+          await ctrl.shutdownCleanly();
+          if (tempDir.existsSync()) {
+            await tempDir.delete(recursive: true);
+          }
+        });
+      });
+
+      final item = AnimeShowcaseItem(
+        work: const Work(
+          id: 'local_v45_phone',
+          title: '手机端适配测试番剧超长标题测试不溢出',
+          originalTitle: 'Mobile Test Anime',
+          description: '验证手机竖屏 390x844 下详情页与播放页全链路零溢出。',
+          score: '8.9',
+          year: 2026,
+          categories: ['all', '奇幻', '冒险'],
+          airDay: 1,
+          airTime: '2026-10-01',
+          posterUrl: '',
+          bannerUrl: '',
+          totalEpisodes: 12,
+          featured: false,
+          createdAt: 0,
+        ),
+        releases: const [],
+        episodes: const [],
+      );
+
+      // 1. 手机端详情页零溢出
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(AppThemeConfig.defaultConfig),
+          home: AnimeDetailPage(
+            controller: ctrl,
+            item: item,
+            onBack: () {},
+            onStartPlay: (_, {episode}) {},
+            onOpenRelatedDetail: (_) {},
+            onShowToast: (_) {},
+            onMinimizeWindow: () {},
+            onToggleMaximizeWindow: () {},
+            onCloseApp: () {},
+            isWindowMaximized: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.textContaining('立即观看'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      // 2. 手机端播放页（上方全宽 16:9 + 下方标题条 + 选集 + 片源切换）零溢出
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: RhodesPalette.buildTheme(
+            AppThemeConfig.defaultConfig,
+            isPlayerPage: true,
+          ),
+          home: PlayerPage(
+            controller: ctrl,
+            item: item,
+            onBack: () {},
+            onOpenRuleManager: () {},
+            onShowToast: (_) {},
+            onMinimizeWindow: () {},
+            onToggleMaximizeWindow: () {},
+            onCloseApp: () {},
+            isWindowMaximized: false,
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(find.byKey(const Key('player_title_banner')), findsOneWidget);
+      expect(tester.takeException(), isNull);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+    });
+  });
 }
 
 class _StatefulCounterProbe extends StatefulWidget {

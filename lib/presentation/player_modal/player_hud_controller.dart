@@ -86,6 +86,22 @@ class PlayerHudController extends ChangeNotifier {
     }
   }
 
+  /// 手机/平板触屏单击视频画布：播放中点击在显示/隐藏播控条间切换，唤起后自动开始隐藏倒计时
+  void toggleTouchVisibility() {
+    if (!_canAutoHide) {
+      _wakeAndSchedule();
+      return;
+    }
+    if (_hudVisible) {
+      _cancelTimers();
+      _isHoveringControls = false;
+      _hudVisible = false;
+      if (!_disposed) notifyListeners();
+    } else {
+      _wakeAndSchedule();
+    }
+  }
+
   /// 同步真实播放介质与播放/暂停状态；开始或恢复播放时立刻启动 1.8 秒自动隐藏计时
   void updatePlaybackState({
     bool? isRealMedia,

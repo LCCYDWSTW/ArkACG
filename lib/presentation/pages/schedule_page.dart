@@ -419,8 +419,15 @@ class _ScheduleSectionState extends State<ScheduleSection> {
         .firstWhere((d) => d.$1 == _selectedDay, orElse: () => (-1, '全部'))
         .$2;
 
+    final isCompact = MediaQuery.sizeOf(context).width < 760.0;
+
     return Padding(
-      padding: const EdgeInsets.fromLTRB(28, 30, 28, 0),
+      padding: EdgeInsets.fromLTRB(
+        isCompact ? 14 : 28,
+        isCompact ? 20 : 30,
+        isCompact ? 14 : 28,
+        0,
+      ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -532,11 +539,11 @@ class _ScheduleSectionState extends State<ScheduleSection> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Top Row: 全部 + 周一～周日 (Left) + 仅日番/全部 + 排版密度 5/6/7/8 (Right)
+                // Top Row: 全部 + 周一～周日 + 仅日番/全部 (+ 桌面端排版密度 5/6/7/8)
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 20,
-                    vertical: 12,
+                  padding: EdgeInsets.symmetric(
+                    horizontal: isCompact ? 12 : 20,
+                    vertical: isCompact ? 10 : 12,
                   ),
                   decoration: BoxDecoration(
                     color: p.surfaceElevated.withValues(alpha: 0.80),
@@ -544,112 +551,228 @@ class _ScheduleSectionState extends State<ScheduleSection> {
                       bottom: BorderSide(color: p.hairline),
                     ),
                   ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Wrap(
-                          spacing: 6,
-                          runSpacing: 6,
-                          children: _weekdays.map((d) {
-                            final active = d.$1 == _selectedDay;
-                            final isToday =
-                                _selectedQuarter == null && d.$1 == _todayDay;
-                            return MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                onTap: () =>
-                                    setState(() => _selectedDay = d.$1),
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 180),
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 13,
-                                    vertical: 6,
-                                  ),
+                  child: isCompact
+                      ? Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: _weekdays.map((d) {
+                                  final active = d.$1 == _selectedDay;
+                                  final isToday = _selectedQuarter == null &&
+                                      d.$1 == _todayDay;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: GestureDetector(
+                                      onTap: () =>
+                                          setState(() => _selectedDay = d.$1),
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 140),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 11,
+                                          vertical: 5.5,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: active
+                                              ? p.accent
+                                              : p.surfaceMuted,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              d.$2,
+                                              style: TextStyle(
+                                                fontSize: 12.5,
+                                                fontWeight: FontWeight.w600,
+                                                color: active
+                                                    ? p.onAccent
+                                                    : p.textSecondary,
+                                              ),
+                                            ),
+                                            if (isToday) ...[
+                                              const SizedBox(width: 4),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 4.5,
+                                                  vertical: 1,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: active
+                                                      ? p.onAccent.withValues(
+                                                          alpha: 0.22,
+                                                        )
+                                                      : p.accent.withValues(
+                                                          alpha: 0.20,
+                                                        ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    999,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '今',
+                                                  style: TextStyle(
+                                                    fontSize: 9,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: active
+                                                        ? p.onAccent
+                                                        : p.accentText,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.end,
+                              children: [
+                                Container(
+                                  padding: const EdgeInsets.all(3),
                                   decoration: BoxDecoration(
-                                    color: active ? p.accent : p.surfaceMuted,
+                                    color: p.surfaceMuted,
                                     borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: p.cardBorder),
                                   ),
                                   child: Row(
                                     mainAxisSize: MainAxisSize.min,
                                     children: [
-                                      Text(
-                                        d.$2,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.w600,
-                                          color: active
-                                              ? p.onAccent
-                                              : p.textSecondary,
-                                        ),
-                                      ),
-                                      if (isToday) ...[
-                                        const SizedBox(width: 5),
-                                        Container(
-                                          padding: const EdgeInsets.symmetric(
-                                            horizontal: 5,
-                                            vertical: 1,
-                                          ),
-                                          decoration: BoxDecoration(
-                                            color: active
-                                                ? p.onAccent
-                                                    .withValues(alpha: 0.22)
-                                                : p.accent
-                                                    .withValues(alpha: 0.20),
-                                            borderRadius:
-                                                BorderRadius.circular(999),
-                                          ),
-                                          child: Text(
-                                            '今',
-                                            style: TextStyle(
-                                              fontSize: 9.5,
-                                              fontWeight: FontWeight.w700,
-                                              color: active
-                                                  ? p.onAccent
-                                                  : p.accentText,
-                                            ),
-                                          ),
-                                        ),
-                                      ],
+                                      _buildRegionChip('仅日番', true),
+                                      _buildRegionChip('全部', false),
                                     ],
                                   ),
                                 ),
-                              ),
-                            );
-                          }).toList(),
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-
-                      // V3.8 极简开关：仅日番 / 全部（默认仅日番）
-                      Container(
-                        padding: const EdgeInsets.all(3),
-                        decoration: BoxDecoration(
-                          color: p.surfaceMuted,
-                          borderRadius: BorderRadius.circular(999),
-                          border: Border.all(color: p.cardBorder),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
+                              ],
+                            ),
+                          ],
+                        )
+                      : Row(
                           children: [
-                            _buildRegionChip('仅日番', true),
-                            _buildRegionChip('全部', false),
+                            Expanded(
+                              child: Wrap(
+                                spacing: 6,
+                                runSpacing: 6,
+                                children: _weekdays.map((d) {
+                                  final active = d.$1 == _selectedDay;
+                                  final isToday = _selectedQuarter == null &&
+                                      d.$1 == _todayDay;
+                                  return MouseRegion(
+                                    cursor: SystemMouseCursors.click,
+                                    child: GestureDetector(
+                                      onTap: () =>
+                                          setState(() => _selectedDay = d.$1),
+                                      child: AnimatedContainer(
+                                        duration:
+                                            const Duration(milliseconds: 180),
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 13,
+                                          vertical: 6,
+                                        ),
+                                        decoration: BoxDecoration(
+                                          color: active
+                                              ? p.accent
+                                              : p.surfaceMuted,
+                                          borderRadius:
+                                              BorderRadius.circular(999),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Text(
+                                              d.$2,
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w600,
+                                                color: active
+                                                    ? p.onAccent
+                                                    : p.textSecondary,
+                                              ),
+                                            ),
+                                            if (isToday) ...[
+                                              const SizedBox(width: 5),
+                                              Container(
+                                                padding:
+                                                    const EdgeInsets.symmetric(
+                                                  horizontal: 5,
+                                                  vertical: 1,
+                                                ),
+                                                decoration: BoxDecoration(
+                                                  color: active
+                                                      ? p.onAccent.withValues(
+                                                          alpha: 0.22,
+                                                        )
+                                                      : p.accent.withValues(
+                                                          alpha: 0.20,
+                                                        ),
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    999,
+                                                  ),
+                                                ),
+                                                child: Text(
+                                                  '今',
+                                                  style: TextStyle(
+                                                    fontSize: 9.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: active
+                                                        ? p.onAccent
+                                                        : p.accentText,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+
+                            // V3.8 极简开关：仅日番 / 全部（默认仅日番）
+                            Container(
+                              padding: const EdgeInsets.all(3),
+                              decoration: BoxDecoration(
+                                color: p.surfaceMuted,
+                                borderRadius: BorderRadius.circular(999),
+                                border: Border.all(color: p.cardBorder),
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  _buildRegionChip('仅日番', true),
+                                  _buildRegionChip('全部', false),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+
+                            // 复用统一排版密度选择器：大(5列) / 中(6列) / 小(7列) / 紧凑(8列)
+                            GridDensitySelector(
+                              preferredColumns: widget.preferredColumns,
+                              onChangeColumns: widget.onChangeColumns,
+                            ),
                           ],
                         ),
-                      ),
-                      const SizedBox(width: 8),
-
-                      // 复用统一排版密度选择器：大(5列) / 中(6列) / 小(7列) / 紧凑(8列)
-                      GridDensitySelector(
-                        preferredColumns: widget.preferredColumns,
-                        onChangeColumns: widget.onChangeColumns,
-                      ),
-                    ],
-                  ),
                 ),
 
-                // Responsive 5/6/7/8-Column Poster Grid (Unified Component)
+                // Responsive Poster Grid (Unified Component)
                 Padding(
-                  padding: const EdgeInsets.all(22),
+                  padding: EdgeInsets.all(isCompact ? 12 : 22),
                   child: _loadingSeason
                       ? Padding(
                           padding: const EdgeInsets.symmetric(vertical: 48),
